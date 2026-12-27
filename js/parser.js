@@ -1,0 +1,515 @@
+/**
+ * RFC-4180 CSV parser + parsers especializados para todas as abas da planilha TRT RS.
+ */
+
+export const SUBJECT_META = [
+  { key: 'DIREITO CONSTITUCIONAL', sigla: 'DCO', label: 'Direito Constitucional', group: 'Específicas' },
+  { key: 'DIREITO ADMINISTRATIVO', sigla: 'DAD', label: 'Direito Administrativo', group: 'Específicas' },
+  { key: 'DIREITO DO TRABALHO', sigla: 'DT', label: 'Direito do Trabalho', group: 'Específicas' },
+  { key: 'DIREITO PROCESSUAL DO TRABALHO', sigla: 'DPT', label: 'Direito Processual do Trabalho', group: 'Específicas' },
+  { key: 'DIREITO CIVIL', sigla: 'DCI', label: 'Direito Civil', group: 'Específicas' },
+  { key: 'DIREITO PROCESSUAL CIVIL', sigla: 'DPCI', label: 'Direito Processual Civil', group: 'Específicas' },
+  { key: 'ADMINISTRAÇÃO GERAL E GESTÃO DE PESSOAS', sigla: 'AG/GP', label: 'Adm. Geral e Gestão de Pessoas', group: 'Específicas' },
+  { key: 'PORTUGUÊS', sigla: 'LPO', label: 'Língua Portuguesa', group: 'Básicas' },
+  { key: 'LEGISLAÇÕES CORRELATAS', sigla: 'LC', label: 'Legislações Correlatas', group: 'Básicas' },
+  { key: 'RACIOCÍNIO LÓGICO MATEMÁTICO', sigla: 'RLM', label: 'Raciocínio Lógico Matemático', group: 'Básicas' },
+  { key: 'INFORMÁTICA', sigla: 'INF', label: 'Informática', group: 'Básicas' }
+];
+
+export function normalizeText(str) {
+  return String(str || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toUpperCase();
+}
+
+export function matchSubjectMeta(rawName) {
+  const norm = normalizeText(rawName);
+  if (!norm) return null;
+  for (const meta of SUBJECT_META) {
+    const metaNorm = normalizeText(meta.key);
+    const labelNorm = normalizeText(meta.label);
+    if (norm === metaNorm || norm === labelNorm) return meta;
+    if (norm.includes('PORTUGUES') && meta.sigla === 'LPO') return meta;
+    if (norm.includes('ADMINISTRACAO GERAL') && meta.sigla === 'AG/GP') return meta;
+    if (norm.includes('LEGISLAC') && meta.sigla === 'LC') return meta;
+    if (norm.includes('RACIOCINIO') && meta.sigla === 'RLM') return meta;
+    if (norm.includes('INFORMATICA') && meta.sigla === 'INF') return meta;
+  }
+  return {
+    key: rawName.trim(),
+    sigla: rawName.trim().slice(0, 4).toUpperCase(),
+    label: rawName.trim(),
+    group: 'Específicas'
+  };
+}
+
+export function parseCsv(text) {
+  const rows = [];
+  let row = [];
+  let cell = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') {
+          cell += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        cell += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      row.push(cell);
+      cell = '';
+    } else if (ch === '\r') {
+      if (text[i + 1] === '\n') i++;
+      row.push(cell);
+      rows.push(row);
+      row = [];
+      cell = '';
+    } else if (ch === '\n') {
+      row.push(cell);
+      rows.push(row);
+      row = [];
+      cell = '';
+    } else {
+      cell += ch;
+    }
+  }
+  if (cell.length > 0 || row.length > 0) {
+    row.push(cell);
+    rows.push(row);
+  }
+  return rows;
+}
+
+export function parseNumberBR(val) {
+  if (val === null || val === undefined) return null;
+  const s = String(val).trim();
+  if (!s) return null;
+  const cleaned = s.replace(/\./g, '').replace(',', '.').replace('%', '').trim();
+  const n = Number(cleaned);
+  return Number.isFinite(n) ? n : null;
+}
+
+export function parseIntBR(val) {
+  const n = parseNumberBR(val);
+  return n === null ? 0 : Math.round(n);
+}
+
+/**
+ * Faz parse de datas brasileiras como "10/07/2026", "05/10/2026" ou datas múltiplas como "15,19, 25/10".
+ */
+export function parseDateBR(raw, fallbackYear = 2026) {
+  if (!raw) return null;
+  const s = String(raw).trim();
+  if (!s) return null;
+
+  // 1) Datas completas DD/MM/AAAA (pega a mais recente se houver várias)
+  const fullMatches = [...s.matchAll(/(\d{1,2})\/(\d{1,2})\/(\d{2,4})/g)];
+  if (fullMatches.length > 0) {
+    let latest = null;
+    for (const m of fullMatches) {
+      const day = Number(m[1]);
+      const month = Number(m[2]);
+      let year = Number(m[3]);
+      if (year < 100) year += 2000;
+      if (day >= 1 && day <= 31 && month >= 1 && month <= 12) {
+        const d = new Date(year, month - 1, day);
+        if (!latest || d > latest) latest = d;
+      }
+    }
+    if (latest) return latest;
+  }
+
+  // 2) Datas curtas DD/MM (ex: "15,19, 25/10" -> 25/10/2026)
+  const shortMatches = [...s.matchAll(/(\d{1,2})\/(\d{1,2})/g)];
+  if (shortMatches.length > 0) {
+    const last = shortMatches[shortMatches.length - 1];
+    const day = Number(last[1]);
+    const month = Number(last[2]);
+    if (day >= 1 && day <= 31 && month >= 1 && month <= 12) {
+      return new Date(fallbackYear, month - 1, day);
+    }
+  }
+
+  // 3) ISO YYYY-MM-DD
+  const iso = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (iso) {
+    return new Date(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3]));
+  }
+  return null;
+}
+
+export function formatDateBR(date) {
+  if (!(date instanceof Date) || Number.isNaN(date.getTime())) return '';
+  const dd = String(date.getDate()).padStart(2, '0');
+  const mm = String(date.getMonth() + 1).padStart(2, '0');
+  const yyyy = date.getFullYear();
+  return `${dd}/${mm}/${yyyy}`;
+}
+
+export function normalizeBloco(raw) {
+  const s = String(raw || '').trim();
+  const m = s.match(/bloco[\s\-–]*([A-C])/i);
+  if (m) return m[1].toUpperCase();
+  if (/^[ABC]$/i.test(s)) return s.toUpperCase();
+  return s || '';
+}
+
+export function colIndexToLetter(index) {
+  let n = index;
+  let result = '';
+  while (n >= 0) {
+    result = String.fromCharCode((n % 26) + 65) + result;
+    n = Math.floor(n / 26) - 1;
+  }
+  return result;
+}
+
+export function parseInicio(csvText) {
+  const rows = parseCsv(csvText || '');
+  const info = {
+    studentName: '',
+    examTitle: 'TRT RS (AJAJ + TJAA)',
+    examDate: '',
+    controlType: '',
+    sheetTotals: null
+  };
+
+  for (const r of rows) {
+    for (let c = 0; c < r.length; c++) {
+      const cell = (r[c] || '').trim();
+      const norm = normalizeText(cell);
+      if (norm.startsWith('NOME DO MENTORANDO')) {
+        for (let k = c + 1; k < r.length; k++) {
+          if (r[k] && r[k].trim()) {
+            info.studentName = r[k].trim();
+            break;
+          }
+        }
+      } else if (norm.startsWith('CONCURSO:')) {
+        for (let k = c + 1; k < Math.min(r.length, c + 6); k++) {
+          if (r[k] && r[k].trim() && !normalizeText(r[k]).includes('DATA')) {
+            info.examTitle = r[k].trim();
+            break;
+          }
+        }
+      } else if (norm.startsWith('DATA DA SUA PROVA')) {
+        for (let k = c + 1; k < Math.min(r.length, c + 4); k++) {
+          if (r[k] && r[k].trim() && !normalizeText(r[k]).includes('FALTAM')) {
+            info.examDate = r[k].trim();
+            break;
+          }
+        }
+      } else if (norm.startsWith('CONTROLE DE RESULTADOS')) {
+        info.controlType = cell.replace(/\s+/g, ' ').trim();
+      } else if (norm === 'QUESTOES RESOLVIDAS') {
+        const total = parseIntBR(r[c + 1]);
+        const acertos = parseIntBR(r[c + 3]);
+        const erros = parseIntBR(r[c + 5]);
+        if (total > 0) {
+          info.sheetTotals = { total, acertos, erros };
+        }
+      }
+    }
+  }
+  return info;
+}
+
+/**
+ * Parser fiel da aba "Registro de Questões" usando window.ESTUDO_CONFIG.columns e .cycles.
+ * Preserva o rowNumber 1-based exato da planilha Google Sheets.
+ */
+export function parseRegistro(csvText, config) {
+  const rows = parseCsv(csvText || '');
+  const colMat = config.columns.materia;
+  const colFlt = config.columns.filtro;
+  const colBlk = config.columns.bloco;
+  const cyclesCfg = config.cycles;
+
+  const items = [];
+  let currentSubjectRaw = '';
+  let currentSubjectMeta = null;
+  let currentFilter = '';
+
+  for (let i = 0; i < rows.length; i++) {
+    const rowNumber = i + 1; // 1-based Google Sheets row
+    if (rowNumber < 5) continue;
+
+    const r = rows[i];
+    const matCell = (r[colMat] || '').trim();
+    const fltCell = (r[colFlt] || '').trim();
+    const blkCell = (r[colBlk] || '').trim();
+
+    if (matCell) {
+      currentSubjectRaw = matCell.replace(/\s+/g, ' ').trim();
+      currentSubjectMeta = matchSubjectMeta(currentSubjectRaw);
+      currentFilter = '';
+    }
+
+    if (fltCell) {
+      currentFilter = fltCell.replace(/\s+/g, ' ').trim();
+    }
+
+    if (!blkCell || !currentSubjectMeta || !currentFilter) continue;
+
+    const bloco = normalizeBloco(blkCell);
+    const cycles = {};
+
+    for (const cDef of cyclesCfg) {
+      const sc = cDef.startCol;
+      const dateRaw = (r[sc] || '').trim();
+      const segRaw = (r[sc + 1] || '').trim();
+      const duvRaw = (r[sc + 2] || '').trim();
+      const errRaw = (r[sc + 3] || '').trim();
+
+      const hasInput = Boolean(dateRaw || segRaw || duvRaw || errRaw);
+      if (!hasInput) continue;
+
+      const seguros = parseIntBR(segRaw);
+      const duvidas = parseIntBR(duvRaw);
+      const erros = parseIntBR(errRaw);
+      const total = seguros + duvidas + erros;
+      const acertos = seguros + duvidas;
+      const aproveitamento = total > 0 ? (acertos / total) * 100 : null;
+      const doubtRate = acertos > 0 ? (duvidas / acertos) * 100 : 0;
+
+      cycles[cDef.num] = {
+        cycleNum: cDef.num,
+        startCol: sc,
+        rangeA1: `${colIndexToLetter(sc)}${rowNumber}:${colIndexToLetter(sc + 3)}${rowNumber}`,
+        date: dateRaw,
+        parsedDate: parseDateBR(dateRaw),
+        seguros,
+        duvidas,
+        erros,
+        total,
+        acertos,
+        aproveitamento,
+        doubtRate,
+        pending: false
+      };
+    }
+
+    items.push({
+      id: `row-${rowNumber}`,
+      rowNumber,
+      materia: currentSubjectMeta.label,
+      materiaRaw: currentSubjectRaw,
+      sigla: currentSubjectMeta.sigla,
+      group: currentSubjectMeta.group,
+      filtro: currentFilter,
+      bloco,
+      blocoRaw: blkCell,
+      cycles
+    });
+  }
+
+  return items;
+}
+
+/**
+ * Parser da aba "Controle por Bloco" (detecta quais combinações Matéria × Bloco são "SEM FILTRO" e a nota da LC).
+ */
+export function parseControlePorBloco(csvText) {
+  const rows = parseCsv(csvText || '');
+  const semFiltroMap = {}; // key: `${sigla}:${bloco}` -> true
+  let lcNote = '';
+
+  const blockCols = [
+    { bloco: 'A', siglaCol: 2, matCol: 3, segCol: 4, duvCol: 5, errCol: 6, totCol: 7, pctCol: 8 },
+    { bloco: 'B', siglaCol: 11, matCol: 12, segCol: 13, duvCol: 14, errCol: 15, totCol: 16, pctCol: 17 },
+    { bloco: 'C', siglaCol: 20, matCol: 21, segCol: 22, duvCol: 23, errCol: 24, totCol: 25, pctCol: 26 }
+  ];
+
+  const sheetRows = [];
+
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    const col1 = (r[1] || '').trim();
+    if (col1.startsWith('Legislação Correlata')) {
+      lcNote = col1;
+      continue;
+    }
+
+    const siglaA = (r[2] || '').trim().replace(/\s+/g, '');
+    if (!siglaA || normalizeText(siglaA) === 'SIGLAS') continue;
+
+    const meta = SUBJECT_META.find(
+      (m) => m.sigla.replace(/\s+/g, '') === siglaA
+    ) || matchSubjectMeta(r[3] || siglaA);
+
+    const entry = {
+      sigla: meta.sigla,
+      materia: meta.label,
+      group: meta.group,
+      blocks: {}
+    };
+
+    for (const bc of blockCols) {
+      const segRaw = (r[bc.segCol] || '').trim();
+      const isSemFiltro = normalizeText(segRaw) === 'SEM FILTRO';
+      if (isSemFiltro) {
+        semFiltroMap[`${meta.sigla}:${bc.bloco}`] = true;
+      }
+      entry.blocks[bc.bloco] = {
+        semFiltro: isSemFiltro,
+        seguros: isSemFiltro ? 0 : parseIntBR(segRaw),
+        duvidas: isSemFiltro ? 0 : parseIntBR(r[bc.duvCol]),
+        erros: isSemFiltro ? 0 : parseIntBR(r[bc.errCol]),
+        total: isSemFiltro ? 0 : parseIntBR(r[bc.totCol]),
+        pct: isSemFiltro ? null : parseNumberBR(r[bc.pctCol])
+      };
+    }
+
+    sheetRows.push(entry);
+  }
+
+  return {
+    rows: sheetRows,
+    semFiltroMap,
+    lcNote:
+      lcNote ||
+      'Legislação Correlata (LC): abrange LAI (Lei 12.527/2011), Lei de Abuso de Autoridade (Lei 13.869/2019), LGPD (Lei 13.709/2018), Lei das OSCs (Lei 13.019/2014), Estatuto da PCD (Lei 13.146/2015) e Regimento Interno do TRT4.'
+  };
+}
+
+export function parseDurationMinutes(raw) {
+  if (!raw) return 0;
+  const s = String(raw).trim();
+  const m = s.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
+  if (m) {
+    return Number(m[1]) * 60 + Number(m[2]);
+  }
+  return 0;
+}
+
+export function formatMinutesHM(totalMinutes) {
+  const mins = Math.max(0, Math.round(totalMinutes));
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  return `${h}h ${String(m).padStart(2, '0')}m`;
+}
+
+/**
+ * Parser das 3 abas "Plano de Estudos (1/3)", "(2/3)" e "(3/3)" (Semanas 1 a 30).
+ */
+export function parsePlanoDeEstudos(tabsMap, sheetsConfig) {
+  const sources = [
+    { key: 'plano1', phase: 1, range: [1, 10], sheetName: sheetsConfig.plano1.name },
+    { key: 'plano2', phase: 2, range: [11, 20], sheetName: sheetsConfig.plano2.name },
+    { key: 'plano3', phase: 3, range: [21, 30], sheetName: sheetsConfig.plano3.name }
+  ];
+
+  const weeks = [];
+  const seenWeekNumbers = new Set();
+
+  for (const src of sources) {
+    const csv = tabsMap[src.key];
+    if (!csv) continue;
+    const rows = parseCsv(csv);
+
+    for (let rIdx = 0; rIdx < rows.length; rIdx++) {
+      const row = rows[rIdx];
+      for (let cIdx = 0; cIdx < row.length; cIdx++) {
+        const cell = (row[cIdx] || '').trim();
+        const weekMatch = cell.match(/^SEMANA\s+N[º°o]\s*0*(\d+)$/i);
+        if (!weekMatch) continue;
+
+        const weekNum = Number(weekMatch[1]);
+        // Ignora o slot modelo duplicado "SEMANA Nº 08" no fim da linha 118 de cada aba
+        if (weekNum < src.range[0] || weekNum > src.range[1]) continue;
+        if (seenWeekNumbers.has(weekNum)) continue;
+
+        // Localiza dinamicamente a coluna de "SEGUNDA" na mesma linha (trata deslocamento da Semana 12)
+        let mondayCol = -1;
+        for (let k = cIdx + 1; k < Math.min(row.length, cIdx + 6); k++) {
+          if (normalizeText(row[k]) === 'SEGUNDA') {
+            mondayCol = k;
+            break;
+          }
+        }
+        if (mondayCol === -1) continue;
+
+        seenWeekNumbers.add(weekNum);
+        const dayNames = ['Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado', 'Domingo'];
+        const dateRow = rows[rIdx + 1] || [];
+
+        const days = dayNames.map((dayName, dOffset) => {
+          const colIndex = mondayCol + dOffset;
+          const dateStr = (dateRow[colIndex] || '').trim();
+          const sessions = [];
+
+          // 6 sessões por dia; cada sessão ocupa 5 linhas: Status, Atividades, Questões, Tempo, Check
+          for (let sNum = 1; sNum <= 6; sNum++) {
+            const statusIdx = rIdx + 2 + (sNum - 1) * 5;
+            const actIdx = statusIdx + 1;
+            const qIdx = statusIdx + 2;
+            const timeIdx = statusIdx + 3;
+            const checkIdx = statusIdx + 4;
+
+            if (checkIdx >= rows.length) break;
+
+            const status = ((rows[statusIdx] || [])[colIndex] || '').trim();
+            const activity = ((rows[actIdx] || [])[colIndex] || '').trim();
+            const questions = ((rows[qIdx] || [])[colIndex] || '').trim();
+            const time = ((rows[timeIdx] || [])[colIndex] || '').trim();
+            const checkRaw = ((rows[checkIdx] || [])[colIndex] || '').trim().toUpperCase();
+            const checked = checkRaw === 'TRUE' || checkRaw === 'VERDADEIRO';
+
+            sessions.push({
+              sessionNum: sNum,
+              sheetName: src.sheetName,
+              colIndex,
+              rows: {
+                statusRow: statusIdx + 1,
+                activityRow: actIdx + 1,
+                questionsRow: qIdx + 1,
+                timeRow: timeIdx + 1,
+                checkRow: checkIdx + 1
+              },
+              status,
+              activity,
+              questions,
+              questionsNum: parseIntBR(questions),
+              time,
+              timeMinutes: parseDurationMinutes(time),
+              checked,
+              pending: false
+            });
+          }
+
+          return {
+            dayIndex: dOffset,
+            dayName,
+            colIndex,
+            date: dateStr,
+            parsedDate: parseDateBR(dateStr),
+            sessions
+          };
+        });
+
+        weeks.push({
+          weekNum,
+          phase: src.phase,
+          sheetName: src.sheetName,
+          label: `Semana ${String(weekNum).padStart(2, '0')}`,
+          days
+        });
+      }
+    }
+  }
+
+  weeks.sort((a, b) => a.weekNum - b.weekNum);
+  return weeks;
+}

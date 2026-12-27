@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<html lang="pt-BR" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Painel de Estudo — TRT RS | AJAJ + TJAA</title>
+  <meta name="description" content="Painel interativo de controle de questões por ciclo, revisão inteligente, controle por bloco e plano de estudos para TRT RS (AJAJ + TJAA), integrado ao Google Sheets.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Source+Serif+4:opsz,wght@8..60,600;8..60,700&display=swap" rel="stylesheet">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%231B4D3E'/%3E%3Ctext x='50%25' y='56%25' text-anchor='middle' fill='%23fff' font-family='Georgia,serif' font-weight='700' font-size='22'%3ETRT%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="app-header">
+    <div class="container header-inner">
+      <div class="brand-block">
+        <div class="brand-monogram" aria-hidden="true">TRT</div>
+        <div class="brand-text">
+          <h1 id="app-title">Painel de Estudo — TRT RS</h1>
+          <p id="app-subtitle" class="brand-subtitle">AJAJ + TJAA · Controle de Questões por Ciclo</p>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <div id="sync-status-pill" class="status-indicator" title="Status da sincronização com o Google Sheets">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span id="sync-status-label">Carregando...</span>
+        </div>
+
+        <button id="btn-sync-pending" class="btn btn-warning btn-sm hidden" type="button" title="Enviar lançamentos locais pendentes para a planilha">
+          <span id="pending-count-label">Sincronizar (0)</span>
+        </button>
+
+        <button id="btn-refresh" class="btn btn-ghost btn-icon" type="button" aria-label="Atualizar dados da planilha" title="Atualizar dados da planilha">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+        </button>
+
+        <button id="btn-settings" class="btn btn-ghost btn-icon" type="button" aria-label="Configurar sincronização com Google Sheets" title="Configurar sincronização e exportação">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
+        </button>
+
+        <button id="btn-theme" class="btn btn-ghost btn-icon" type="button" aria-label="Alternar tema claro/escuro" title="Alternar tema claro/escuro">
+          <svg id="theme-icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
+          <svg id="theme-icon-moon" class="hidden" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+        </button>
+
+        <button id="btn-new-entry" class="btn btn-primary" type="button">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+          <span>Lançar Questões</span>
+        </button>
+      </div>
+    </div>
+
+    <nav class="app-nav" aria-label="Navegação principal">
+      <div class="container nav-inner" role="tablist">
+        <button class="nav-tab is-active" role="tab" aria-selected="true" data-tab="dashboard" id="tab-btn-dashboard">
+          Visão Geral
+        </button>
+        <button class="nav-tab" role="tab" aria-selected="false" data-tab="questoes" id="tab-btn-questoes">
+          Registro de Questões
+          <span class="nav-count" id="nav-count-questoes">—</span>
+        </button>
+        <button class="nav-tab" role="tab" aria-selected="false" data-tab="revisao" id="tab-btn-revisao">
+          Revisão &amp; Pontos Fracos
+          <span class="nav-count nav-count-alert" id="nav-count-revisao">—</span>
+        </button>
+        <button class="nav-tab" role="tab" aria-selected="false" data-tab="blocos" id="tab-btn-blocos">
+          Controle por Bloco
+        </button>
+        <button class="nav-tab" role="tab" aria-selected="false" data-tab="plano" id="tab-btn-plano">
+          Plano de Estudos
+          <span class="nav-count" id="nav-count-plano">30 sem.</span>
+        </button>
+      </div>
+    </nav>
+  </header>
+
+  <main class="container app-main" id="app-main">
+    <div id="loading-state" class="loading-shell" role="status" aria-live="polite">
+      <div class="skeleton-grid">
+        <div class="skeleton-card"></div>
+        <div class="skeleton-card"></div>
+        <div class="skeleton-card"></div>
+        <div class="skeleton-card"></div>
+      </div>
+      <div class="skeleton-panel"></div>
+      <p class="loading-caption">Sincronizando dados ao vivo da planilha Google Sheets…</p>
+    </div>
+
+    <div id="error-state" class="error-shell hidden" role="alert">
+      <h2>Não foi possível carregar a planilha</h2>
+      <p id="error-message"></p>
+      <button id="btn-retry-load" class="btn btn-primary" type="button">Tentar novamente</button>
+    </div>
+
+    <section id="view-dashboard" class="tab-view hidden" aria-labelledby="tab-btn-dashboard"></section>
+    <section id="view-questoes" class="tab-view hidden" aria-labelledby="tab-btn-questoes"></section>
+    <section id="view-revisao" class="tab-view hidden" aria-labelledby="tab-btn-revisao"></section>
+    <section id="view-blocos" class="tab-view hidden" aria-labelledby="tab-btn-blocos"></section>
+    <section id="view-plano" class="tab-view hidden" aria-labelledby="tab-btn-plano"></section>
+  </main>
+
+  <footer class="app-footer">
+    <div class="container footer-inner">
+      <div class="footer-meta">
+        <span id="footer-student">Mentorando: —</span>
+        <span aria-hidden="true">·</span>
+        <span id="footer-updated">Última leitura: —</span>
+      </div>
+      <div class="footer-links">
+        <a id="footer-sheet-link" href="#" target="_blank" rel="noopener noreferrer">Abrir Planilha no Google Sheets ↗</a>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Modal: Lançar / Editar Questões por Ciclo -->
+  <div id="modal-cycle" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-cycle-title">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <div>
+          <h2 id="modal-cycle-title">Lançar Questões</h2>
+          <p id="modal-cycle-subtitle" class="modal-subtitle">Grava diretamente nas 4 colunas do ciclo sem alterar as fórmulas da planilha.</p>
+        </div>
+        <button class="btn btn-ghost btn-icon modal-close" type="button" data-close-modal="modal-cycle" aria-label="Fechar">✕</button>
+      </div>
+
+      <form id="form-cycle" class="modal-body">
+        <div class="form-grid-2">
+          <div class="form-field">
+            <label for="cycle-materia">Matéria</label>
+            <select id="cycle-materia" required></select>
+          </div>
+          <div class="form-field">
+            <label for="cycle-bloco">Bloco</label>
+            <select id="cycle-bloco" required>
+              <option value="A">Bloco A</option>
+              <option value="B">Bloco B</option>
+              <option value="C">Bloco C</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-field">
+          <label for="cycle-filtro">Filtro de Questões</label>
+          <select id="cycle-filtro" required></select>
+        </div>
+
+        <div class="form-grid-2">
+          <div class="form-field">
+            <label for="cycle-num">Ciclo (1 a 10)</label>
+            <select id="cycle-num" required></select>
+          </div>
+          <div class="form-field">
+            <label for="cycle-date">Data</label>
+            <input id="cycle-date" type="text" placeholder="DD/MM/AAAA" required>
+          </div>
+        </div>
+
+        <div class="form-grid-3">
+          <div class="form-field">
+            <label for="cycle-seguros">Acertos Seguros</label>
+            <input id="cycle-seguros" type="number" min="0" step="1" placeholder="0" required>
+          </div>
+          <div class="form-field">
+            <label for="cycle-duvidas">Com Dúvida</label>
+            <input id="cycle-duvidas" type="number" min="0" step="1" placeholder="0">
+          </div>
+          <div class="form-field">
+            <label for="cycle-erros">Erros</label>
+            <input id="cycle-erros" type="number" min="0" step="1" placeholder="0" required>
+          </div>
+        </div>
+
+        <div class="cycle-preview-bar" id="cycle-preview-bar">
+          <div>
+            <span class="preview-label">Total calculado</span>
+            <strong id="preview-total">0 questões</strong>
+          </div>
+          <div>
+            <span class="preview-label">Aproveitamento</span>
+            <strong id="preview-pct">—</strong>
+          </div>
+          <div>
+            <span class="preview-label">Faixa na planilha</span>
+            <code id="preview-range">—</code>
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <button id="btn-cycle-clear" class="btn btn-danger-ghost hidden" type="button">Limpar este ciclo</button>
+          <div class="modal-footer-right">
+            <button class="btn btn-ghost" type="button" data-close-modal="modal-cycle">Cancelar</button>
+            <button id="btn-cycle-submit" class="btn btn-primary" type="submit">Salvar Lançamento</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal: Editar Sessão do Plano de Estudos -->
+  <div id="modal-plan" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-plan-title">
+    <div class="modal-dialog modal-dialog-sm">
+      <div class="modal-header">
+        <div>
+          <h2 id="modal-plan-title">Editar Sessão de Estudo</h2>
+          <p id="modal-plan-subtitle" class="modal-subtitle">—</p>
+        </div>
+        <button class="btn btn-ghost btn-icon modal-close" type="button" data-close-modal="modal-plan" aria-label="Fechar">✕</button>
+      </div>
+      <form id="form-plan" class="modal-body">
+        <div class="form-field">
+          <label for="plan-activity">Atividade</label>
+          <input id="plan-activity" type="text" placeholder="Ex.: DCO - Controle de Constitucionalidade">
+        </div>
+        <div class="form-grid-2">
+          <div class="form-field">
+            <label for="plan-questions">Questões / Páginas</label>
+            <input id="plan-questions" type="text" placeholder="Ex.: 25">
+          </div>
+          <div class="form-field">
+            <label for="plan-time">Tempo de Leitura (HH:MM)</label>
+            <input id="plan-time" type="text" placeholder="01:15">
+          </div>
+        </div>
+        <label class="checkbox-field" for="plan-checked">
+          <input id="plan-checked" type="checkbox">
+          <span>Marcar como <strong>Missão Cumprida</strong> (Check = TRUE)</span>
+        </label>
+        <div class="modal-footer">
+          <span></span>
+          <div class="modal-footer-right">
+            <button class="btn btn-ghost" type="button" data-close-modal="modal-plan">Cancelar</button>
+            <button id="btn-plan-submit" class="btn btn-primary" type="submit">Salvar Sessão</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal: Configurações de Sincronização & Apps Script -->
+  <div id="modal-settings" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-settings-title">
+    <div class="modal-dialog modal-dialog-lg">
+      <div class="modal-header">
+        <div>
+          <h2 id="modal-settings-title">Sincronização com o Google Sheets</h2>
+          <p class="modal-subtitle">A leitura já funciona ao vivo. Para gravar lançamentos direto na planilha, conecte o Apps Script abaixo em 2 minutos.</p>
+        </div>
+        <button class="btn btn-ghost btn-icon modal-close" type="button" data-close-modal="modal-settings" aria-label="Fechar">✕</button>
+      </div>
+
+      <div class="modal-body">
+        <div id="settings-server-banner" class="info-banner hidden"></div>
+
+        <form id="form-settings" class="settings-form">
+          <div class="form-field">
+            <label for="settings-script-url">URL do Google Apps Script Web App</label>
+            <input id="settings-script-url" type="url" placeholder="https://script.google.com/macros/s/.../exec">
+            <small class="field-hint">Opcionalmente, você também pode salvar essa URL na variável <code>APPS_SCRIPT_URL</code> na Vercel para valer em todos os dispositivos.</small>
+          </div>
+
+          <div class="form-field">
+            <label for="settings-secret">Chave secreta (opcional — apenas se definiu OPTIONAL_SECRET)</label>
+            <input id="settings-secret" type="password" placeholder="Deixe vazio se não configurou">
+          </div>
+
+          <div class="settings-actions-row">
+            <button id="btn-test-connection" class="btn btn-secondary" type="button">Testar conexão</button>
+            <button class="btn btn-primary" type="submit">Salvar configuração</button>
+          </div>
+        </form>
+
+        <hr class="divider">
+
+        <div class="apps-script-guide">
+          <div class="guide-header">
+            <div>
+              <h3>Código pronto do Apps Script (<code>Code.gs</code>)</h3>
+              <p class="guide-steps">Na planilha: <strong>Extensões → Apps Script</strong> → cole o código → <strong>Implantar → Nova implantação → App da Web</strong> (<em>Executar como: Eu</em>, <em>Acesso: Qualquer pessoa</em>).</p>
+            </div>
+            <button id="btn-copy-script" class="btn btn-secondary btn-sm" type="button">Copiar código</button>
+          </div>
+          <pre class="code-block"><code id="apps-script-preview"></code></pre>
+        </div>
+
+        <hr class="divider">
+
+        <div class="export-row">
+          <div>
+            <h3>Backup e Exportação</h3>
+            <p class="field-hint">Baixe seus dados consolidados (incluindo lançamentos pendentes) a qualquer momento.</p>
+          </div>
+          <div class="export-buttons">
+            <button id="btn-export-csv" class="btn btn-secondary btn-sm" type="button">Exportar CSV</button>
+            <button id="btn-discard-pending" class="btn btn-danger-ghost btn-sm hidden" type="button">Descartar fila local</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <script src="/config.js"></script>
+  <script type="module" src="/js/main.js"></script>
+</body>
+</html>

@@ -1,0 +1,246 @@
+import {
+  formatInt,
+  formatPct,
+  pctTone,
+  renderCompositionDonut,
+  renderCycleEvolutionChart,
+  renderSubjectBars
+} from './charts.js';
+import { formatMinutesHM } from './parser.js';
+
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+export function renderDashboard(container, state, actions) {
+  const { analytics, inicio } = state;
+  const { kpis, activeCycles, subjectsSummary, blockTotals, review, planSummary } = analytics;
+  const aprTone = pctTone(kpis.aproveitamentoGeral);
+
+  const cycleCardsHtml = activeCycles
+    .map((c) => {
+      const deltaBadge =
+        c.avgDeltaFromPrev !== null
+          ? `<span class="badge ${c.avgDeltaFromPrev >= 0 ? 'badge-success' : 'badge-danger'}">
+               ${c.avgDeltaFromPrev >= 0 ? '+' : ''}${c.avgDeltaFromPrev.toFixed(1).replace('.', ',')} p.p.
+             </span>`
+          : `<span class="badge badge-neutral">Base</span>`;
+
+      return `
+        <div class="cycle-mini-card">
+          <div class="cycle-mini-head">
+            <span>Ciclo ${c.cycleNum}</span>
+            ${deltaBadge}
+          </div>
+          <div class="cycle-mini-pct">${formatPct(c.aproveitamento)}</div>
+          <div class="cycle-mini-meta">
+            ${formatInt(c.total)} questões · ${c.entries} bloco${c.entries === 1 ? '' : 's'}
+            ${c.pairedCount > 0 ? `· ${c.pairedCount} revisados` : ''}
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+
+  const blockCardsHtml = ['A', 'B', 'C']
+    .map((bk) => {
+      const b = blockTotals[bk];
+      const tone = pctTone(b.aproveitamento);
+      const total = Math.max(1, b.total);
+      const safeW = b.total > 0 ? (b.seguros / total) * 100 : 0;
+      const doubtW = b.total > 0 ? (b.duvidas / total) * 100 : 0;
+      const errW = b.total > 0 ? (b.erros / total) * 100 : 0;
+
+      return `
+        <div class="block-summary-card">
+          <div class="block-card-head">
+            <h3>Bloco ${bk}</h3>
+            <span class="badge badge-${tone}">${b.filledBlocks}/${b.totalBlocks} blocos</span>
+          </div>
+          <div class="block-card-pct">${formatPct(b.aproveitamento)}</div>
+          <div class="stacked-bar-track">
+            ${b.total > 0 ? `
+              <div class="stacked-seg-safe" style="width:${safeW.toFixed(2)}%"></div>
+              <div class="stacked-seg-doubt" style="width:${doubtW.toFixed(2)}%"></div>
+              <div class="stacked-seg-err" style="width:${errW.toFixed(2)}%"></div>
+            ` : ''}
+            <div class="bar-target-line"></div>
+          </div>
+          <div class="block-card-stats">
+            <div><span>Total</span><strong>${formatInt(b.total)}</strong></div>
+            <div><span>Com dúvida</span><strong>${formatInt(b.duvidas)}</strong></div>
+            <div><span>Erros</span><strong>${formatInt(b.erros)}</strong></div>
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+
+  const topAlerts = review.queue.slice(0, 4);
+  const alertsHtml =
+    topAlerts.length > 0
+      ? topAlerts
+          .map((item) => {
+            const c = item.latestCycle;
+            const tone = pctTone(c?.aproveitamento);
+            return `
+              <div class="review-card" style="padding:12px 14px; grid-template-columns: 44px 1fr auto;">
+                <div class="priority-score ${item.reviewScore >= 55 ? 'is-high' : 'is-medium'}" style="width:42px;height:42px;">
+                  <span>${item.reviewScore}</span>
+                  <small>prio</small>
+                </div>
+                <div class="review-main">
+                  <div class="review-meta-top">
+                    <span class="sigla-tag">${escapeHtml(item.sigla)}</span>
+                    <span class="badge badge-neutral">Bloco ${escapeHtml(item.bloco)}</span>
+                    <span class="badge badge-${tone}">C${c.cycleNum}: ${formatPct(c.aproveitamento)}</span>
+                  </div>
+                  <h3>${escapeHtml(item.filtro)}</h3>
+                  <div class="review-reasons">
+                    ${item.reviewReasons.slice(0, 2).map((r) => `<span class="badge badge-warning">${escapeHtml(r)}</span>`).join('')}
+                  </div>
+                </div>
+                <button class="btn btn-secondary btn-xs" type="button" data-quick-review-row="${item.rowNumber}" data-quick-review-cycle="${item.nextCycleNum}">
+                  + C${item.nextCycleNum}
+                </button>
+              </div>
+            `;
+          })
+          .join('')
+      : `<div class="empty-state"><h3>Nenhum alerta crítico</h3><p>Todos os filtros avaliados estão com desempenho excelente.</p></div>`;
+
+  container.innerHTML = `
+    <div class="section-header">
+      <div>
+        <h2>Visão Geral de Desempenho</h2>
+        <p class="section-subtitle">
+          ${inicio?.studentName ? `Mentorando: <strong>${escapeHtml(inicio.studentName)}</strong> · ` : ''}
+          ${formatInt(kpis.lancamentosTotal)} lançamentos distribuídos em ${activeCycles.length} ciclo${activeCycles.length === 1 ? '' : 's'} ativo${activeCycles.length === 1 ? '' : 's'}
+        </p>
+      </div>
+      <div style="display:flex; gap:8px; flex-wrap:wrap;">
+        <button class="btn btn-secondary btn-sm" type="button" data-go-tab="revisao">
+          Ver fila de revisão (${review.queue.length})
+        </button>
+        <button class="btn btn-secondary btn-sm" type="button" data-go-tab="plano">
+          Plano: ${planSummary.sessionsDone} sessões · ${formatMinutesHM(planSummary.totalMinutes)}
+        </button>
+      </div>
+    </div>
+
+    <div class="kpi-grid">
+      <article class="kpi-card">
+        <span class="kpi-label">Questões Resolvidas</span>
+        <div class="kpi-value">${formatInt(kpis.totalQuestoes)}</div>
+        <div class="kpi-meta">
+          <span>${formatInt(kpis.acertosTotal)} acertos</span>
+          <span>·</span>
+          <span>${formatInt(kpis.erros)} erros</span>
+        </div>
+      </article>
+
+      <article class="kpi-card">
+        <span class="kpi-label">Aproveitamento Geral</span>
+        <div class="kpi-value is-${aprTone}">${formatPct(kpis.aproveitamentoGeral)}</div>
+        <div class="kpi-meta">
+          <span class="badge badge-${aprTone}">${kpis.aproveitamentoGeral >= 90 ? 'Acima da meta (90%)' : 'Meta de referência: 90%'}</span>
+        </div>
+      </article>
+
+      <article class="kpi-card">
+        <span class="kpi-label">Taxa de Segurança</span>
+        <div class="kpi-value">${formatPct(kpis.taxaConfianca)}</div>
+        <div class="kpi-meta">
+          <span>${formatInt(kpis.acertosSeguros)} seguros</span>
+          <span>·</span>
+          <span class="badge badge-warning">${formatInt(kpis.acertosDuvida)} c/ dúvida</span>
+        </div>
+      </article>
+
+      <article class="kpi-card">
+        <span class="kpi-label">Cobertura do Edital</span>
+        <div class="kpi-value">${kpis.filtrosIniciados}<span style="font-size:1.1rem;color:var(--ink-muted)">/${kpis.filtrosTotal}</span></div>
+        <div class="kpi-meta">
+          <span>${kpis.blocosPreenchidos} de ${kpis.blocosTotal} blocos iniciados</span>
+        </div>
+      </article>
+    </div>
+
+    <div class="grid-2">
+      <section class="card">
+        <div class="card-header">
+          <div>
+            <h3 class="card-title">Evolução entre Ciclos</h3>
+            <p class="card-caption">Aproveitamento (%) e volume de questões por ciclo, com ganho médio em filtros refeitos</p>
+          </div>
+          <span class="badge badge-info">Meta 90%</span>
+        </div>
+        ${renderCycleEvolutionChart(activeCycles)}
+        <div class="cycle-strip">${cycleCardsHtml}</div>
+      </section>
+
+      <section class="card">
+        <div class="card-header">
+          <div>
+            <h3 class="card-title">Composição das Respostas</h3>
+            <p class="card-caption">Proporção entre domínio seguro, acertos com dúvida e erros</p>
+          </div>
+        </div>
+        ${renderCompositionDonut(kpis)}
+      </section>
+    </div>
+
+    <div class="grid-3">${blockCardsHtml}</div>
+
+    <div class="grid-2">
+      <section class="card">
+        <div class="card-header">
+          <div>
+            <h3 class="card-title">Desempenho por Matéria</h3>
+            <p class="card-caption">Clique em qualquer disciplina para abrir seus filtros no Registro de Questões</p>
+          </div>
+        </div>
+        ${renderSubjectBars(subjectsSummary)}
+      </section>
+
+      <section class="card">
+        <div class="card-header">
+          <div>
+            <h3 class="card-title">Prioridades de Revisão</h3>
+            <p class="card-caption">Tópicos que combinam menor aproveitamento, dúvidas ou tempo sem revisão</p>
+          </div>
+          <button class="btn btn-ghost btn-xs" type="button" data-go-tab="revisao">Ver tudo →</button>
+        </div>
+        <div class="review-list">${alertsHtml}</div>
+      </section>
+    </div>
+  `;
+
+  container.querySelectorAll('[data-jump-subject]').forEach((el) => {
+    const go = () => actions.jumpToSubject(el.dataset.jumpSubject);
+    el.addEventListener('click', go);
+    el.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        go();
+      }
+    });
+  });
+
+  container.querySelectorAll('[data-go-tab]').forEach((el) => {
+    el.addEventListener('click', () => actions.switchTab(el.dataset.goTab));
+  });
+
+  container.querySelectorAll('[data-quick-review-row]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      actions.openCycleModal({
+        rowNumber: Number(btn.dataset.quickReviewRow),
+        cycleNum: Number(btn.dataset.quickReviewCycle)
+      });
+    });
+  });
+}

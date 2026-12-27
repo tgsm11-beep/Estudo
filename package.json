@@ -1,0 +1,14 @@
+{
+  "name": "painel-estudo-trt-rs",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Painel de Estudo — TRT RS (AJAJ + TJAA): Controle de Questões por Ciclo, Revisão e Plano de Estudos integrado ao Google Sheets.",
+  "scripts": {
+    "dev": "node server.mjs",
+    "start": "node server.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
