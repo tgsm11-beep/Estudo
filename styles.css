@@ -1687,23 +1687,144 @@ body {
    Seletor de Perfis & Meta & Ritmo
    ========================================================================== */
 
-.profile-select {
+.profile-selector-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 0 2px;
   height: 36px;
-  padding: 0 24px 0 9px;
+  max-width: 175px;
+  flex-shrink: 0;
+}
+
+.profile-selector-wrap.is-locked {
+  border-color: rgba(180, 114, 24, 0.45);
+  background: var(--warning-bg);
+  padding-left: 8px;
+}
+
+.profile-lock-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--warning);
+  flex-shrink: 0;
+}
+
+.profile-select {
+  height: 34px;
+  padding: 0 22px 0 8px;
   font-family: var(--font-sans);
   font-size: 0.8rem;
   font-weight: 600;
   color: var(--ink);
-  background: var(--surface-subtle);
-  border: 1px solid var(--border);
+  background: transparent;
+  border: none;
   border-radius: var(--radius-sm);
   cursor: pointer;
-  max-width: 150px;
+  max-width: 145px;
+  min-width: 0;
+  text-overflow: ellipsis;
 }
 
 .profile-select:focus {
   outline: none;
+}
+
+.profile-selector-wrap:focus-within {
   border-color: var(--brand);
+}
+
+.profile-select:disabled {
+  cursor: not-allowed;
+  opacity: 0.92;
+  color: var(--ink);
+  padding-right: 10px;
+}
+
+.student-mode-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.student-session-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  border: 1px solid var(--brand);
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+}
+
+.student-session-info {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.student-session-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.student-session-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+}
+
+.student-token-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.student-token-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.student-local-box {
+  padding-top: 10px;
+  border-top: 1px dashed var(--border);
+}
+
+.student-profiles-checklist {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.student-profile-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  font-size: 0.82rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.student-profile-chip input {
+  margin: 0;
 }
 
 .profiles-list {

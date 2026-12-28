@@ -59,13 +59,78 @@
   } catch (_) {}
 
   const allProfiles = { ...DEFAULT_PROFILES, ...savedProfiles };
-  const urlProfile = new URLSearchParams(window.location.search).get('perfil');
-  const activeId =
-    (urlProfile && allProfiles[urlProfile] && urlProfile) ||
-    localStorage.getItem('estudo_active_profile') ||
-    'trt-rs';
 
-  const active = allProfiles[activeId] || allProfiles['trt-rs'];
+  // Modo Aluno: estudo_student_session = { studentId, studentName, studentToken, allowedProfiles[], defaultProfile, lockProfile }
+  let rawSession = null;
+  try {
+    rawSession = JSON.parse(localStorage.getItem('estudo_student_session') || 'null');
+  } catch (_) {}
+
+  let studentSession = null;
+  let visibleProfiles = allProfiles;
+
+  if (rawSession && typeof rawSession === 'object' && !Array.isArray(rawSession)) {
+    const rawAllowed = Array.isArray(rawSession.allowedProfiles)
+      ? rawSession.allowedProfiles
+          .map((id) => String(id || '').trim().toLowerCase())
+          .filter((id) => Boolean(id && allProfiles[id]))
+      : [];
+
+    const uniqueAllowed = [...new Set(rawAllowed)];
+    if (uniqueAllowed.length > 0) {
+      const filteredMap = {};
+      uniqueAllowed.forEach((id) => {
+        filteredMap[id] = allProfiles[id];
+      });
+      visibleProfiles = filteredMap;
+
+      const defaultProfile =
+        rawSession.defaultProfile && filteredMap[rawSession.defaultProfile]
+          ? rawSession.defaultProfile
+          : uniqueAllowed[0];
+
+      studentSession = {
+        studentId: String(rawSession.studentId || defaultProfile).trim(),
+        studentName: String(rawSession.studentName || '').trim(),
+        studentToken: String(rawSession.studentToken || '').trim(),
+        allowedProfiles: uniqueAllowed,
+        defaultProfile,
+        lockProfile: Boolean(rawSession.lockProfile)
+      };
+    }
+  }
+
+  const searchParams = new URLSearchParams(window.location.search);
+  const urlProfile = searchParams.get('perfil');
+  const fallbackId = studentSession ? studentSession.defaultProfile : 'trt-rs';
+
+  // Se o modo aluno estiver ativo e a URL tentar abrir ?perfil= fora de allowedProfiles, bloqueia e redireciona
+  if (studentSession && urlProfile && !visibleProfiles[urlProfile]) {
+    try {
+      localStorage.setItem('estudo_active_profile', fallbackId);
+      sessionStorage.setItem('estudo_blocked_profile', urlProfile);
+    } catch (_) {}
+    const redirectUrl = new URL(window.location.href);
+    redirectUrl.searchParams.set('perfil', fallbackId);
+    window.location.replace(redirectUrl.toString());
+  }
+
+  const storedActiveId = localStorage.getItem('estudo_active_profile');
+  let activeId =
+    (urlProfile && visibleProfiles[urlProfile] && urlProfile) ||
+    (storedActiveId && visibleProfiles[storedActiveId] && storedActiveId) ||
+    fallbackId;
+
+  if (studentSession && !visibleProfiles[activeId]) {
+    activeId = studentSession.defaultProfile;
+  }
+  if (studentSession && storedActiveId !== activeId) {
+    try {
+      localStorage.setItem('estudo_active_profile', activeId);
+    } catch (_) {}
+  }
+
+  const active = visibleProfiles[activeId] || visibleProfiles[fallbackId] || allProfiles['trt-rs'];
 
   // Permite ajustar targetWeeks direto pela UI e salvar sem redeploy
   let savedGoal = null;
@@ -73,9 +138,14 @@
     savedGoal = JSON.parse(localStorage.getItem(`estudo_goal_${active.id}`) || 'null');
   } catch (_) {}
 
-  window.ESTUDO_PROFILES = allProfiles;
+  window.ESTUDO_ALL_PROFILES = allProfiles;
+  window.ESTUDO_PROFILES = visibleProfiles;
+  window.ESTUDO_STUDENT_SESSION = studentSession;
   window.ESTUDO_CONFIG = {
     ...active,
+    studentName: (studentSession && studentSession.studentName) || active.studentName || '',
+    studentToken: (studentSession && studentSession.studentToken) || '',
+    lockProfile: Boolean((studentSession && studentSession.lockProfile) || active.lockProfile),
     studyGoal: { ...active.studyGoal, ...(savedGoal || {}) },
     appsScriptUrl: localStorage.getItem(`estudo_apps_script_${active.id}`) || active.appsScriptUrl || '',
     get csvUrl() {

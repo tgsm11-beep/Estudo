@@ -93,7 +93,7 @@ async function getGoogleAccessToken(serviceAccount) {
 }
 
 function buildValueRanges(operation) {
-  if (operation.action === 'updateCycle') {
+  if (operation.action === 'updateCycle' || operation.action === 'upsertCycle') {
     const rowNumber = Number(operation.rowNumber);
     const cycleNum = Number(operation.cycleNum);
     const explicitCol =
@@ -287,6 +287,8 @@ export default async function handler(req, res) {
       const result = await writeViaAppsScript(effectiveScriptUrl, {
         action: 'ping',
         spreadsheetId,
+        profileId: body.profileId || '',
+        studentToken: body.studentToken || '',
         secret: body.secret || process.env.APPS_SCRIPT_SECRET || ''
       });
       res.status(200).json(result);
@@ -294,6 +296,7 @@ export default async function handler(req, res) {
     }
 
     const passthroughActions = new Set([
+      'authStudent',
       'getEmailConfig',
       'configureEmail',
       'sendEmailNow',
@@ -307,13 +310,15 @@ export default async function handler(req, res) {
           ok: false,
           code: 'WRITE_NOT_CONFIGURED',
           error:
-            'Conecte a URL do Google Apps Script em "⚙ Sincronização & Perfis" para gerenciar disparos de e-mail ou criar planilhas no Google Sheets.'
+            'Conecte a URL do Google Apps Script em "⚙ Sincronização & Perfis" para gerenciar disparos de e-mail, autenticação de aluno ou criar planilhas no Google Sheets.'
         });
         return;
       }
       const forwardPayload = {
         action,
         spreadsheetId,
+        profileId: body.profileId || '',
+        studentToken: body.studentToken || body.token || '',
         secret: body.secret || process.env.APPS_SCRIPT_SECRET || ''
       };
       if (body.templateSpreadsheetId !== undefined) forwardPayload.templateSpreadsheetId = body.templateSpreadsheetId;
@@ -340,6 +345,8 @@ export default async function handler(req, res) {
       const result = await writeViaAppsScript(effectiveScriptUrl, {
         action: 'batch',
         spreadsheetId,
+        profileId: body.profileId || '',
+        studentToken: body.studentToken || '',
         secret: body.secret || process.env.APPS_SCRIPT_SECRET || '',
         operations
       });

@@ -3,7 +3,49 @@ const LEGACY_SETTINGS_KEY = 'estudo_trtrs_settings_v1';
 const THEME_KEY = 'estudo_theme';
 const CUSTOM_PROFILES_KEY = 'estudo_custom_profiles';
 const ACTIVE_PROFILE_KEY = 'estudo_active_profile';
+const STUDENT_SESSION_KEY = 'estudo_student_session';
 const BUILTIN_PROFILE_IDS = new Set(['trt-rs']);
+
+export function loadStudentSession() {
+  try {
+    const raw = localStorage.getItem(STUDENT_SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function saveStudentSession(session) {
+  if (!session || typeof session !== 'object') {
+    localStorage.removeItem(STUDENT_SESSION_KEY);
+    return null;
+  }
+  const allowed = Array.isArray(session.allowedProfiles)
+    ? [...new Set(session.allowedProfiles.map((id) => String(id || '').trim().toLowerCase()).filter(Boolean))]
+    : [];
+  if (allowed.length === 0) {
+    localStorage.removeItem(STUDENT_SESSION_KEY);
+    return null;
+  }
+  const normalized = {
+    studentId: String(session.studentId || allowed[0]).trim(),
+    studentName: String(session.studentName || '').trim(),
+    studentToken: String(session.studentToken || '').trim(),
+    allowedProfiles: allowed,
+    defaultProfile: session.defaultProfile && allowed.includes(session.defaultProfile) ? session.defaultProfile : allowed[0],
+    lockProfile: Boolean(session.lockProfile)
+  };
+  localStorage.setItem(STUDENT_SESSION_KEY, JSON.stringify(normalized));
+  localStorage.setItem(ACTIVE_PROFILE_KEY, normalized.defaultProfile);
+  return normalized;
+}
+
+export function clearStudentSession() {
+  localStorage.removeItem(STUDENT_SESSION_KEY);
+}
 
 export function getActiveProfileId() {
   return window.ESTUDO_CONFIG?.id || 'trt-rs';
@@ -140,12 +182,14 @@ export function saveStudyGoal(goal, profileId = getActiveProfileId()) {
 
 export function resetStudyGoal(profileId = getActiveProfileId()) {
   localStorage.removeItem(goalKey(profileId));
-  const baseGoal = window.ESTUDO_PROFILES?.[profileId]?.studyGoal || {
-    startDate: '2026-12-28',
-    targetWeeks: 16,
-    daysPerWeek: 6,
-    hoursPerDay: 3
-  };
+  const baseGoal =
+    window.ESTUDO_ALL_PROFILES?.[profileId]?.studyGoal ||
+    window.ESTUDO_PROFILES?.[profileId]?.studyGoal || {
+      startDate: '2026-12-28',
+      targetWeeks: 16,
+      daysPerWeek: 6,
+      hoursPerDay: 3
+    };
   if (window.ESTUDO_CONFIG && window.ESTUDO_CONFIG.id === profileId) {
     window.ESTUDO_CONFIG.studyGoal = { ...baseGoal };
   }
@@ -202,7 +246,7 @@ export function validateProfile(raw) {
     };
   }
 
-  const template = window.ESTUDO_PROFILES?.['trt-rs'] || {};
+  const template = window.ESTUDO_ALL_PROFILES?.['trt-rs'] || window.ESTUDO_PROFILES?.['trt-rs'] || {};
   const normalizedSheets = {};
   for (const [key, def] of Object.entries(raw.sheets || {})) {
     if (!def || typeof def !== 'object') continue;
@@ -244,7 +288,12 @@ export function saveCustomProfile(profile) {
   const custom = loadCustomProfiles();
   custom[profile.id] = profile;
   localStorage.setItem(CUSTOM_PROFILES_KEY, JSON.stringify(custom));
-  if (window.ESTUDO_PROFILES) {
+  if (window.ESTUDO_ALL_PROFILES) {
+    window.ESTUDO_ALL_PROFILES[profile.id] = profile;
+  }
+  const session = window.ESTUDO_STUDENT_SESSION;
+  const isAllowed = !session || (Array.isArray(session.allowedProfiles) && session.allowedProfiles.includes(profile.id));
+  if (window.ESTUDO_PROFILES && isAllowed) {
     window.ESTUDO_PROFILES[profile.id] = profile;
   }
   return custom;
@@ -256,12 +305,16 @@ export function removeCustomProfile(id) {
   if (!(id in custom)) return false;
   delete custom[id];
   localStorage.setItem(CUSTOM_PROFILES_KEY, JSON.stringify(custom));
+  if (window.ESTUDO_ALL_PROFILES) {
+    delete window.ESTUDO_ALL_PROFILES[id];
+  }
   if (window.ESTUDO_PROFILES) {
     delete window.ESTUDO_PROFILES[id];
   }
   try {
     if (localStorage.getItem(ACTIVE_PROFILE_KEY) === id) {
-      localStorage.setItem(ACTIVE_PROFILE_KEY, 'trt-rs');
+      const fallback = window.ESTUDO_STUDENT_SESSION?.defaultProfile || 'trt-rs';
+      localStorage.setItem(ACTIVE_PROFILE_KEY, fallback);
     }
   } catch {
     // ignore
@@ -364,6 +417,8 @@ export async function pushOperationsToSheet(operations, config, settings, server
 
   const payload = {
     action: 'batch',
+    profileId: config.id || '',
+    studentToken: config.studentToken || '',
     spreadsheetId: config.spreadsheetId,
     appsScriptUrl: settings.appsScriptUrl || '',
     secret: settings.secret || '',
@@ -401,6 +456,8 @@ export async function testWriteConnection(config, appsScriptUrl, secret) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       action: 'ping',
+      profileId: config.id || '',
+      studentToken: config.studentToken || '',
       spreadsheetId: config.spreadsheetId,
       appsScriptUrl: appsScriptUrl || '',
       secret: secret || ''
@@ -457,6 +514,8 @@ export async function callAppsScriptAction(action, extraPayload, config, setting
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       action,
+      profileId: config.id || '',
+      studentToken: config.studentToken || '',
       spreadsheetId: config.spreadsheetId,
       appsScriptUrl: settings?.appsScriptUrl || '',
       secret: settings?.secret || '',
@@ -472,6 +531,10 @@ export async function callAppsScriptAction(action, extraPayload, config, setting
   return data;
 }
 
+export async function authenticateStudentToken(studentToken, config, settings) {
+  return callAppsScriptAction('authStudent', { studentToken: String(studentToken || '').trim() }, config, settings);
+}
+
 export async function configureRemoteEmail(emailConfig, config, settings) {
   return callAppsScriptAction('configureEmail', { emailConfig }, config, settings);
 }
@@ -483,6 +546,8 @@ export async function sendEmailReportNow(emailConfig, config, settings) {
 export async function createRemoteSpreadsheet(spec, config, settings) {
   const payload = {
     action: 'createStudy',
+    profileId: spec.profileId || config.id || '',
+    studentToken: config.studentToken || '',
     spreadsheetId: config.spreadsheetId,
     templateSpreadsheetId: spec.templateSpreadsheetId || config.spreadsheetId,
     secret: settings?.secret || '',

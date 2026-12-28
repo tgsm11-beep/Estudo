@@ -19,6 +19,7 @@
 var OPTIONAL_SECRET = ''; // Opcional: se preencher, informe o mesmo valor no Painel
 var DEFAULT_SPREADSHEET_ID = '1W2kFEJlSTIypslGCFxg9f_TVsqr_jUpeZw-LMDKozX4';
 var DEFAULT_SHEET_NAME = 'Registro de Questões';
+var ACCESS_SHEET_NAME = 'Acessos'; // Aba opcional com colunas: studentToken, studentName, allowedProfiles, spreadsheetId
 
 var CYCLE_BLOCKS = [
   { num: 1,  startCol: 5  }, // F..K (escreve F..I, preserva J=Total e K=Apr.%)
@@ -38,38 +39,140 @@ var CYCLE_START_COLS = {
   6: 40, 7: 47, 8: 54, 9: 61, 10: 68
 };
 
-function doGet() {
-  return jsonResponse({
-    ok: true,
-    service: 'Painel de Estudo (Apps Script v2)',
-    features: ['write', 'email_schedule', 'create_spreadsheet'],
-    timestamp: new Date().toISOString()
-  });
+function doGet(e) {
+  try {
+    var params = (e && e.parameter) || {};
+    var action = String(params.action || '').trim();
+    var masterSs = openMasterSpreadsheetSafe_();
+
+    if (action === 'authStudent') {
+      var authRes = authorizeStudentRequest_(params, masterSs, 'authStudent');
+      if (!authRes.ok) return jsonResponse(authRes);
+      return jsonResponse({
+        ok: true,
+        student: formatStudentPayload_(authRes.entry),
+        timestamp: new Date().toISOString()
+      });
+    }
+
+    var isReadRequest =
+      action === 'read' ||
+      Boolean(params.spreadsheetId) ||
+      Boolean(params.profileId) ||
+      Boolean(params.sheetName);
+
+    if (isReadRequest) {
+      var readAuth = authorizeStudentRequest_(params, masterSs, 'read');
+      if (!readAuth.ok) return jsonResponse(readAuth);
+
+      var targetSsId =
+        String(params.spreadsheetId || '').trim() ||
+        (readAuth.entry && readAuth.entry.spreadsheetId) ||
+        resolveSpreadsheetId_();
+      var targetSs = SpreadsheetApp.openById(targetSsId);
+      var sheetName = String(params.sheetName || DEFAULT_SHEET_NAME).trim();
+      var sheet = targetSs.getSheetByName(sheetName);
+      if (!sheet) {
+        return jsonResponse({ ok: false, error: 'Aba não encontrada: ' + sheetName });
+      }
+      var rows = sheet.getDataRange().getDisplayValues();
+      return jsonResponse({
+        ok: true,
+        spreadsheetId: targetSs.getId(),
+        spreadsheetTitle: targetSs.getName(),
+        sheetName: sheetName,
+        rows: rows,
+        student: readAuth.entry ? formatStudentPayload_(readAuth.entry) : null,
+        timestamp: new Date().toISOString()
+      });
+    }
+
+    var dir = loadAccessDirectory_(masterSs);
+    return jsonResponse({
+      ok: true,
+      service: 'Painel de Estudo (Apps Script v3)',
+      authRequired: dir.authConfigured,
+      features: ['write', 'email_schedule', 'create_spreadsheet', 'student_auth'],
+      timestamp: new Date().toISOString()
+    });
+  } catch (err) {
+    return jsonResponse({
+      ok: false,
+      error: err && err.message ? err.message : String(err)
+    });
+  }
 }
 
 function doPost(e) {
   try {
     var payload = JSON.parse((e && e.postData && e.postData.contents) || '{}');
+    var masterSs = openMasterSpreadsheetSafe_();
+    var dir = loadAccessDirectory_(masterSs);
+    var hasStudentToken = Boolean(String(payload.studentToken || payload.token || '').trim());
 
-    if (OPTIONAL_SECRET && payload.secret !== OPTIONAL_SECRET) {
+    if (OPTIONAL_SECRET && payload.secret !== OPTIONAL_SECRET && !(hasStudentToken && dir.authConfigured)) {
       return jsonResponse({ ok: false, error: 'Chave secreta inválida.' });
     }
 
-    if (payload.action === 'createStudy' || payload.action === 'createSpreadsheet') {
+    var action = String(payload.action || '').trim();
+
+    if (action === 'authStudent') {
+      var loginAuth = authorizeStudentRequest_(payload, masterSs, 'authStudent');
+      if (!loginAuth.ok) return jsonResponse(loginAuth);
+      return jsonResponse({
+        ok: true,
+        student: formatStudentPayload_(loginAuth.entry),
+        timestamp: new Date().toISOString()
+      });
+    }
+
+    var reqProfileId = String(
+      payload.profileId || (payload.spec && payload.spec.profileId) || ''
+    ).trim();
+    var reqSpreadsheetId = String(
+      payload.spreadsheetId || (payload.spec && payload.spec.spreadsheetId) || ''
+    ).trim();
+
+    var auth = authorizeStudentRequest_(
+      {
+        studentToken: payload.studentToken || payload.token || '',
+        secret: payload.secret || '',
+        profileId: reqProfileId,
+        spreadsheetId: reqSpreadsheetId
+      },
+      masterSs,
+      action || 'write'
+    );
+    if (!auth.ok) {
+      return jsonResponse(auth);
+    }
+
+    if (action === 'createStudy' || action === 'createSpreadsheet') {
       return jsonResponse(createStudy_(payload));
     }
 
-    if (payload.action === 'getEmailConfig') {
+    if (action === 'getEmailConfig') {
       return jsonResponse(getEmailConfig_());
     }
 
-    if (payload.action === 'configureEmail') {
-      return jsonResponse(configureEmail_(payload.emailConfig || {}, payload.spreadsheetId));
+    if (action === 'configureEmail') {
+      return jsonResponse(
+        configureEmail_(
+          payload.emailConfig || {},
+          reqSpreadsheetId || (auth.entry && auth.entry.spreadsheetId) || ''
+        )
+      );
     }
 
-    if (payload.action === 'sendEmailNow') {
+    if (action === 'sendEmailNow') {
       var sent = enviarRelatorioEstudo(
-        Object.assign({ force: true, spreadsheetId: payload.spreadsheetId }, payload.emailConfig || {})
+        Object.assign(
+          {
+            force: true,
+            spreadsheetId: reqSpreadsheetId || (auth.entry && auth.entry.spreadsheetId) || ''
+          },
+          payload.emailConfig || {}
+        )
       );
       return jsonResponse({
         ok: true,
@@ -79,27 +182,45 @@ function doPost(e) {
       });
     }
 
-    var ss = payload.spreadsheetId
-      ? SpreadsheetApp.openById(payload.spreadsheetId)
-      : SpreadsheetApp.openById(resolveSpreadsheetId_());
+    var effectiveSsId =
+      reqSpreadsheetId ||
+      (auth.entry && !auth.isAdmin && auth.entry.spreadsheetId) ||
+      resolveSpreadsheetId_();
+    var ss = SpreadsheetApp.openById(effectiveSsId);
 
-    if (payload.action === 'ping') {
+    if (action === 'ping') {
       return jsonResponse({
         ok: true,
         spreadsheetTitle: ss.getName(),
-        features: ['write', 'email_schedule', 'create_spreadsheet'],
+        authActive: auth.authActive,
+        student: auth.entry ? formatStudentPayload_(auth.entry) : null,
+        features: ['write', 'email_schedule', 'create_spreadsheet', 'student_auth'],
         message: 'Conexão verificada com sucesso!'
       });
     }
 
     var ops =
-      payload.action === 'batch' && Array.isArray(payload.operations)
+      action === 'batch' && Array.isArray(payload.operations)
         ? payload.operations
         : [payload];
 
     var updated = 0;
     for (var i = 0; i < ops.length; i++) {
-      applyOperation_(ss, ops[i]);
+      var op = ops[i] || {};
+      if (auth.authActive && !auth.isAdmin && (op.spreadsheetId || op.profileId)) {
+        var opAuth = authorizeStudentRequest_(
+          {
+            studentToken: payload.studentToken || payload.token || '',
+            secret: payload.secret || '',
+            profileId: op.profileId || reqProfileId,
+            spreadsheetId: op.spreadsheetId || effectiveSsId
+          },
+          masterSs,
+          op.action || 'write'
+        );
+        if (!opAuth.ok) return jsonResponse(opAuth);
+      }
+      applyOperation_(ss, op);
       updated++;
     }
 
@@ -119,11 +240,310 @@ function doPost(e) {
 }
 
 /* ============================================================================
+   Autenticação opcional por token de aluno e isolamento de cursos/planilhas
+   Fontes suportadas:
+     1) Propriedade do Script: STUDENT_TOKENS_JSON (array ou mapa por token)
+        e opcional REQUIRE_STUDENT_AUTH = "true"
+     2) Aba "Acessos" na planilha principal com colunas:
+        studentToken | studentName | allowedProfiles | spreadsheetId | lockProfile | role | canCreateStudy
+   ============================================================================ */
+
+function openMasterSpreadsheetSafe_() {
+  try {
+    return SpreadsheetApp.openById(resolveSpreadsheetId_());
+  } catch (_) {
+    return null;
+  }
+}
+
+function parseListField_(raw) {
+  if (Array.isArray(raw)) {
+    return raw.map(function (v) { return String(v || '').trim(); }).filter(Boolean);
+  }
+  var str = String(raw || '').trim();
+  if (!str) return [];
+  if (str.charAt(0) === '[') {
+    try {
+      var arr = JSON.parse(str);
+      if (Array.isArray(arr)) {
+        return arr.map(function (v) { return String(v || '').trim(); }).filter(Boolean);
+      }
+    } catch (_) {}
+  }
+  return str.split(/[,;|\n]+/).map(function (v) { return v.trim(); }).filter(Boolean);
+}
+
+function extractSpreadsheetIdValue_(raw) {
+  var s = String(raw || '').trim();
+  if (!s) return '';
+  var m = s.match(/\/spreadsheets\/d\/([a-zA-Z0-9_-]{15,})/);
+  return m ? m[1] : s;
+}
+
+function parseBoolField_(val, fallback) {
+  if (val === true || val === false) return val;
+  var s = String(val === undefined || val === null ? '' : val).trim().toLowerCase();
+  if (!s) return fallback;
+  if (s === 'true' || s === '1' || s === 'sim' || s === 'yes' || s === 's') return true;
+  if (s === 'false' || s === '0' || s === 'nao' || s === 'não' || s === 'no' || s === 'n') return false;
+  return fallback;
+}
+
+function normalizeAccessEntry_(raw, fallbackToken) {
+  if (!raw || typeof raw !== 'object') return null;
+  var token = String(raw.studentToken || raw.token || fallbackToken || '').trim();
+  if (!token) return null;
+  if (raw.active !== undefined && !parseBoolField_(raw.active, true)) return null;
+
+  var profiles = parseListField_(raw.allowedProfiles || raw.profileIds || raw.profileId || raw.cursos)
+    .map(function (p) { return p.toLowerCase(); });
+  var uniqueProfiles = [];
+  for (var i = 0; i < profiles.length; i++) {
+    if (uniqueProfiles.indexOf(profiles[i]) === -1) uniqueProfiles.push(profiles[i]);
+  }
+
+  var ssRaw = parseListField_(raw.spreadsheetIds || raw.spreadsheetId || raw.planilha)
+    .map(extractSpreadsheetIdValue_)
+    .filter(Boolean);
+  var uniqueSs = [];
+  for (var j = 0; j < ssRaw.length; j++) {
+    if (uniqueSs.indexOf(ssRaw[j]) === -1) uniqueSs.push(ssRaw[j]);
+  }
+
+  var role = String(raw.role || 'student').trim().toLowerCase() || 'student';
+  var isAdmin = role === 'admin' || uniqueProfiles.indexOf('*') !== -1 || uniqueSs.indexOf('*') !== -1;
+  var defaultProfile = String(raw.defaultProfile || '').trim().toLowerCase();
+  if (!defaultProfile || (uniqueProfiles.length > 0 && uniqueProfiles.indexOf(defaultProfile) === -1)) {
+    defaultProfile = uniqueProfiles[0] || '';
+  }
+
+  return {
+    studentId: String(raw.studentId || defaultProfile || token).trim(),
+    studentToken: token,
+    studentName: String(raw.studentName || raw.name || '').trim(),
+    allowedProfiles: uniqueProfiles,
+    defaultProfile: defaultProfile,
+    spreadsheetId: uniqueSs[0] || '',
+    spreadsheetIds: uniqueSs,
+    lockProfile: parseBoolField_(raw.lockProfile, uniqueProfiles.length <= 1),
+    role: isAdmin ? 'admin' : 'student',
+    canCreateStudy: parseBoolField_(raw.canCreateStudy, isAdmin)
+  };
+}
+
+function loadAccessDirectory_(masterSs) {
+  var props = PropertiesService.getScriptProperties();
+  var requireAuth = parseBoolField_(props.getProperty('REQUIRE_STUDENT_AUTH'), false);
+  var byToken = {};
+
+  // 1) Carrega de ScriptProperties (STUDENT_TOKENS_JSON)
+  var rawJson = props.getProperty('STUDENT_TOKENS_JSON');
+  if (rawJson) {
+    try {
+      var parsed = JSON.parse(rawJson);
+      if (Array.isArray(parsed)) {
+        for (var i = 0; i < parsed.length; i++) {
+          var entryArr = normalizeAccessEntry_(parsed[i], '');
+          if (entryArr) byToken[entryArr.studentToken] = entryArr;
+        }
+      } else if (parsed && typeof parsed === 'object') {
+        var keys = Object.keys(parsed);
+        for (var k = 0; k < keys.length; k++) {
+          var entryMap = normalizeAccessEntry_(parsed[keys[k]], keys[k]);
+          if (entryMap) byToken[entryMap.studentToken] = entryMap;
+        }
+      }
+    } catch (_) {}
+  }
+
+  // 2) Carrega da aba "Acessos" (se existir na planilha principal)
+  if (masterSs) {
+    var accessSheet = null;
+    var sheets = masterSs.getSheets();
+    for (var s = 0; s < sheets.length; s++) {
+      if (normalizeSheetKey_(sheets[s].getName()) === normalizeSheetKey_(ACCESS_SHEET_NAME)) {
+        accessSheet = sheets[s];
+        break;
+      }
+    }
+    if (accessSheet && accessSheet.getLastRow() >= 2 && accessSheet.getLastColumn() >= 1) {
+      var rows = accessSheet.getDataRange().getDisplayValues();
+      var headers = rows[0].map(function (h) {
+        return normalizeSheetKey_(h).replace(/[^A-Z0-9]+/g, '');
+      });
+
+      var colOf = function (aliases) {
+        for (var a = 0; a < aliases.length; a++) {
+          var idx = headers.indexOf(aliases[a]);
+          if (idx !== -1) return idx;
+        }
+        return -1;
+      };
+
+      var cToken = colOf(['STUDENTTOKEN', 'TOKEN', 'CODIGO', 'CODIGOALUNO', 'CODIGODOALUNO']);
+      var cId = colOf(['STUDENTID', 'ID', 'IDALUNO']);
+      var cName = colOf(['STUDENTNAME', 'NOME', 'NOMEDOALUNO', 'ALUNO', 'ESTUDANTE', 'MENTORANDO']);
+      var cProfiles = colOf(['ALLOWEDPROFILES', 'PERFIS', 'CURSOS', 'PROFILEID', 'PROFILEIDS', 'PERFISAUTORIZADOS']);
+      var cDefault = colOf(['DEFAULTPROFILE', 'PERFILPADRAO']);
+      var cSheet = colOf(['SPREADSHEETID', 'SPREADSHEETIDS', 'PLANILHA', 'IDPLANILHA']);
+      var cLock = colOf(['LOCKPROFILE', 'BLOQUEARPERFIL', 'BLOQUEADO']);
+      var cRole = colOf(['ROLE', 'PAPEL', 'TIPO']);
+      var cCreate = colOf(['CANCREATESTUDY', 'CRIARPLANILHA', 'PODECRIAR']);
+      var cActive = colOf(['ACTIVE', 'ATIVO', 'STATUS']);
+
+      if (cToken !== -1) {
+        for (var r = 1; r < rows.length; r++) {
+          var row = rows[r];
+          var tokenVal = String(row[cToken] || '').trim();
+          if (!tokenVal) continue;
+          var entryRow = normalizeAccessEntry_(
+            {
+              studentToken: tokenVal,
+              studentId: cId !== -1 ? row[cId] : '',
+              studentName: cName !== -1 ? row[cName] : '',
+              allowedProfiles: cProfiles !== -1 ? row[cProfiles] : '',
+              defaultProfile: cDefault !== -1 ? row[cDefault] : '',
+              spreadsheetId: cSheet !== -1 ? row[cSheet] : '',
+              lockProfile: cLock !== -1 ? row[cLock] : '',
+              role: cRole !== -1 ? row[cRole] : '',
+              canCreateStudy: cCreate !== -1 ? row[cCreate] : '',
+              active: cActive !== -1 ? row[cActive] : ''
+            },
+            tokenVal
+          );
+          if (entryRow) byToken[entryRow.studentToken] = entryRow;
+        }
+      }
+    }
+  }
+
+  return {
+    authConfigured: requireAuth || Object.keys(byToken).length > 0,
+    byToken: byToken
+  };
+}
+
+function formatStudentPayload_(entry) {
+  if (!entry) return null;
+  return {
+    studentId: entry.studentId,
+    studentName: entry.studentName,
+    allowedProfiles: entry.allowedProfiles,
+    defaultProfile: entry.defaultProfile,
+    spreadsheetId: entry.spreadsheetId,
+    spreadsheetIds: entry.spreadsheetIds,
+    lockProfile: entry.lockProfile,
+    role: entry.role
+  };
+}
+
+function authorizeStudentRequest_(params, masterSs, actionName) {
+  params = params || {};
+  var dir = loadAccessDirectory_(masterSs);
+
+  if (!dir.authConfigured) {
+    if (actionName === 'authStudent') {
+      return {
+        ok: false,
+        code: 'AUTH_NOT_CONFIGURED',
+        error: 'Autenticação de aluno não configurada no Apps Script (crie a aba "Acessos" ou configure STUDENT_TOKENS_JSON).'
+      };
+    }
+    return { ok: true, authActive: false, isAdmin: false, entry: null };
+  }
+
+  // Bypass administrativo via OPTIONAL_SECRET
+  if (OPTIONAL_SECRET && params.secret && params.secret === OPTIONAL_SECRET) {
+    return {
+      ok: true,
+      authActive: true,
+      isAdmin: true,
+      entry: {
+        studentId: 'admin',
+        studentName: 'Administrador',
+        allowedProfiles: ['*'],
+        defaultProfile: '',
+        spreadsheetId: '',
+        spreadsheetIds: ['*'],
+        lockProfile: false,
+        role: 'admin',
+        canCreateStudy: true
+      }
+    };
+  }
+
+  var token = String(params.studentToken || params.token || '').trim();
+  if (!token) {
+    return {
+      ok: false,
+      code: 'AUTH_REQUIRED',
+      error: 'Código/token de aluno obrigatório para esta operação.'
+    };
+  }
+
+  var entry = dir.byToken[token];
+  if (!entry) {
+    return {
+      ok: false,
+      code: 'INVALID_TOKEN',
+      error: 'Código/token de aluno inválido ou inativo.'
+    };
+  }
+
+  if (entry.role === 'admin') {
+    return { ok: true, authActive: true, isAdmin: true, entry: entry };
+  }
+
+  if (actionName === 'authStudent') {
+    return { ok: true, authActive: true, isAdmin: false, entry: entry };
+  }
+
+  var reqProfile = String(params.profileId || '').trim().toLowerCase();
+  var reqSsId = extractSpreadsheetIdValue_(params.spreadsheetId || '');
+
+  if (reqProfile && entry.allowedProfiles.length > 0 && entry.allowedProfiles.indexOf(reqProfile) === -1) {
+    return {
+      ok: false,
+      code: 'FORBIDDEN_PROFILE',
+      error: 'Acesso negado: o aluno não tem permissão para o perfil "' + reqProfile + '".'
+    };
+  }
+
+  if (actionName === 'createStudy' || actionName === 'createSpreadsheet') {
+    if (!entry.canCreateStudy) {
+      return {
+        ok: false,
+        code: 'FORBIDDEN_ACTION',
+        error: 'Acesso negado: este código de aluno não tem permissão para criar novas planilhas.'
+      };
+    }
+    if (reqSsId && entry.spreadsheetIds.length > 0 && entry.spreadsheetIds.indexOf(reqSsId) === -1 && reqSsId !== resolveSpreadsheetId_()) {
+      return {
+        ok: false,
+        code: 'FORBIDDEN_SPREADSHEET',
+        error: 'Acesso negado: planilha modelo não autorizada para este aluno.'
+      };
+    }
+    return { ok: true, authActive: true, isAdmin: false, entry: entry };
+  }
+
+  if (reqSsId && entry.spreadsheetIds.length > 0 && entry.spreadsheetIds.indexOf(reqSsId) === -1) {
+    return {
+      ok: false,
+      code: 'FORBIDDEN_SPREADSHEET',
+      error: 'Acesso negado: o aluno não tem permissão para a planilha solicitada.'
+    };
+  }
+
+  return { ok: true, authActive: true, isAdmin: false, entry: entry };
+}
+
+/* ============================================================================
    Gravação de ciclos e sessões do Plano de Estudos
    ============================================================================ */
 
 function applyOperation_(ss, op) {
-  if (op.action === 'updateCycle') {
+  if (op.action === 'updateCycle' || op.action === 'upsertCycle') {
     var sheet = ss.getSheetByName(op.sheetName || DEFAULT_SHEET_NAME);
     if (!sheet) throw new Error('Aba não encontrada: ' + (op.sheetName || DEFAULT_SHEET_NAME));
 

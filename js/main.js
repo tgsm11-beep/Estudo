@@ -12,7 +12,9 @@ import {
   parseRegistro
 } from './parser.js';
 import {
+  authenticateStudentToken,
   clearAllPendingOps,
+  clearStudentSession,
   configureRemoteEmail,
   createRemoteSpreadsheet,
   exportRegistroCsv,
@@ -27,6 +29,7 @@ import {
   saveCustomProfile,
   saveEmailPrefs,
   saveSettings,
+  saveStudentSession,
   saveStudyGoal,
   sendEmailReportNow,
   setActiveProfile,
@@ -126,20 +129,40 @@ function applyTheme(theme) {
 }
 
 function renderProfileSelector() {
+  const wrap = document.getElementById('profile-selector-wrap');
+  const lockIcon = document.getElementById('profile-lock-icon');
   const sel = document.getElementById('profile-select');
   if (!sel) return;
+
+  const session = window.ESTUDO_STUDENT_SESSION || null;
   const profiles = Object.values(window.ESTUDO_PROFILES || {});
-  if (profiles.length <= 1) {
+  const isLocked = Boolean(config.lockProfile || (session && profiles.length <= 1));
+
+  if (!session && profiles.length <= 1) {
+    wrap?.classList.add('hidden');
     sel.classList.add('hidden');
     return;
   }
+
   sel.innerHTML = profiles
     .map((p) => {
       const label = (p.appTitle || p.id).replace(/^Painel de Estudo\s*[—–-]\s*/i, '');
       return `<option value="${p.id}" ${p.id === config.id ? 'selected' : ''}>${label}</option>`;
     })
     .join('');
+
+  sel.disabled = isLocked;
   sel.classList.remove('hidden');
+  wrap?.classList.remove('hidden');
+  wrap?.classList.toggle('is-locked', isLocked);
+  lockIcon?.classList.toggle('hidden', !isLocked);
+
+  if (isLocked) {
+    const owner = session?.studentName || config.studentName || 'aluno';
+    sel.title = `Curso exclusivo de ${owner} (bloqueado). Gerencie em ⚙ Sincronização & Perfis.`;
+  } else {
+    sel.title = 'Trocar perfil de estudo';
+  }
 }
 
 function recomputeAndRender(focusOptions = null) {
@@ -501,8 +524,113 @@ const actions = {
   },
 
   switchProfile(id) {
-    if (!window.ESTUDO_PROFILES?.[id]) return;
+    if (config.lockProfile && id !== config.id) {
+      toast('Curso exclusivo bloqueado para este aluno. Use "Trocar aluno / Sair" em ⚙ Sincronização & Perfis.', 'warning');
+      renderProfileSelector();
+      return;
+    }
+    if (!window.ESTUDO_PROFILES?.[id]) {
+      toast('Perfil não autorizado para o aluno ativo.', 'warning');
+      renderProfileSelector();
+      return;
+    }
     setActiveProfile(id);
+    const url = new URL(window.location.href);
+    const hadParam = url.searchParams.has('perfil');
+    url.searchParams.delete('perfil');
+    if (hadParam) {
+      window.location.href = url.toString();
+    } else {
+      window.location.reload();
+    }
+  },
+
+  activateLocalStudentSession({ studentName, allowedProfiles, lockProfile }) {
+    const saved = saveStudentSession({
+      studentId: allowedProfiles[0],
+      studentName: studentName || '',
+      studentToken: '',
+      allowedProfiles,
+      defaultProfile: allowedProfiles[0],
+      lockProfile: Boolean(lockProfile)
+    });
+    if (!saved) {
+      toast('Selecione ao menos um curso válido.', 'warning');
+      return;
+    }
+    toast(`Modo aluno ativado para ${saved.studentName || saved.defaultProfile}. Recarregando…`, 'success');
+    const url = new URL(window.location.href);
+    url.searchParams.set('perfil', saved.defaultProfile);
+    window.location.href = url.toString();
+  },
+
+  async loginStudentByToken(token) {
+    const canRemote = Boolean(state.writeConfiguredServer || state.settings.appsScriptUrl);
+    if (!canRemote) {
+      toast('Conecte a URL do Google Apps Script em "⚙ Sincronização" para autenticar por código.', 'warning');
+      return;
+    }
+
+    try {
+      const res = await authenticateStudentToken(token, config, state.settings);
+      const st = res.student;
+      if (!st || !Array.isArray(st.allowedProfiles) || st.allowedProfiles.length === 0) {
+        toast('Código validado, mas nenhum perfil autorizado foi encontrado para este aluno.', 'warning');
+        return;
+      }
+
+      const allProfiles = window.ESTUDO_ALL_PROFILES || window.ESTUDO_PROFILES || {};
+      const defaultProfile = st.defaultProfile || st.allowedProfiles[0];
+
+      // Se o perfil do aluno ainda não existir neste navegador, cria automaticamente a partir do spreadsheetId retornado
+      if (defaultProfile && defaultProfile !== '*' && !allProfiles[defaultProfile] && st.spreadsheetId) {
+        const tpl = allProfiles['trt-rs'] || config;
+        const autoProfile = validateProfile({
+          id: defaultProfile,
+          studentName: st.studentName || '',
+          appTitle: `Painel de Estudo — ${defaultProfile.replace(/-/g, ' ').toUpperCase()}`,
+          appSubtitle: `${st.studentName || 'Aluno'} · Controle de Questões por Ciclo`,
+          spreadsheetId: st.spreadsheetId,
+          sheetName: tpl.sheetName || 'Registro de Questões',
+          sheets: tpl.sheets,
+          appsScriptUrl: state.settings.appsScriptUrl || ''
+        });
+        if (autoProfile.ok) {
+          saveCustomProfile(autoProfile.profile);
+        }
+      }
+
+      const validAllowed =
+        st.role === 'admin' || st.allowedProfiles.includes('*')
+          ? Object.keys(window.ESTUDO_ALL_PROFILES || allProfiles)
+          : st.allowedProfiles.filter((id) => Boolean((window.ESTUDO_ALL_PROFILES || allProfiles)[id]));
+
+      if (validAllowed.length === 0) {
+        toast('Nenhum dos perfis autorizados para este código está cadastrado neste painel.', 'warning');
+        return;
+      }
+
+      const saved = saveStudentSession({
+        studentId: st.studentId || validAllowed[0],
+        studentName: st.studentName || '',
+        studentToken: token,
+        allowedProfiles: validAllowed,
+        defaultProfile: validAllowed.includes(defaultProfile) ? defaultProfile : validAllowed[0],
+        lockProfile: st.role === 'admin' ? false : Boolean(st.lockProfile)
+      });
+
+      toast(`Bem-vindo(a), ${saved.studentName || saved.studentId}! Carregando seus cursos…`, 'success');
+      const url = new URL(window.location.href);
+      url.searchParams.set('perfil', saved.defaultProfile);
+      window.location.href = url.toString();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Não foi possível validar o código do aluno.', 'danger');
+    }
+  },
+
+  exitStudentSession() {
+    clearStudentSession();
+    toast('Modo aluno encerrado. Restaurando perfis disponíveis…', 'default');
     const url = new URL(window.location.href);
     const hadParam = url.searchParams.has('perfil');
     url.searchParams.delete('perfil');
@@ -672,6 +800,19 @@ function init() {
 
   applyTheme(state.settings.theme || 'light');
   renderProfileSelector();
+
+  try {
+    const blockedProfile = sessionStorage.getItem('estudo_blocked_profile');
+    if (blockedProfile) {
+      sessionStorage.removeItem('estudo_blocked_profile');
+      toast(
+        `Acesso restrito ao curso do aluno: o perfil "${blockedProfile}" não está autorizado nesta sessão.`,
+        'warning'
+      );
+    }
+  } catch {
+    // ignore storage errors
+  }
 
   // Restaura aba da URL (#meta, #questoes, #revisao, etc.)
   const hashTab = window.location.hash.replace('#', '');

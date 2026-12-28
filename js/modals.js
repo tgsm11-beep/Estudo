@@ -338,11 +338,149 @@ export function setupModals(getState, actions) {
     }
   });
 
+  function renderStudentModeSection() {
+    const state = getState();
+    const session = window.ESTUDO_STUDENT_SESSION || null;
+    const cfg = window.ESTUDO_CONFIG || {};
+    const allProfiles = Object.values(window.ESTUDO_ALL_PROFILES || window.ESTUDO_PROFILES || {});
+
+    const badge = document.getElementById('student-mode-badge');
+    const activeCard = document.getElementById('student-session-active');
+    const formWrap = document.getElementById('student-session-form-wrap');
+    const nameEl = document.getElementById('student-session-name');
+    const lockBadge = document.getElementById('student-session-lock-badge');
+    const tokenBadge = document.getElementById('student-session-token-badge');
+    const coursesEl = document.getElementById('student-session-courses');
+
+    if (session) {
+      if (badge) {
+        badge.textContent = 'Modo Aluno Ativo';
+        badge.className = 'badge badge-success';
+      }
+      activeCard?.classList.remove('hidden');
+      formWrap?.classList.add('hidden');
+
+      if (nameEl) {
+        nameEl.textContent = session.studentName || state.studentName || session.studentId || 'Aluno';
+      }
+      lockBadge?.classList.toggle('hidden', !cfg.lockProfile);
+      tokenBadge?.classList.toggle('hidden', !session.studentToken);
+
+      if (coursesEl) {
+        const labels = (session.allowedProfiles || []).map((id) => {
+          const p = window.ESTUDO_PROFILES?.[id] || window.ESTUDO_ALL_PROFILES?.[id];
+          return (p?.appTitle || id).replace(/^Painel de Estudo\s*[—–-]\s*/i, '');
+        });
+        coursesEl.textContent = `Cursos autorizados: ${labels.join(', ') || '—'}`;
+      }
+    } else {
+      if (badge) {
+        badge.textContent = 'Modo Livre';
+        badge.className = 'badge badge-neutral';
+      }
+      activeCard?.classList.add('hidden');
+      formWrap?.classList.remove('hidden');
+    }
+
+    const inpName = document.getElementById('student-local-name');
+    if (inpName) {
+      inpName.value = session?.studentName || state.studentName || cfg.studentName || '';
+    }
+    const chkLock = document.getElementById('student-local-lock');
+    if (chkLock) {
+      chkLock.checked = session ? Boolean(session.lockProfile) : true;
+    }
+    const tokenInput = document.getElementById('student-token-input');
+    if (tokenInput) {
+      tokenInput.value = '';
+    }
+
+    const checklist = document.getElementById('student-local-profiles');
+    if (checklist) {
+      const selectedIds = new Set(
+        session?.allowedProfiles?.length ? session.allowedProfiles : [cfg.id || 'trt-rs']
+      );
+      checklist.innerHTML = allProfiles
+        .map((p) => {
+          const label = (p.appTitle || p.id).replace(/^Painel de Estudo\s*[—–-]\s*/i, '');
+          const checked = selectedIds.has(p.id) ? 'checked' : '';
+          return `
+            <label class="student-profile-chip">
+              <input type="checkbox" value="${escapeHtml(p.id)}" ${checked}>
+              <span>${escapeHtml(label)}</span>
+              <code style="font-size:0.72rem;opacity:0.7;">${escapeHtml(p.id)}</code>
+            </label>
+          `;
+        })
+        .join('');
+    }
+  }
+
+  document.getElementById('btn-switch-student')?.addEventListener('click', () => {
+    const formWrap = document.getElementById('student-session-form-wrap');
+    if (!formWrap) return;
+    const isNowHidden = formWrap.classList.toggle('hidden');
+    if (!isNowHidden) {
+      document.getElementById('student-token-input')?.focus();
+    }
+  });
+
+  document.getElementById('btn-exit-student')?.addEventListener('click', () => {
+    actions.exitStudentSession();
+  });
+
+  document.getElementById('btn-student-token-login')?.addEventListener('click', async () => {
+    const inp = document.getElementById('student-token-input');
+    const btn = document.getElementById('btn-student-token-login');
+    const token = (inp?.value || '').trim();
+    if (!token) {
+      actions.toast('Informe o código/token do aluno para autenticar.', 'warning');
+      inp?.focus();
+      return;
+    }
+    btn.disabled = true;
+    btn.textContent = 'Validando…';
+    try {
+      await actions.loginStudentByToken(token);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Entrar com código';
+    }
+  });
+
+  document.getElementById('btn-student-local-activate')?.addEventListener('click', () => {
+    const studentName = (document.getElementById('student-local-name')?.value || '').trim();
+    const lockProfile = Boolean(document.getElementById('student-local-lock')?.checked);
+    const checkedBoxes = Array.from(
+      document.querySelectorAll('#student-local-profiles input[type="checkbox"]:checked')
+    );
+    const allowedProfiles = checkedBoxes.map((el) => el.value).filter(Boolean);
+    if (allowedProfiles.length === 0) {
+      actions.toast('Selecione pelo menos um curso autorizado para o aluno.', 'warning');
+      return;
+    }
+    actions.activateLocalStudentSession({ studentName, allowedProfiles, lockProfile });
+  });
+
   function renderProfilesList() {
     const container = document.getElementById('profiles-list');
     if (!container) return;
     const profiles = Object.values(window.ESTUDO_PROFILES || {});
     const activeId = window.ESTUDO_CONFIG?.id;
+    const isStudentSession = Boolean(window.ESTUDO_STUDENT_SESSION);
+    const isLockedStudent = Boolean(isStudentSession && window.ESTUDO_CONFIG?.lockProfile);
+
+    const adminActions = document.getElementById('profiles-admin-actions');
+    const importWrap = document.getElementById('profiles-import-wrap');
+    const descEl = document.getElementById('profiles-section-desc');
+
+    adminActions?.classList.toggle('hidden', isLockedStudent);
+    importWrap?.classList.toggle('hidden', isLockedStudent);
+    if (descEl) {
+      descEl.innerHTML = isLockedStudent
+        ? 'Curso exclusivo ativo para este aluno. Para alterar cursos ou trocar de aluno, use <strong>Trocar aluno</strong> ou <strong>Sair</strong> na seção acima.'
+        : 'Alterne entre concursos no seletor do topo ou via URL (<code>?perfil=id</code>). Crie um novo cronograma + planilha do zero ou importe um JSON abaixo.';
+    }
 
     container.innerHTML = profiles
       .map((p) => {
@@ -355,13 +493,14 @@ export function setupModals(getState, actions) {
                 <strong>${escapeHtml(p.appTitle || p.id)}</strong>
                 <code style="font-size:0.75rem;">${escapeHtml(p.id)}</code>
                 ${isActive ? '<span class="badge badge-success">Ativo</span>' : ''}
+                ${isLockedStudent && isActive ? '<span class="badge badge-warning">Exclusivo</span>' : ''}
                 ${builtin ? '<span class="badge badge-neutral">Padrão</span>' : ''}
               </div>
               <small class="field-hint">Planilha: <code>${escapeHtml((p.spreadsheetId || '').slice(0, 18))}…</code> · Modo: ${escapeHtml(p.mode || 'cycles_matrix')}</small>
             </div>
             <div class="profile-row-actions">
-              ${!isActive ? `<button type="button" class="btn btn-secondary btn-xs" data-open-profile="${escapeHtml(p.id)}">Abrir</button>` : ''}
-              ${!builtin ? `<button type="button" class="btn btn-danger-ghost btn-xs" data-remove-profile="${escapeHtml(p.id)}">Remover</button>` : ''}
+              ${!isActive && !isLockedStudent ? `<button type="button" class="btn btn-secondary btn-xs" data-open-profile="${escapeHtml(p.id)}">Abrir</button>` : ''}
+              ${!builtin && !isStudentSession ? `<button type="button" class="btn btn-danger-ghost btn-xs" data-remove-profile="${escapeHtml(p.id)}">Remover</button>` : ''}
             </div>
           </div>
         `;
@@ -375,6 +514,7 @@ export function setupModals(getState, actions) {
       btn.addEventListener('click', () => {
         actions.deleteProfile(btn.dataset.removeProfile);
         renderProfilesList();
+        renderStudentModeSection();
       });
     });
   }
@@ -764,6 +904,7 @@ export function setupModals(getState, actions) {
         discardBtn.classList.add('hidden');
       }
 
+      renderStudentModeSection();
       renderProfilesList();
       openModal('modal-settings');
     }
