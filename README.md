@@ -39,12 +39,10 @@ A leitura da planilha funciona imediatamente ao vivo via `/api/sheets`. Para gra
 1. Defina a variável de ambiente `GOOGLE_SERVICE_ACCOUNT_JSON` na Vercel com o JSON da conta de serviço.
 2. Compartilhe a planilha como **Editor** com o e-mail da conta de serviço (`client_email`).
 
-## Relatório diário por e-mail (Apps Script)
-O arquivo [`apps-script/Code.gs`](apps-script/Code.gs) inclui o disparo diário automático (`enviarRelatorioEstudo`) com progresso do edital, pontos de melhoria e revisões atrasadas (30+ dias):
-1. No editor do Apps Script, vá em **Configurações do projeto → Propriedades do script** e adicione:
-   - `EMAIL_TO` (ex.: `tgsm11@gmail.com`)
-   - `TARGET_WEEKS` (ex.: `16`)
-   - `START_DATE` (ex.: `2026-12-28`)
-   - `APP_URL` (ex.: `https://estudo-aprovacao.vercel.app/#dashboard`)
-2. Execute **uma vez** manualmente a função `criarTriggerDiarioEstudo` (agenda o envio diário às `07:00`). Para cancelar depois, execute `removerTriggerDiarioEstudo`.
+## Relatório diário por e-mail & Criação de Nova Planilha (Apps Script v2)
+O arquivo [`apps-script/Code.gs`](apps-script/Code.gs) (também copiável com 1 clique em **⚙ Sincronização & Perfis**) agora inclui:
+- **Disparo automático configurável pelo app**: na aba **Meta & Ritmo**, escolha a frequência (**Diário**, **Dias de estudo**, **Seg a Sex**, **Semanal** ou **Pausado**), os dias da semana, o e-mail destinatário e o horário, e clique em **Salvar e agendar disparos** ou **Enviar e-mail agora**.
+- **Criar Cronograma do Zero + Nova Planilha no Google Sheets**: pelo botão **+ Novo Cronograma / Planilha**, informe o nome do estudante, envie o **edital em PDF** (extração automática via `/api/parse-edital`), ajuste o tempo diário para recalcular automaticamente as semanas e o prazo final, e crie a planilha completa direto no seu Google Drive (`Início`, `Registro de Questões` com 10 ciclos e fórmulas, `Controle por Bloco` e `Plano de Estudos` já preenchido), abrindo o novo perfil imediatamente no painel.
+- Caso já tenha implantado uma versão anterior do `Code.gs`, atualize o código no Apps Script e publique uma **Nova versão** da implantação Web App para habilitar `configureEmail`, `sendEmailNow` e `createSpreadsheet`.
+
 

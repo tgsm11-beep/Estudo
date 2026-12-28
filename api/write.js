@@ -293,6 +293,36 @@ export default async function handler(req, res) {
       return;
     }
 
+    const passthroughActions = new Set([
+      'getEmailConfig',
+      'configureEmail',
+      'sendEmailNow',
+      'createSpreadsheet'
+    ]);
+
+    if (passthroughActions.has(action)) {
+      if (!effectiveScriptUrl) {
+        res.status(501).json({
+          ok: false,
+          code: 'WRITE_NOT_CONFIGURED',
+          error:
+            'Conecte a URL do Google Apps Script em "⚙ Sincronização & Perfis" para gerenciar disparos de e-mail ou criar planilhas no Google Sheets.'
+        });
+        return;
+      }
+      const forwardPayload = {
+        action,
+        spreadsheetId,
+        secret: body.secret || process.env.APPS_SCRIPT_SECRET || ''
+      };
+      if (body.emailConfig !== undefined) forwardPayload.emailConfig = body.emailConfig;
+      if (body.spec !== undefined) forwardPayload.spec = body.spec;
+
+      const result = await writeViaAppsScript(effectiveScriptUrl, forwardPayload);
+      res.status(200).json(result);
+      return;
+    }
+
     const operations =
       action === 'batch' && Array.isArray(body.operations)
         ? body.operations

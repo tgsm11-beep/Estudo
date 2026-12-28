@@ -346,9 +346,12 @@
           <div class="guide-header">
             <div>
               <h3>Perfis de Estudo (Multi-planilha)</h3>
-              <p class="guide-steps">Alterne entre concursos no seletor do topo ou via URL (<code>?perfil=id</code>). Adicione novos perfis colando um JSON abaixo.</p>
+              <p class="guide-steps">Alterne entre concursos no seletor do topo ou via URL (<code>?perfil=id</code>). Crie um novo cronograma + planilha do zero ou importe um JSON abaixo.</p>
             </div>
-            <button id="btn-copy-profile-json" class="btn btn-secondary btn-sm" type="button">Copiar perfil atual (JSON)</button>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button id="btn-open-wizard-settings" class="btn btn-primary btn-sm" type="button">+ Criar Cronograma / Planilha</button>
+              <button id="btn-copy-profile-json" class="btn btn-secondary btn-sm" type="button">Copiar perfil atual (JSON)</button>
+            </div>
           </div>
 
           <div id="profiles-list" class="profiles-list"></div>
@@ -389,6 +392,140 @@
           </div>
         </div>
       </div>
+    </div>
+  </div>
+
+  <!-- Modal: Criar Cronograma do Zero + Nova Planilha no Google Sheets -->
+  <div id="modal-create-plan" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-create-plan-title">
+    <div class="modal-dialog modal-dialog-lg">
+      <div class="modal-header">
+        <div>
+          <h2 id="modal-create-plan-title">Criar Cronograma do Zero &amp; Nova Planilha</h2>
+          <p class="modal-subtitle">Envie o edital em PDF, defina seu tempo diário de estudo e crie automaticamente a planilha completa no Google Sheets.</p>
+        </div>
+        <button class="btn btn-ghost btn-icon modal-close" type="button" data-close-modal="modal-create-plan" aria-label="Fechar">✕</button>
+      </div>
+
+      <form id="form-create-plan" class="modal-body">
+        <div id="wiz-no-script-banner" class="info-banner hidden">
+          <span>Conecte a URL do Apps Script (atualizada com a versão v2) em <strong>⚙ Sincronização</strong> para criar a planilha direto no seu Google Drive.</span>
+          <button type="button" class="btn btn-secondary btn-xs" id="btn-wiz-open-settings">⚙ Configurar Apps Script</button>
+        </div>
+
+        <div class="form-grid-3">
+          <div class="form-field">
+            <label for="wiz-student-name">Nome do estudante</label>
+            <input id="wiz-student-name" type="text" placeholder="Ex.: Maria Oliveira" required>
+          </div>
+          <div class="form-field">
+            <label for="wiz-exam-title">Concurso / Cargo</label>
+            <input id="wiz-exam-title" type="text" placeholder="Ex.: TRE RS — Técnico Judiciário" required>
+          </div>
+          <div class="form-field">
+            <label for="wiz-profile-id">ID do perfil (URL)</label>
+            <input id="wiz-profile-id" type="text" placeholder="ex.: tre-rs" required>
+          </div>
+        </div>
+
+        <div class="wizard-upload-box">
+          <div class="wizard-upload-top">
+            <div>
+              <strong>1. Upload do Edital em PDF</strong>
+              <p class="field-hint" style="margin:2px 0 0;">Extraímos automaticamente matérias e tópicos do Conteúdo Programático (até 4,5 MB).</p>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+              <label class="btn btn-secondary btn-sm wizard-file-label" for="wiz-pdf-file">
+                Escolher PDF do Edital
+              </label>
+              <input id="wiz-pdf-file" type="file" accept="application/pdf,.pdf" class="hidden">
+              <button type="button" class="btn btn-ghost btn-xs" id="btn-wiz-parse-text" title="Estruturar texto colado abaixo em matérias e tópicos">
+                Estruturar texto colado
+              </button>
+            </div>
+          </div>
+          <div id="wiz-pdf-status" class="wizard-pdf-status hidden"></div>
+
+          <div class="form-field" style="margin-top:10px;">
+            <label for="wiz-edital-text">Matérias e tópicos extraídos (editável: <code># Matéria [SIGLA]</code> e <code>- Tópico</code>)</label>
+            <textarea id="wiz-edital-text" rows="7" placeholder="# Língua Portuguesa [LPO]&#10;- Compreensão e interpretação de textos&#10;- Ortografia e acentuação gráfica&#10;&#10;# Direito Constitucional [DCO]&#10;- Direitos e garantias fundamentais&#10;- Organização do Estado"></textarea>
+          </div>
+        </div>
+
+        <div class="wizard-schedule-box">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">
+            <strong>2. Tempo diário &amp; ajuste automático de prazo</strong>
+            <label class="checkbox-field" for="wiz-auto-weeks" style="margin:0;">
+              <input id="wiz-auto-weeks" type="checkbox" checked>
+              <span>Ajustar semanas automaticamente pelo tempo diário</span>
+            </label>
+          </div>
+
+          <div class="form-grid-3">
+            <div class="form-field">
+              <label for="wiz-start-date">Data de início</label>
+              <input id="wiz-start-date" type="date" required>
+            </div>
+            <div class="form-field">
+              <label for="wiz-days-week">Dias / semana</label>
+              <input id="wiz-days-week" type="number" min="1" max="7" step="1" value="6" required>
+            </div>
+            <div class="form-field">
+              <label for="wiz-hours-day">Horas / dia</label>
+              <input id="wiz-hours-day" type="number" min="0.5" max="16" step="0.5" value="3" required>
+            </div>
+          </div>
+
+          <div class="form-grid-3" style="margin-top:10px;">
+            <div class="form-field">
+              <label for="wiz-target-weeks">Semanas de estudo</label>
+              <input id="wiz-target-weeks" type="number" min="1" max="104" step="1" value="16" required>
+            </div>
+            <div class="form-field">
+              <label for="wiz-min-block">Tempo médio / bloco (min)</label>
+              <input id="wiz-min-block" type="number" min="20" max="240" step="5" value="75" required>
+            </div>
+            <div class="form-field">
+              <label for="wiz-blocks-mode">Estrutura da planilha</label>
+              <select id="wiz-blocks-mode">
+                <option value="abc">Padrão completo (Blocos A, B e C)</option>
+                <option value="single">Enxuto (1 bloco por tópico)</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <div class="cycle-preview-bar" id="wiz-preview-bar">
+          <div>
+            <span class="preview-label">Conteúdo do Edital</span>
+            <strong id="wiz-prev-counts">0 matérias · 0 tópicos · 0 blocos</strong>
+          </div>
+          <div>
+            <span class="preview-label">Prazo de conclusão</span>
+            <strong id="wiz-prev-deadline">—</strong>
+          </div>
+          <div>
+            <span class="preview-label">Ritmo &amp; Carga</span>
+            <strong id="wiz-prev-pace">—</strong>
+          </div>
+        </div>
+
+        <div class="wizard-options-row">
+          <label class="checkbox-field" for="wiz-share-public">
+            <input id="wiz-share-public" type="checkbox" checked>
+            <span>Compartilhar com link de leitura (para o painel carregar imediatamente)</span>
+          </label>
+        </div>
+
+        <div id="wiz-result-banner" class="info-banner hidden"></div>
+
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-wiz-download-preview">Baixar cronograma (.csv)</button>
+          <div class="modal-footer-right">
+            <button class="btn btn-ghost" type="button" data-close-modal="modal-create-plan">Cancelar</button>
+            <button id="btn-wiz-create" class="btn btn-primary" type="submit">Criar Planilha no Google Sheets</button>
+          </div>
+        </div>
+      </form>
     </div>
   </div>
 

@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import sheetsHandler from './api/sheets.js';
 import writeHandler from './api/write.js';
+import parseEditalHandler from './api/parse-edital.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 3000);
@@ -35,27 +36,31 @@ function wrapResponse(res) {
   return res;
 }
 
-async function readBody(req) {
+async function readBodyBuffer(req) {
   const chunks = [];
   for await (const chunk of req) chunks.push(chunk);
-  return Buffer.concat(chunks).toString('utf-8');
+  return Buffer.concat(chunks);
 }
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url || '/', `http://localhost:${PORT}`);
   const pathname = url.pathname;
 
-  if (pathname === '/api/sheets' || pathname === '/api/write') {
+  if (pathname === '/api/sheets' || pathname === '/api/write' || pathname === '/api/parse-edital') {
     req.query = Object.fromEntries(url.searchParams.entries());
     if (req.method === 'POST' || req.method === 'PUT') {
-      req.body = await readBody(req);
+      const buf = await readBodyBuffer(req);
+      const ct = String(req.headers['content-type'] || '').toLowerCase();
+      req.body = ct.includes('application/pdf') ? buf : buf.toString('utf-8');
     }
     wrapResponse(res);
     try {
       if (pathname === '/api/sheets') {
         await sheetsHandler(req, res);
-      } else {
+      } else if (pathname === '/api/write') {
         await writeHandler(req, res);
+      } else {
+        await parseEditalHandler(req, res);
       }
     } catch (err) {
       res.status(500).json({ ok: false, error: err.message });

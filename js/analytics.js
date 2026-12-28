@@ -404,6 +404,7 @@ export function computeAnalytics(items, controleMeta, weeks, config) {
   // Finaliza percentuais de matérias e blocos
   const subjectsSummary = [];
   for (const s of subjectMap.values()) {
+    if (s.blocosTotal === 0) continue;
     s.aproveitamento = s.total > 0 ? (s.acertos / s.total) * 100 : null;
     s.doubtRate = s.acertos > 0 ? (s.duvidas / s.acertos) * 100 : 0;
     s.filtrosTotal = s._filterSet.size;

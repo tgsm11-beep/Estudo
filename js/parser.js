@@ -38,9 +38,58 @@ export function matchSubjectMeta(rawName) {
     if (norm.includes('RACIOCINIO') && meta.sigla === 'RLM') return meta;
     if (norm.includes('INFORMATICA') && meta.sigla === 'INF') return meta;
   }
+
+  const EXTRA_SUBJECTS = [
+    { match: 'ELEITORAL', sigla: 'DEL', group: 'Específicas' },
+    { match: 'TRIBUTARIO', sigla: 'DTR', group: 'Específicas' },
+    { match: 'PROCESSUAL PENAL', sigla: 'DPP', group: 'Específicas' },
+    { match: 'PENAL', sigla: 'DPE', group: 'Específicas' },
+    { match: 'PREVIDENCIARIO', sigla: 'DPV', group: 'Específicas' },
+    { match: 'EMPRESARIAL', sigla: 'DEM', group: 'Específicas' },
+    { match: 'AMBIENTAL', sigla: 'DAM', group: 'Específicas' },
+    { match: 'DIREITOS HUMANOS', sigla: 'DHU', group: 'Básicas' },
+    { match: 'CONTABILIDADE PUBLICA', sigla: 'CPU', group: 'Específicas' },
+    { match: 'CONTABILIDADE', sigla: 'CON', group: 'Específicas' },
+    { match: 'ORCAMENT', sigla: 'AFO', group: 'Específicas' },
+    { match: 'FINANCEIRO', sigla: 'DFI', group: 'Específicas' },
+    { match: 'ESTATISTICA', sigla: 'EST', group: 'Básicas' },
+    { match: 'MATEMATICA', sigla: 'MAT', group: 'Básicas' },
+    { match: 'ETICA', sigla: 'ETI', group: 'Básicas' },
+    { match: 'ATUALIDADES', sigla: 'ATU', group: 'Básicas' },
+    { match: 'REGIMENTO INTERNO', sigla: 'RI', group: 'Específicas' },
+    { match: 'ECONOMIA', sigla: 'ECO', group: 'Específicas' },
+    { match: 'AUDITORIA', sigla: 'AUD', group: 'Específicas' },
+    { match: 'ADMINISTRACAO PUBLICA', sigla: 'APU', group: 'Específicas' },
+    { match: 'GESTAO DE PESSOAS', sigla: 'GPE', group: 'Específicas' },
+    { match: 'ARQUIVOLOGIA', sigla: 'ARQ', group: 'Básicas' }
+  ];
+
+  for (const ex of EXTRA_SUBJECTS) {
+    if (norm.includes(ex.match)) {
+      return {
+        key: rawName.trim(),
+        sigla: ex.sigla,
+        label: rawName.trim(),
+        group: ex.group
+      };
+    }
+  }
+
+  // Gera sigla distinta a partir das palavras significativas (ignora preposições)
+  const stopWords = new Set(['DE', 'DA', 'DO', 'DAS', 'DOS', 'E', 'EM', 'A', 'O', 'AS', 'OS', 'NO', 'NA', 'PARA', 'COM']);
+  const words = norm.replace(/[^A-Z0-9 ]/g, ' ').split(/\s+/).filter((w) => w && !stopWords.has(w));
+  let sigla = '';
+  if (words.length >= 2) {
+    sigla = words[0][0] + words.slice(1).map((w) => w.slice(0, 2)).join('').slice(0, 3);
+  } else if (words.length === 1) {
+    sigla = words[0].slice(0, 4);
+  } else {
+    sigla = norm.slice(0, 4) || 'MAT';
+  }
+
   return {
     key: rawName.trim(),
-    sigla: rawName.trim().slice(0, 4).toUpperCase(),
+    sigla: sigla.slice(0, 5),
     label: rawName.trim(),
     group: 'Específicas'
   };
@@ -408,7 +457,7 @@ export function parsePlanoDeEstudos(tabsMap, sheetsConfig) {
   const defs = [
     { key: 'plano1', phase: 1, range: [1, 10] },
     { key: 'plano2', phase: 2, range: [11, 20] },
-    { key: 'plano3', phase: 3, range: [21, 30] }
+    { key: 'plano3', phase: 3, range: [21, 104] }
   ];
   const sources = defs
     .filter((d) => sheetsConfig && sheetsConfig[d.key] && sheetsConfig[d.key].name)

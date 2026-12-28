@@ -147,6 +147,9 @@ export function renderMetaView(container, state, actions) {
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
         <div class="chip-row" style="margin:0;">${presetChipsHtml}</div>
+        <button class="btn btn-secondary btn-sm" type="button" id="btn-open-wizard-meta">
+          + Novo Cronograma / Planilha
+        </button>
         <button class="btn btn-primary btn-sm" type="button" id="btn-open-goal-modal">
           Ajustar meta
         </button>
@@ -237,6 +240,8 @@ export function renderMetaView(container, state, actions) {
       </div>
     </section>
 
+    ${renderEmailScheduleCard(state, goal)}
+
     <div class="grid-2" style="align-items:start;">
       <section class="card">
         <div class="card-header">
@@ -281,6 +286,10 @@ export function renderMetaView(container, state, actions) {
     actions.openGoalModal();
   });
 
+  container.querySelector('#btn-open-wizard-meta')?.addEventListener('click', () => {
+    actions.openCreatePlanModal();
+  });
+
   container.querySelectorAll('[data-goal-preset]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const weeks = Number(btn.dataset.goalPreset);
@@ -315,5 +324,226 @@ export function renderMetaView(container, state, actions) {
         cycleNum: 1
       });
     });
+  });
+
+  // Controles de disparo de e-mail conforme cronograma
+  bindEmailScheduleEvents(container, state, actions);
+}
+
+function renderEmailScheduleCard(state, goal) {
+  const email = state.emailPrefs || {
+    emailTo: '',
+    schedule: 'study_days',
+    hour: 7,
+    weekday: 'SUNDAY',
+    studyDays: [1, 2, 3, 4, 5, 6],
+    enabled: true,
+    syncedRemote: false
+  };
+  const canRemote = Boolean(state.writeConfiguredServer || state.settings?.appsScriptUrl);
+  const schedules = [
+    { key: 'daily', label: 'Diário' },
+    { key: 'study_days', label: `Dias de estudo (${goal.daysPerWeek}d/sem)` },
+    { key: 'weekdays', label: 'Seg a Sex' },
+    { key: 'weekly', label: 'Semanal' },
+    { key: 'off', label: 'Pausado' }
+  ];
+  const dayLabels = [
+    { d: 1, label: 'Seg' },
+    { d: 2, label: 'Ter' },
+    { d: 3, label: 'Qua' },
+    { d: 4, label: 'Qui' },
+    { d: 5, label: 'Sex' },
+    { d: 6, label: 'Sáb' },
+    { d: 0, label: 'Dom' }
+  ];
+  const weekdayOptions = [
+    ['SUNDAY', 'Domingo'],
+    ['MONDAY', 'Segunda-feira'],
+    ['TUESDAY', 'Terça-feira'],
+    ['WEDNESDAY', 'Quarta-feira'],
+    ['THURSDAY', 'Quinta-feira'],
+    ['FRIDAY', 'Sexta-feira'],
+    ['SATURDAY', 'Sábado']
+  ];
+  const hourOptions = Array.from({ length: 18 }, (_, i) => i + 5)
+    .map((h) => `<option value="${h}" ${Number(email.hour) === h ? 'selected' : ''}>${String(h).padStart(2, '0')}:00</option>`)
+    .join('');
+
+  const statusBadge =
+    email.schedule === 'off' || !email.enabled
+      ? '<span class="badge badge-neutral">Disparos pausados</span>'
+      : email.syncedRemote
+        ? `<span class="badge badge-success">Agendado no Apps Script · ${String(email.hour).padStart(2, '0')}:00</span>`
+        : canRemote
+          ? '<span class="badge badge-warning">Alterações pendentes — clique em Salvar</span>'
+          : '<span class="badge badge-warning">Conecte o Apps Script para ativar</span>';
+
+  return `
+    <section class="card email-schedule-card">
+      <div class="card-header" style="margin-bottom:12px;">
+        <div>
+          <h3 class="card-title">Disparo Automático de E-mails</h3>
+          <p class="card-caption">Ajuste a frequência e o horário do resumo diário/semanal conforme o seu cronograma de ${goal.targetWeeks} semanas.</p>
+        </div>
+        ${statusBadge}
+      </div>
+
+      <div class="chip-row" style="margin-bottom:12px;">
+        ${schedules
+          .map(
+            (s) => `
+              <button type="button" class="chip ${email.schedule === s.key ? 'is-active' : ''}" data-email-schedule="${s.key}">
+                ${escapeHtml(s.label)}
+              </button>
+            `
+          )
+          .join('')}
+      </div>
+
+      ${
+        email.schedule === 'study_days'
+          ? `
+            <div class="email-days-row">
+              <span class="email-days-label">Dias com disparo:</span>
+              <div class="chip-row" style="margin:0;">
+                ${dayLabels
+                  .map((item) => {
+                    const active = (email.studyDays || []).includes(item.d);
+                    return `<button type="button" class="chip chip-sm ${active ? 'is-active' : ''}" data-email-day="${item.d}">${item.label}</button>`;
+                  })
+                  .join('')}
+              </div>
+              <button type="button" class="btn btn-ghost btn-xs" id="btn-sync-days-from-goal" title="Ajustar dias conforme meta (${goal.daysPerWeek}d/sem)">
+                Usar ${goal.daysPerWeek}d da meta
+              </button>
+            </div>
+          `
+          : ''
+      }
+
+      <div class="email-controls-grid">
+        <div class="form-field">
+          <label for="email-dispatch-to">E-mail destinatário</label>
+          <input id="email-dispatch-to" type="text" placeholder="ex.: seuemail@gmail.com" value="${escapeHtml(email.emailTo || '')}">
+        </div>
+
+        <div class="form-field">
+          <label for="email-dispatch-hour">Horário (Brasília)</label>
+          <select id="email-dispatch-hour" ${email.schedule === 'off' ? 'disabled' : ''}>
+            ${hourOptions}
+          </select>
+        </div>
+
+        ${
+          email.schedule === 'weekly'
+            ? `
+              <div class="form-field">
+                <label for="email-dispatch-weekday">Dia da semana</label>
+                <select id="email-dispatch-weekday">
+                  ${weekdayOptions
+                    .map(([val, lbl]) => `<option value="${val}" ${email.weekday === val ? 'selected' : ''}>${lbl}</option>`)
+                    .join('')}
+                </select>
+              </div>
+            `
+            : ''
+        }
+      </div>
+
+      <div class="email-actions-row">
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-primary btn-sm" id="btn-save-email-schedule">
+            Salvar e agendar disparos
+          </button>
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-send-email-now">
+            Enviar e-mail agora
+          </button>
+          ${
+            email.schedule !== 'off'
+              ? '<button type="button" class="btn btn-danger-ghost btn-sm" id="btn-pause-email-schedule">Pausar disparos</button>'
+              : ''
+          }
+        </div>
+        ${
+          !canRemote
+            ? '<button type="button" class="btn btn-ghost btn-xs" id="btn-email-open-settings">⚙ Conectar Apps Script</button>'
+            : ''
+        }
+      </div>
+    </section>
+  `;
+}
+
+function bindEmailScheduleEvents(container, state, actions) {
+  const readDraft = (overrides = {}) => {
+    const emailTo = (container.querySelector('#email-dispatch-to')?.value ?? state.emailPrefs.emailTo ?? '').trim();
+    const hourEl = container.querySelector('#email-dispatch-hour');
+    const wdEl = container.querySelector('#email-dispatch-weekday');
+    return {
+      ...state.emailPrefs,
+      emailTo,
+      hour: hourEl ? Number(hourEl.value) : state.emailPrefs.hour,
+      weekday: wdEl ? wdEl.value : state.emailPrefs.weekday,
+      ...overrides
+    };
+  };
+
+  container.querySelectorAll('[data-email-schedule]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const schedule = btn.dataset.emailSchedule;
+      actions.updateEmailDraft(readDraft({ schedule, enabled: schedule !== 'off', syncedRemote: false }));
+    });
+  });
+
+  container.querySelectorAll('[data-email-day]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const dayNum = Number(btn.dataset.emailDay);
+      const current = new Set(state.emailPrefs.studyDays || []);
+      if (current.has(dayNum)) {
+        if (current.size > 1) current.delete(dayNum);
+      } else {
+        current.add(dayNum);
+      }
+      actions.updateEmailDraft(readDraft({ studyDays: [...current], syncedRemote: false }));
+    });
+  });
+
+  container.querySelector('#btn-sync-days-from-goal')?.addEventListener('click', () => {
+    const dCount = state.goal?.goal?.daysPerWeek || 6;
+    const order = [1, 2, 3, 4, 5, 6, 0];
+    actions.updateEmailDraft(readDraft({ studyDays: order.slice(0, dCount), syncedRemote: false }));
+  });
+
+  container.querySelector('#btn-save-email-schedule')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.textContent = 'Agendando…';
+    try {
+      await actions.applyEmailSchedule(readDraft());
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Salvar e agendar disparos';
+    }
+  });
+
+  container.querySelector('#btn-send-email-now')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.textContent = 'Enviando…';
+    try {
+      await actions.sendEmailNow(readDraft());
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Enviar e-mail agora';
+    }
+  });
+
+  container.querySelector('#btn-pause-email-schedule')?.addEventListener('click', async () => {
+    await actions.applyEmailSchedule(readDraft({ schedule: 'off', enabled: false }));
+  });
+
+  container.querySelector('#btn-email-open-settings')?.addEventListener('click', () => {
+    actions.openSettingsModal();
   });
 }

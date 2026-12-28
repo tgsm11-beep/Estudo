@@ -13,8 +13,11 @@ import {
 } from './parser.js';
 import {
   clearAllPendingOps,
+  configureRemoteEmail,
+  createRemoteSpreadsheet,
   exportRegistroCsv,
   fetchAllSheetTabs,
+  loadEmailPrefs,
   loadPendingOps,
   loadSettings,
   pushOperationsToSheet,
@@ -22,8 +25,10 @@ import {
   removePendingOp,
   resetStudyGoal,
   saveCustomProfile,
+  saveEmailPrefs,
   saveSettings,
   saveStudyGoal,
+  sendEmailReportNow,
   setActiveProfile,
   testWriteConnection,
   upsertPendingOp,
@@ -53,6 +58,7 @@ const state = {
     status: 'all'
   },
   settings: loadSettings(),
+  emailPrefs: loadEmailPrefs(),
   pendingOps: loadPendingOps(),
   writeConfiguredServer: false,
   writeModeServer: 'client_or_local',
@@ -312,10 +318,129 @@ const actions = {
     modals.openGoalModal();
   },
 
+  openCreatePlanModal() {
+    modals.openCreatePlanModal();
+  },
+
+  openSettingsModal() {
+    modals.openSettingsModal();
+  },
+
+  updateEmailDraft(partial) {
+    state.emailPrefs = saveEmailPrefs(partial, config.id);
+    renderActiveView();
+  },
+
+  async applyEmailSchedule(draft) {
+    state.emailPrefs = saveEmailPrefs({ ...draft, syncedRemote: false }, config.id);
+    renderActiveView();
+
+    const canRemote = Boolean(state.writeConfiguredServer || state.settings.appsScriptUrl);
+    if (!canRemote) {
+      toast('Preferências salvas localmente. Conecte o Apps Script em "⚙ Sincronização" para ativar o agendamento.', 'warning');
+      return;
+    }
+
+    try {
+      const payload = {
+        ...state.emailPrefs,
+        targetWeeks: config.studyGoal?.targetWeeks || 16,
+        startDate: config.studyGoal?.startDate || '2026-12-28',
+        appUrl: `${window.location.origin}/?perfil=${encodeURIComponent(config.id)}#meta`,
+        spreadsheetId: config.spreadsheetId
+      };
+      const res = await configureRemoteEmail(payload, config, state.settings);
+      state.emailPrefs = saveEmailPrefs({ ...state.emailPrefs, syncedRemote: true }, config.id);
+      renderActiveView();
+      toast(res.message || 'Disparo automático de e-mails atualizado no Apps Script!', 'success');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Erro ao atualizar agendamento no Apps Script.', 'danger');
+    }
+  },
+
+  async sendEmailNow(draft) {
+    state.emailPrefs = saveEmailPrefs(draft, config.id);
+    const canRemote = Boolean(state.writeConfiguredServer || state.settings.appsScriptUrl);
+    if (!canRemote) {
+      modals.openSettingsModal();
+      toast('Conecte o Apps Script em "⚙ Sincronização" para enviar relatórios por e-mail.', 'warning');
+      return;
+    }
+
+    try {
+      const payload = {
+        ...state.emailPrefs,
+        targetWeeks: config.studyGoal?.targetWeeks || 16,
+        startDate: config.studyGoal?.startDate || '2026-12-28',
+        appUrl: `${window.location.origin}/?perfil=${encodeURIComponent(config.id)}#dashboard`,
+        spreadsheetId: config.spreadsheetId
+      };
+      const res = await sendEmailReportNow(payload, config, state.settings);
+      toast(res.message || `Relatório enviado para ${res.sentTo || 'seu e-mail'}!`, 'success');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Erro ao enviar e-mail de teste.', 'danger');
+    }
+  },
+
+  async createNewStudySheet(spec) {
+    const canRemote = Boolean(state.writeConfiguredServer || state.settings.appsScriptUrl);
+    if (!canRemote) {
+      toast('Conecte a URL do Apps Script (v2) em "⚙ Sincronização" para criar a planilha no Google Sheets.', 'warning');
+      return null;
+    }
+
+    try {
+      const res = await createRemoteSpreadsheet(spec, config, state.settings);
+      const rawProfile = {
+        id: spec.profileId,
+        appTitle: `Painel de Estudo — ${spec.examTitle}`,
+        appSubtitle: `${spec.studentName} · Controle de Questões por Ciclo`,
+        spreadsheetId: res.spreadsheetId,
+        sheetName: res.sheets?.registro?.name || 'Registro de Questões',
+        mode: 'cycles_matrix',
+        sheets: res.sheets,
+        studyGoal: spec.studyGoal,
+        appsScriptUrl: state.settings.appsScriptUrl || ''
+      };
+
+      const validated = validateProfile(rawProfile);
+      if (!validated.ok) {
+        toast(`Planilha criada (${res.spreadsheetId}), mas houve erro ao registrar perfil: ${validated.error}`, 'warning');
+        return res;
+      }
+
+      saveCustomProfile(validated.profile);
+      saveStudyGoal(spec.studyGoal, validated.profile.id);
+      if (state.settings.appsScriptUrl || state.settings.secret) {
+        saveSettings(
+          { appsScriptUrl: state.settings.appsScriptUrl, secret: state.settings.secret },
+          validated.profile.id
+        );
+      }
+
+      renderProfileSelector();
+      toast(
+        res.sharedPublicRead
+          ? `Planilha "${res.spreadsheetTitle}" criada no Google Sheets! Abrindo novo perfil…`
+          : `Planilha criada! Compartilhe com link de visualização no Google Drive para leitura ao vivo.`,
+        'success'
+      );
+
+      setTimeout(() => actions.switchProfile(validated.profile.id), 1200);
+      return res;
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Falha ao criar nova planilha no Google Sheets.', 'danger');
+      return null;
+    }
+  },
+
   quickSetGoalWeeks(weeks) {
     const nextGoal = normalizeStudyGoal({ ...config.studyGoal, targetWeeks: weeks });
     saveStudyGoal(nextGoal, config.id);
     config.studyGoal = nextGoal;
+    if (state.emailPrefs?.syncedRemote) {
+      state.emailPrefs = saveEmailPrefs({ syncedRemote: false }, config.id);
+    }
     state.expandedGoalWeeks.clear();
     recomputeAndRender();
     toast(`Meta ajustada para ${weeks} semanas (salva neste navegador).`, 'success');
@@ -325,6 +450,9 @@ const actions = {
     const nextGoal = normalizeStudyGoal(goalObj);
     saveStudyGoal(nextGoal, config.id);
     config.studyGoal = nextGoal;
+    if (state.emailPrefs?.syncedRemote) {
+      state.emailPrefs = saveEmailPrefs({ syncedRemote: false }, config.id);
+    }
     state.expandedGoalWeeks.clear();
     recomputeAndRender();
     toast(`Meta de ${nextGoal.targetWeeks} semanas salva!`, 'success');

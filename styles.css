@@ -2002,6 +2002,104 @@ body {
   color: var(--ink);
 }
 
+/* Disparo de E-mails & Assistente de Novo Cronograma */
+.email-schedule-card {
+  margin-bottom: 18px;
+}
+
+.email-days-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.email-days-label {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.chip-sm {
+  padding: 4px 9px;
+  font-size: 0.76rem;
+}
+
+.email-controls-grid {
+  display: grid;
+  grid-template-columns: 2fr 1fr 1fr;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.email-actions-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.wizard-upload-box,
+.wizard-schedule-box {
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+}
+
+.wizard-upload-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.wizard-file-label {
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+}
+
+.wizard-pdf-status {
+  margin-top: 10px;
+  padding: 8px 11px;
+  border-radius: var(--radius-xs);
+  font-size: 0.8rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--ink-secondary);
+}
+
+.wizard-pdf-status.is-success {
+  border-color: var(--success);
+  color: var(--success);
+  background: var(--success-bg);
+}
+
+.wizard-pdf-status.is-error {
+  border-color: var(--danger);
+  color: var(--danger);
+  background: var(--danger-bg);
+}
+
+.wizard-options-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+#wiz-no-script-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
 /* ==========================================================================
    Responsive Breakpoints
    ========================================================================== */
@@ -2013,7 +2111,7 @@ body {
   .kpi-grid, .skeleton-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .grid-2, .grid-2-equal, .grid-3, .goal-breakdown-row {
+  .grid-2, .grid-2-equal, .grid-3, .goal-breakdown-row, .email-controls-grid {
     grid-template-columns: 1fr;
   }
   .filter-controls {

@@ -412,6 +412,106 @@ export async function testWriteConnection(config, appsScriptUrl, secret) {
   return data;
 }
 
+/* ==================== Disparo de E-mails & Nova Planilha ==================== */
+
+function emailPrefsKey(id) {
+  return `estudo_email_${id}`;
+}
+
+export const DEFAULT_EMAIL_PREFS = {
+  emailTo: '',
+  schedule: 'study_days', // 'daily' | 'study_days' | 'weekdays' | 'weekly' | 'off'
+  hour: 7,
+  weekday: 'SUNDAY',
+  studyDays: [1, 2, 3, 4, 5, 6],
+  enabled: true,
+  syncedRemote: false
+};
+
+export function loadEmailPrefs(profileId = getActiveProfileId()) {
+  try {
+    const raw = localStorage.getItem(emailPrefsKey(profileId));
+    const parsed = raw ? JSON.parse(raw) : {};
+    return {
+      ...DEFAULT_EMAIL_PREFS,
+      ...parsed,
+      studyDays: Array.isArray(parsed.studyDays) && parsed.studyDays.length > 0
+        ? parsed.studyDays
+        : DEFAULT_EMAIL_PREFS.studyDays
+    };
+  } catch {
+    return { ...DEFAULT_EMAIL_PREFS };
+  }
+}
+
+export function saveEmailPrefs(partial, profileId = getActiveProfileId()) {
+  const next = { ...loadEmailPrefs(profileId), ...partial };
+  localStorage.setItem(emailPrefsKey(profileId), JSON.stringify(next));
+  return next;
+}
+
+export async function callAppsScriptAction(action, extraPayload, config, settings) {
+  const res = await fetch(`${config.apiBase || '/api'}/write`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      action,
+      spreadsheetId: config.spreadsheetId,
+      appsScriptUrl: settings?.appsScriptUrl || '',
+      secret: settings?.secret || '',
+      ...extraPayload
+    })
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || data.ok === false) {
+    const err = new Error(data.error || `Erro HTTP ${res.status}`);
+    err.code = data.code || '';
+    throw err;
+  }
+  return data;
+}
+
+export async function configureRemoteEmail(emailConfig, config, settings) {
+  return callAppsScriptAction('configureEmail', { emailConfig }, config, settings);
+}
+
+export async function sendEmailReportNow(emailConfig, config, settings) {
+  return callAppsScriptAction('sendEmailNow', { emailConfig }, config, settings);
+}
+
+export async function createRemoteSpreadsheet(spec, config, settings) {
+  return callAppsScriptAction('createSpreadsheet', { spec }, config, settings);
+}
+
+export async function parseEditalPdfFile(file, config) {
+  const apiUrl = `${config?.apiBase || '/api'}/parse-edital`;
+  const arrayBuf = await file.arrayBuffer();
+  const res = await fetch(apiUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/pdf' },
+    body: arrayBuf
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || data.ok === false) {
+    throw new Error(data.error || `Erro HTTP ${res.status} ao ler o PDF.`);
+  }
+  return data;
+}
+
+export async function parseEditalTextRemote(text, config) {
+  const apiUrl = `${config?.apiBase || '/api'}/parse-edital`;
+  const res = await fetch(apiUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text })
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || data.ok === false) {
+    throw new Error(data.error || `Erro HTTP ${res.status} ao analisar o texto.`);
+  }
+  return data;
+}
+
 export function downloadFile(filename, content, mimeType) {
   const blob = new Blob([content], { type: mimeType });
   const url = URL.createObjectURL(blob);

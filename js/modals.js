@@ -2,7 +2,19 @@ import { APPS_SCRIPT_CODE } from './apps-script-code.js';
 import { formatPct } from './charts.js';
 import { computeStudyGoal, normalizeStudyGoal } from './goal.js';
 import { colIndexToLetter, formatDateBR } from './parser.js';
-import { isBuiltinProfile } from './sync.js';
+import {
+  editorTextToSubjects,
+  estimateScheduleFromDailyTime,
+  generateStudyPlanWeeks,
+  slugifyProfileId,
+  subjectsToEditorText
+} from './planner.js';
+import {
+  downloadFile,
+  isBuiltinProfile,
+  parseEditalPdfFile,
+  parseEditalTextRemote
+} from './sync.js';
 
 function escapeHtml(str) {
   return String(str ?? '')
@@ -415,6 +427,252 @@ export function setupModals(getState, actions) {
     closeModal('modal-settings');
   });
 
+  document.getElementById('btn-open-wizard-settings')?.addEventListener('click', () => {
+    closeModal('modal-settings');
+    actions.openCreatePlanModal();
+  });
+
+  // =========================================================================
+  // Modal 5: Criar Cronograma do Zero + Nova Planilha no Google Sheets
+  // =========================================================================
+  const formWiz = document.getElementById('form-create-plan');
+  const inpWizStudent = document.getElementById('wiz-student-name');
+  const inpWizExam = document.getElementById('wiz-exam-title');
+  const inpWizId = document.getElementById('wiz-profile-id');
+  const inpWizPdf = document.getElementById('wiz-pdf-file');
+  const statusWizPdf = document.getElementById('wiz-pdf-status');
+  const txtWizEdital = document.getElementById('wiz-edital-text');
+  const chkWizAutoWeeks = document.getElementById('wiz-auto-weeks');
+  const inpWizStart = document.getElementById('wiz-start-date');
+  const inpWizDays = document.getElementById('wiz-days-week');
+  const inpWizHours = document.getElementById('wiz-hours-day');
+  const inpWizWeeks = document.getElementById('wiz-target-weeks');
+  const inpWizMinBlock = document.getElementById('wiz-min-block');
+  const selWizBlocksMode = document.getElementById('wiz-blocks-mode');
+  const chkWizShare = document.getElementById('wiz-share-public');
+  const resultWizBanner = document.getElementById('wiz-result-banner');
+
+  let wizIdTouched = false;
+
+  inpWizId?.addEventListener('input', () => {
+    wizIdTouched = true;
+  });
+
+  inpWizExam?.addEventListener('input', () => {
+    if (!wizIdTouched && inpWizId) {
+      inpWizId.value = slugifyProfileId(inpWizExam.value);
+    }
+  });
+
+  function computeWizardEstimate() {
+    const subjects = editorTextToSubjects(txtWizEdital?.value || '');
+    const autoWeeks = Boolean(chkWizAutoWeeks?.checked);
+    const est = estimateScheduleFromDailyTime({
+      subjects,
+      blocksMode: selWizBlocksMode?.value || 'abc',
+      startDate: inpWizStart?.value || '2026-12-28',
+      daysPerWeek: Number(inpWizDays?.value || 6),
+      hoursPerDay: Number(inpWizHours?.value || 3),
+      minutesPerBlock: Number(inpWizMinBlock?.value || 75),
+      autoWeeks,
+      manualWeeks: Number(inpWizWeeks?.value || 16)
+    });
+
+    if (autoWeeks && inpWizWeeks) {
+      inpWizWeeks.value = est.targetWeeks;
+      inpWizWeeks.readOnly = true;
+    } else if (inpWizWeeks) {
+      inpWizWeeks.readOnly = false;
+    }
+
+    const countsEl = document.getElementById('wiz-prev-counts');
+    const deadlineEl = document.getElementById('wiz-prev-deadline');
+    const paceEl = document.getElementById('wiz-prev-pace');
+
+    if (countsEl) {
+      countsEl.textContent = `${subjects.length} matéria${subjects.length === 1 ? '' : 's'} · ${est.totalTopics} tópicos · ${est.totalBlocks} blocos`;
+    }
+    if (deadlineEl) {
+      deadlineEl.textContent =
+        est.totalTopics > 0
+          ? `${est.targetWeeks} sem. (fim ${est.endDateBR})`
+          : 'Adicione o edital acima';
+    }
+    if (paceEl) {
+      if (est.totalTopics === 0) {
+        paceEl.textContent = '—';
+      } else {
+        const pctUse = Math.round(est.utilization * 100);
+        paceEl.textContent = `${est.topicsPerWeek.toFixed(1).replace('.', ',')} tóp/sem · ${est.blocksPerWeek.toFixed(1).replace('.', ',')} bl/sem (${pctUse}% de ${Math.round(est.hoursAvailable)}h)`;
+      }
+    }
+
+    return { subjects, est };
+  }
+
+  [txtWizEdital, chkWizAutoWeeks, inpWizStart, inpWizDays, inpWizHours, inpWizWeeks, inpWizMinBlock, selWizBlocksMode].forEach((el) => {
+    el?.addEventListener('input', computeWizardEstimate);
+    el?.addEventListener('change', computeWizardEstimate);
+  });
+
+  inpWizPdf?.addEventListener('change', async () => {
+    const file = inpWizPdf.files?.[0];
+    if (!file) return;
+    if (statusWizPdf) {
+      statusWizPdf.classList.remove('hidden', 'is-error', 'is-success');
+      statusWizPdf.textContent = `Lendo "${file.name}" (${(file.size / 1024).toFixed(0)} KB)…`;
+    }
+    try {
+      const parsed = await parseEditalPdfFile(file, window.ESTUDO_CONFIG);
+      if (parsed.subjects && parsed.subjects.length > 0) {
+        txtWizEdital.value = subjectsToEditorText(parsed.subjects);
+        computeWizardEstimate();
+        if (statusWizPdf) {
+          statusWizPdf.classList.add('is-success');
+          statusWizPdf.textContent = `PDF lido (${parsed.pagesCount} pág., seção "${parsed.detectedSection}"): ${parsed.subjects.length} matérias e ${parsed.totalTopics} tópicos extraídos. Revise abaixo se quiser ajustar.`;
+        }
+        actions.toast(`${parsed.totalTopics} tópicos extraídos do PDF!`, 'success');
+      } else {
+        if (statusWizPdf) {
+          statusWizPdf.classList.add('is-error');
+          statusWizPdf.textContent = 'Não foi possível identificar matérias automaticamente neste PDF. Cole o Conteúdo Programático no campo abaixo e clique em "Estruturar texto colado".';
+        }
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Erro ao processar o PDF.';
+      if (statusWizPdf) {
+        statusWizPdf.classList.add('is-error');
+        statusWizPdf.textContent = msg;
+      }
+      actions.toast(msg, 'danger');
+    } finally {
+      inpWizPdf.value = '';
+    }
+  });
+
+  document.getElementById('btn-wiz-parse-text')?.addEventListener('click', async () => {
+    const raw = (txtWizEdital?.value || '').trim();
+    if (raw.length < 25) {
+      actions.toast('Cole o texto do Conteúdo Programático no campo abaixo primeiro.', 'warning');
+      return;
+    }
+    try {
+      const parsed = await parseEditalTextRemote(raw, window.ESTUDO_CONFIG);
+      if (parsed.subjects && parsed.subjects.length > 0) {
+        txtWizEdital.value = subjectsToEditorText(parsed.subjects);
+        computeWizardEstimate();
+        if (statusWizPdf) {
+          statusWizPdf.classList.remove('hidden', 'is-error');
+          statusWizPdf.classList.add('is-success');
+          statusWizPdf.textContent = `Texto estruturado: ${parsed.subjects.length} matérias e ${parsed.totalTopics} tópicos prontos.`;
+        }
+        actions.toast(`${parsed.totalTopics} tópicos estruturados!`, 'success');
+      } else {
+        actions.toast('Não foram encontrados tópicos no texto colado.', 'warning');
+      }
+    } catch (err) {
+      actions.toast(err instanceof Error ? err.message : 'Erro ao estruturar texto.', 'danger');
+    }
+  });
+
+  document.getElementById('btn-wiz-open-settings')?.addEventListener('click', () => {
+    closeModal('modal-create-plan');
+    actions.openSettingsModal();
+  });
+
+  document.getElementById('btn-wiz-download-preview')?.addEventListener('click', () => {
+    const { subjects, est } = computeWizardEstimate();
+    if (subjects.length === 0) {
+      actions.toast('Envie um PDF ou informe ao menos 1 matéria e tópico para baixar o cronograma.', 'warning');
+      return;
+    }
+    const planWeeks = generateStudyPlanWeeks({
+      subjects,
+      blocksMode: selWizBlocksMode.value,
+      startDate: inpWizStart.value,
+      targetWeeks: est.targetWeeks,
+      daysPerWeek: est.daysPerWeek,
+      minutesPerBlock: est.minutesPerBlock
+    });
+    const lines = ['Semana;Dia;Data;Sessão;Atividade;Questões;Tempo'];
+    for (const w of planWeeks) {
+      for (const d of w.days) {
+        d.sessions.forEach((s, idx) => {
+          lines.push([
+            `Semana ${String(w.weekNum).padStart(2, '0')}`,
+            d.dayName,
+            d.date,
+            idx + 1,
+            `"${s.activity.replace(/"/g, '""')}"`,
+            s.questions,
+            s.time
+          ].join(';'));
+        });
+      }
+    }
+    const slug = slugifyProfileId(inpWizId.value || inpWizExam.value) || 'novo-cronograma';
+    downloadFile(`cronograma-${slug}-${est.targetWeeks}sem.csv`, '\uFEFF' + lines.join('\n'), 'text/csv;charset=utf-8');
+    actions.toast('Cronograma CSV exportado!', 'success');
+  });
+
+  formWiz?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const { subjects, est } = computeWizardEstimate();
+    if (subjects.length === 0) {
+      actions.toast('Envie o PDF do edital ou preencha ao menos 1 matéria e tópico.', 'warning');
+      return;
+    }
+    const profileId = slugifyProfileId(inpWizId.value);
+    if (!/^[a-z0-9-]{2,40}$/.test(profileId) || profileId === 'trt-rs') {
+      actions.toast('Escolha um ID de perfil válido (ex.: tre-rs, trf4-ajaa; "trt-rs" é reservado).', 'warning');
+      return;
+    }
+
+    const submitBtn = document.getElementById('btn-wiz-create');
+    submitBtn.disabled = true;
+    submitBtn.textContent = 'Criando planilha no Google Sheets…';
+    if (resultWizBanner) resultWizBanner.classList.add('hidden');
+
+    try {
+      const planWeeks = generateStudyPlanWeeks({
+        subjects,
+        blocksMode: selWizBlocksMode.value,
+        startDate: inpWizStart.value,
+        targetWeeks: est.targetWeeks,
+        daysPerWeek: est.daysPerWeek,
+        minutesPerBlock: est.minutesPerBlock
+      });
+
+      const spec = {
+        studentName: inpWizStudent.value.trim(),
+        examTitle: inpWizExam.value.trim(),
+        profileId,
+        spreadsheetTitle: `${inpWizStudent.value.trim()} - ${inpWizExam.value.trim()} - Controle de Resultados`,
+        blocksMode: selWizBlocksMode.value,
+        sharePublicRead: Boolean(chkWizShare?.checked),
+        endDateBR: est.endDateBR,
+        studyGoal: {
+          startDate: inpWizStart.value,
+          targetWeeks: est.targetWeeks,
+          daysPerWeek: est.daysPerWeek,
+          hoursPerDay: est.hoursPerDay,
+          minutesPerQuestion: 3
+        },
+        subjects,
+        planWeeks
+      };
+
+      const created = await actions.createNewStudySheet(spec);
+      if (created && resultWizBanner) {
+        resultWizBanner.classList.remove('hidden');
+        resultWizBanner.innerHTML = `Planilha criada! <a href="${escapeHtml(created.spreadsheetUrl)}" target="_blank" rel="noopener noreferrer">Abrir no Google Sheets ↗</a> — redirecionando para o novo perfil…`;
+      }
+    } finally {
+      submitBtn.disabled = false;
+      submitBtn.textContent = 'Criar Planilha no Google Sheets';
+    }
+  });
+
   return {
     openCycleModal({ rowNumber, cycleNum } = {}) {
       const state = getState();
@@ -459,6 +717,26 @@ export function setupModals(getState, actions) {
       updateGoalPreview();
       openModal('modal-goal');
       setTimeout(() => inpGoalWeeks.focus(), 60);
+    },
+
+    openCreatePlanModal() {
+      const state = getState();
+      const canRemote = Boolean(state.writeConfiguredServer || state.settings?.appsScriptUrl);
+      const noScriptBanner = document.getElementById('wiz-no-script-banner');
+      if (noScriptBanner) noScriptBanner.classList.toggle('hidden', canRemote);
+      if (resultWizBanner) resultWizBanner.classList.add('hidden');
+
+      if (!inpWizStudent.value && state.inicio?.studentName) {
+        inpWizStudent.value = state.inicio.studentName;
+      }
+      if (!inpWizStart.value) {
+        const g = normalizeStudyGoal(window.ESTUDO_CONFIG?.studyGoal);
+        inpWizStart.value = g.startDate || new Date().toISOString().slice(0, 10);
+      }
+      wizIdTouched = Boolean(inpWizId.value);
+      computeWizardEstimate();
+      openModal('modal-create-plan');
+      setTimeout(() => inpWizStudent?.focus(), 60);
     },
 
     openSettingsModal() {

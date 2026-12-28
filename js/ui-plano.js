@@ -14,7 +14,17 @@ export function renderPlano(container, state, actions) {
   const { planSummary } = state.analytics;
 
   if (weeks.length === 0) {
-    container.innerHTML = `<div class="empty-state"><h3>Plano de Estudos indisponível</h3><p>Não foi possível carregar as abas de Plano de Estudos (1/3 a 3/3).</p></div>`;
+    container.innerHTML = `
+      <div class="empty-state">
+        <h3>Plano de Estudos ainda não configurado</h3>
+        <p>Este perfil ainda não possui abas de Plano de Estudos. Você pode criar um cronograma do zero a partir do edital em PDF.</p>
+        <div style="margin-top:14px;">
+          <button type="button" class="btn btn-primary btn-sm" id="btn-open-wizard-plano-empty">+ Criar Cronograma do Zero</button>
+        </div>
+      </div>`;
+    container.querySelector('#btn-open-wizard-plano-empty')?.addEventListener('click', () => {
+      actions.openCreatePlanModal();
+    });
     return;
   }
 
@@ -31,6 +41,7 @@ export function renderPlano(container, state, actions) {
     state.selectedWeekNum = selectedWeekNum;
   }
 
+  const maxWeekNum = weeks.reduce((m, w) => Math.max(m, w.weekNum), 1);
   const activeWeek = weeks.find((w) => w.weekNum === selectedWeekNum) || weeks[0];
   const activePhase = activeWeek.phase;
 
@@ -54,8 +65,8 @@ export function renderPlano(container, state, actions) {
   const phases = [
     { phase: 1, label: 'Parte 1/3 · Semanas 01–10' },
     { phase: 2, label: 'Parte 2/3 · Semanas 11–20' },
-    { phase: 3, label: 'Parte 3/3 · Semanas 21–30' }
-  ];
+    { phase: 3, label: `Parte 3/3 · Semanas 21–${Math.max(30, maxWeekNum)}` }
+  ].filter((p) => weeks.some((w) => w.phase === p.phase));
 
   const weekPillsHtml = phaseWeeks
     .map((w) => {
@@ -124,11 +135,14 @@ export function renderPlano(container, state, actions) {
   container.innerHTML = `
     <div class="section-header">
       <div>
-        <h2>Plano de Estudos (30 Semanas)</h2>
+        <h2>Plano de Estudos (${weeks.length} Semana${weeks.length === 1 ? '' : 's'})</h2>
         <p class="section-subtitle">
-          Acompanhamento completo das abas Plano de Estudos (1/3, 2/3 e 3/3). Clique em qualquer sessão para atualizar atividade, tempo ou marcar check.
+          Acompanhamento completo das abas do Plano de Estudos. Clique em qualquer sessão para atualizar atividade, tempo ou marcar check.
         </p>
       </div>
+      <button type="button" class="btn btn-primary btn-sm" id="btn-open-wizard-plano">
+        + Criar Cronograma do Zero
+      </button>
     </div>
 
     <div class="kpi-grid">
@@ -166,7 +180,7 @@ export function renderPlano(container, state, actions) {
         </div>
         <div style="display:flex; gap:6px;">
           <button class="btn btn-secondary btn-xs" type="button" id="btn-prev-week" ${activeWeek.weekNum <= 1 ? 'disabled' : ''}>← Anterior</button>
-          <button class="btn btn-secondary btn-xs" type="button" id="btn-next-week" ${activeWeek.weekNum >= 30 ? 'disabled' : ''}>Próxima →</button>
+          <button class="btn btn-secondary btn-xs" type="button" id="btn-next-week" ${activeWeek.weekNum >= maxWeekNum ? 'disabled' : ''}>Próxima →</button>
         </div>
       </div>
       <div class="week-pills">${weekPillsHtml}</div>
@@ -174,6 +188,10 @@ export function renderPlano(container, state, actions) {
 
     <div class="plan-week-grid">${daysGridHtml}</div>
   `;
+
+  container.querySelector('#btn-open-wizard-plano')?.addEventListener('click', () => {
+    actions.openCreatePlanModal();
+  });
 
   container.querySelectorAll('[data-select-phase]').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -192,7 +210,7 @@ export function renderPlano(container, state, actions) {
   });
 
   container.querySelector('#btn-next-week')?.addEventListener('click', () => {
-    if (activeWeek.weekNum < 30) actions.selectWeek(activeWeek.weekNum + 1);
+    if (activeWeek.weekNum < maxWeekNum) actions.selectWeek(activeWeek.weekNum + 1);
   });
 
   container.querySelectorAll('[data-edit-session]').forEach((card) => {
