@@ -38,3 +38,13 @@ A leitura da planilha funciona imediatamente ao vivo via `/api/sheets`. Para gra
 ### Opção 2 — Google Service Account (na Vercel)
 1. Defina a variável de ambiente `GOOGLE_SERVICE_ACCOUNT_JSON` na Vercel com o JSON da conta de serviço.
 2. Compartilhe a planilha como **Editor** com o e-mail da conta de serviço (`client_email`).
+
+## Relatório diário por e-mail (Apps Script)
+O arquivo [`apps-script/Code.gs`](apps-script/Code.gs) inclui o disparo diário automático (`enviarRelatorioEstudo`) com progresso do edital, pontos de melhoria e revisões atrasadas (30+ dias):
+1. No editor do Apps Script, vá em **Configurações do projeto → Propriedades do script** e adicione:
+   - `EMAIL_TO` (ex.: `tgsm11@gmail.com`)
+   - `TARGET_WEEKS` (ex.: `16`)
+   - `START_DATE` (ex.: `2026-12-28`)
+   - `APP_URL` (ex.: `https://estudo-aprovacao.vercel.app/#dashboard`)
+2. Execute **uma vez** manualmente a função `criarTriggerDiarioEstudo` (agenda o envio diário às `07:00`). Para cancelar depois, execute `removerTriggerDiarioEstudo`.
+
