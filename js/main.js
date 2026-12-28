@@ -19,6 +19,7 @@ import {
   createRemoteSpreadsheet,
   exportRegistroCsv,
   fetchAllSheetTabs,
+  isBuiltinProfile,
   loadEmailPrefs,
   loadPendingOps,
   loadSettings,
@@ -582,21 +583,31 @@ const actions = {
       const allProfiles = window.ESTUDO_ALL_PROFILES || window.ESTUDO_PROFILES || {};
       const defaultProfile = st.defaultProfile || st.allowedProfiles[0];
 
-      // Se o perfil do aluno ainda não existir neste navegador, cria automaticamente a partir do spreadsheetId retornado
-      if (defaultProfile && defaultProfile !== '*' && !allProfiles[defaultProfile] && st.spreadsheetId) {
-        const tpl = allProfiles['trt-rs'] || config;
-        const autoProfile = validateProfile({
-          id: defaultProfile,
-          studentName: st.studentName || '',
-          appTitle: `Painel de Estudo — ${defaultProfile.replace(/-/g, ' ').toUpperCase()}`,
-          appSubtitle: `${st.studentName || 'Aluno'} · Controle de Questões por Ciclo`,
-          spreadsheetId: st.spreadsheetId,
-          sheetName: tpl.sheetName || 'Registro de Questões',
-          sheets: tpl.sheets,
-          appsScriptUrl: state.settings.appsScriptUrl || ''
-        });
-        if (autoProfile.ok) {
-          saveCustomProfile(autoProfile.profile);
+      // Se o perfil do aluno ainda não existir neste navegador (ou se o spreadsheetId foi atualizado no Apps Script), sincroniza automaticamente
+      if (defaultProfile && defaultProfile !== '*' && st.spreadsheetId && st.spreadsheetId !== '*') {
+        const existing = allProfiles[defaultProfile];
+        if (!existing) {
+          const tpl = allProfiles['trt-rs'] || config;
+          const autoProfile = validateProfile({
+            id: defaultProfile,
+            studentName: st.studentName || '',
+            appTitle: `Painel de Estudo — ${defaultProfile.replace(/-/g, ' ').toUpperCase()}`,
+            appSubtitle: `${st.studentName || 'Aluno'} · Controle de Questões por Ciclo`,
+            spreadsheetId: st.spreadsheetId,
+            sheetName: tpl.sheetName || 'Registro de Questões',
+            sheets: tpl.sheets,
+            appsScriptUrl: state.settings.appsScriptUrl || ''
+          });
+          if (autoProfile.ok) {
+            saveCustomProfile(autoProfile.profile);
+          }
+        } else if (!isBuiltinProfile(defaultProfile) && existing.spreadsheetId !== st.spreadsheetId) {
+          const updated = {
+            ...existing,
+            spreadsheetId: st.spreadsheetId,
+            studentName: st.studentName || existing.studentName || ''
+          };
+          saveCustomProfile(updated);
         }
       }
 
