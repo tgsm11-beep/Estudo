@@ -222,6 +222,7 @@ export function validateProfile(raw) {
 
   const profile = {
     id,
+    studentName: (typeof raw.studentName === 'string' && raw.studentName.trim()) || '',
     appTitle: (typeof raw.appTitle === 'string' && raw.appTitle.trim()) || `Painel de Estudo — ${id.toUpperCase()}`,
     appSubtitle: (typeof raw.appSubtitle === 'string' && raw.appSubtitle.trim()) || 'Controle de Questões por Ciclo',
     spreadsheetId,

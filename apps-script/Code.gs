@@ -673,12 +673,36 @@ function updateInicioMeta_(sheet, studentName, examTitle, examDate) {
 
   var writeNextEditable = function (rIdx, cIdx, val) {
     if (!val) return;
-    for (var k = cIdx + 1; k < maxC; k++) {
+    // Descobre o fim da célula mesclada do rótulo (ex.: C8:D8) para não escrever dentro do próprio rótulo
+    var startCol0 = cIdx + 1;
+    try {
+      var labelCell = sheet.getRange(rIdx + 1, cIdx + 1);
+      if (labelCell.isPartOfMerge && labelCell.isPartOfMerge()) {
+        var merges = labelCell.getMergedRanges();
+        if (merges && merges.length > 0) {
+          startCol0 = Math.max(startCol0, merges[0].getLastColumn()); // getLastColumn() é 1-based -> próximo índice 0-based
+        }
+      }
+    } catch (_) {}
+
+    // 1) Se já existe um valor preenchido à direita (ex.: E8 = nome antigo), substitui diretamente essa célula
+    for (var k = startCol0; k < maxC; k++) {
       if (formulas[rIdx][k]) continue;
       var existing = String(values[rIdx][k] || '').trim();
       var existingNorm = normalizeSheetKey_(existing);
-      if (existingNorm.indexOf('DATA') !== -1 || existingNorm.indexOf('FALTAM') !== -1) continue;
-      sheet.getRange(rIdx + 1, k + 1).setValue(val);
+      if (existingNorm.indexOf('DATA') !== -1 || existingNorm.indexOf('FALTAM') !== -1) break;
+      if (existing) {
+        sheet.getRange(rIdx + 1, k + 1).setValue(val);
+        return;
+      }
+    }
+
+    // 2) Caso contrário, escreve na primeira célula livre logo após o rótulo
+    for (var k2 = startCol0; k2 < maxC; k2++) {
+      if (formulas[rIdx][k2]) continue;
+      var exNorm = normalizeSheetKey_(values[rIdx][k2]);
+      if (exNorm.indexOf('DATA') !== -1 || exNorm.indexOf('FALTAM') !== -1) break;
+      sheet.getRange(rIdx + 1, k2 + 1).setValue(val);
       return;
     }
   };

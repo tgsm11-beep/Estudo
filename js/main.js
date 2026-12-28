@@ -65,6 +65,7 @@ const state = {
   fetchedAt: null,
   rawTabs: null,
   inicio: null,
+  studentName: '',
   baseRegistro: [],
   controle: null,
   baseWeeks: [],
@@ -74,6 +75,29 @@ const state = {
 };
 
 let modals = null;
+
+function resolveActiveStudentName(cfg, inicio) {
+  const explicit = typeof cfg?.studentName === 'string' ? cfg.studentName.trim() : '';
+  if (explicit) return explicit;
+
+  // Perfis customizados criados anteriormente guardam "<Nome> · Controle de Questões por Ciclo" no appSubtitle
+  if (cfg?.id && cfg.id !== 'trt-rs') {
+    const subMatch = String(cfg.appSubtitle || '').match(/^(.+?)\s*[·•|-]\s*Controle de Questões/i);
+    if (subMatch && subMatch[1].trim()) return subMatch[1].trim();
+  }
+
+  const fromSheet = typeof inicio?.studentName === 'string' ? inicio.studentName.trim() : '';
+  if (fromSheet) {
+    const norm = fromSheet.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase();
+    // Nunca herda o nome da planilha modelo TRT RS em outros perfis
+    if (cfg?.id !== 'trt-rs' && norm.includes('JESSICA MENEZES')) {
+      return '';
+    }
+    return fromSheet;
+  }
+
+  return '';
+}
 
 function toast(message, tone = 'default') {
   const container = document.getElementById('toast-container');
@@ -119,6 +143,7 @@ function renderProfileSelector() {
 }
 
 function recomputeAndRender(focusOptions = null) {
+  state.studentName = resolveActiveStudentName(config, state.inicio);
   const mergedRegistro = applyPendingToRegistro(state.baseRegistro, state.pendingOps);
   state.weeks = applyPendingToPlano(state.baseWeeks, state.pendingOps);
   state.analytics = computeAnalytics(mergedRegistro, state.controle, state.weeks, config);
@@ -178,8 +203,9 @@ function updateHeaderIndicators() {
     if (metaCount) metaCount.textContent = `${state.goal.goal.targetWeeks} sem.`;
   }
 
-  if (state.inicio?.studentName) {
-    document.getElementById('footer-student').textContent = `Mentorando: ${state.inicio.studentName}`;
+  const footerStudent = document.getElementById('footer-student');
+  if (footerStudent) {
+    footerStudent.textContent = state.studentName ? `Mentorando: ${state.studentName}` : 'Mentorando: —';
   }
   if (state.fetchedAt) {
     const dt = new Date(state.fetchedAt);
@@ -394,6 +420,7 @@ const actions = {
       const profileSheets = res.sheets && res.sheets.registro ? res.sheets : config.sheets;
       const rawProfile = {
         id: spec.profileId,
+        studentName: spec.studentName,
         appTitle: `Painel de Estudo — ${spec.examTitle}`,
         appSubtitle: `${spec.studentName} · Controle de Questões por Ciclo`,
         spreadsheetId: res.spreadsheetId,

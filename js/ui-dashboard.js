@@ -118,7 +118,7 @@ export function renderDashboard(container, state, actions) {
       <div>
         <h2>Visão Geral de Desempenho</h2>
         <p class="section-subtitle">
-          ${inicio?.studentName ? `Mentorando: <strong>${escapeHtml(inicio.studentName)}</strong> · ` : ''}
+          ${state.studentName ? `Mentorando: <strong>${escapeHtml(state.studentName)}</strong> · ` : ''}
           ${formatInt(kpis.lancamentosTotal)} lançamentos distribuídos em ${activeCycles.length} ciclo${activeCycles.length === 1 ? '' : 's'} ativo${activeCycles.length === 1 ? '' : 's'}
         </p>
       </div>

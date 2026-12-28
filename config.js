@@ -2,6 +2,7 @@
   const DEFAULT_PROFILES = {
     'trt-rs': {
       id: 'trt-rs',
+      studentName: 'Jéssica Menezes da Costa',
       appTitle: 'Painel de Estudo — TRT RS',
       appSubtitle: 'AJAJ + TJAA · Controle de Questões por Ciclo',
       spreadsheetId: '1W2kFEJlSTIypslGCFxg9f_TVsqr_jUpeZw-LMDKozX4',

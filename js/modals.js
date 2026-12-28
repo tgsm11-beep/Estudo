@@ -726,8 +726,8 @@ export function setupModals(getState, actions) {
       if (noScriptBanner) noScriptBanner.classList.toggle('hidden', canRemote);
       if (resultWizBanner) resultWizBanner.classList.add('hidden');
 
-      if (!inpWizStudent.value && state.inicio?.studentName) {
-        inpWizStudent.value = state.inicio.studentName;
+      if (!inpWizStudent.value && state.studentName) {
+        inpWizStudent.value = state.studentName;
       }
       if (!inpWizStart.value) {
         const g = normalizeStudyGoal(window.ESTUDO_CONFIG?.studyGoal);
