@@ -347,13 +347,28 @@ export async function fetchAllSheetTabs(config) {
   const gidsParam = buildGidsParam(config);
   const qs = new URLSearchParams({ spreadsheetId: config.spreadsheetId });
   if (gidsParam) qs.set('gids', gidsParam);
+  if (config.id) qs.set('profileId', config.id);
   const apiUrl = `${config.apiBase || '/api'}/sheets?${qs.toString()}`;
 
+  const headers = {};
+  if (config.studentToken) {
+    headers['X-Student-Token'] = config.studentToken;
+  }
+
+  let apiError = null;
+  let serverMeta = null;
+
   try {
-    const res = await fetch(apiUrl, { cache: 'no-store' });
-    if (res.ok) {
-      const json = await res.json();
-      if (json.ok && json.tabs) {
+    const res = await fetch(apiUrl, { cache: 'no-store', headers });
+    const json = await res.json().catch(() => null);
+    if (json && typeof json === 'object') {
+      if (typeof json.writeConfigured === 'boolean') {
+        serverMeta = {
+          writeConfiguredServer: Boolean(json.writeConfigured),
+          writeModeServer: json.writeMode || 'client_or_local'
+        };
+      }
+      if (res.ok && json.ok && json.tabs) {
         return {
           source: 'api',
           fetchedAt: json.fetchedAt,
@@ -361,6 +376,9 @@ export async function fetchAllSheetTabs(config) {
           writeModeServer: json.writeMode || 'client_or_local',
           tabs: json.tabs
         };
+      }
+      if (json.error) {
+        apiError = json.error;
       }
     }
   } catch {
@@ -377,26 +395,46 @@ export async function fetchAllSheetTabs(config) {
       try {
         const res = await fetch(config.exportCsvUrl(sheetDef.gid), { cache: 'no-store' });
         if (res.ok) {
-          tabs[k] = await res.text();
+          const text = await res.text();
+          if (!/^\s*<(?:!doctype\s+html|html)\b/i.test(text)) {
+            tabs[k] = text;
+          }
         }
       } catch {
         if (k === 'registro') {
-          const res = await fetch(config.csvUrl, { cache: 'no-store' });
-          if (res.ok) tabs[k] = await res.text();
+          try {
+            const res = await fetch(config.csvUrl, { cache: 'no-store' });
+            if (res.ok) {
+              const text = await res.text();
+              if (!/^\s*<(?:!doctype\s+html|html)\b/i.test(text)) {
+                tabs[k] = text;
+              }
+            }
+          } catch {
+            // ignore
+          }
         }
       }
     })
   );
 
   if (!tabs.registro) {
-    throw new Error('Não foi possível carregar os dados da planilha. Verifique sua conexão ou permissões da planilha.');
+    const err = new Error(
+      apiError ||
+        'Não foi possível carregar os dados da planilha. Verifique sua conexão, o ID da planilha ou as permissões de compartilhamento.'
+    );
+    if (serverMeta) {
+      err.writeConfiguredServer = serverMeta.writeConfiguredServer;
+      err.writeModeServer = serverMeta.writeModeServer;
+    }
+    throw err;
   }
 
   return {
     source: 'direct_csv',
     fetchedAt: new Date().toISOString(),
-    writeConfiguredServer: false,
-    writeModeServer: 'client_or_local',
+    writeConfiguredServer: serverMeta?.writeConfiguredServer || false,
+    writeModeServer: serverMeta?.writeModeServer || 'client_or_local',
     tabs
   };
 }

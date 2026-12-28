@@ -308,6 +308,10 @@ async function loadData({ silent = false } = {}) {
       toast('Dados atualizados da planilha!', 'success');
     }
   } catch (err) {
+    if (err && typeof err.writeConfiguredServer === 'boolean') {
+      state.writeConfiguredServer = err.writeConfiguredServer;
+      state.writeModeServer = err.writeModeServer || state.writeModeServer;
+    }
     loadingEl.classList.add('hidden');
     errorEl.classList.remove('hidden');
     document.getElementById('error-message').textContent =
@@ -562,16 +566,14 @@ const actions = {
     toast(`Modo aluno ativado para ${saved.studentName || saved.defaultProfile}. Recarregando…`, 'success');
     const url = new URL(window.location.href);
     url.searchParams.set('perfil', saved.defaultProfile);
-    window.location.href = url.toString();
+    if (url.toString() === window.location.href) {
+      window.location.reload();
+    } else {
+      window.location.href = url.toString();
+    }
   },
 
   async loginStudentByToken(token) {
-    const canRemote = Boolean(state.writeConfiguredServer || state.settings.appsScriptUrl);
-    if (!canRemote) {
-      toast('Conecte a URL do Google Apps Script em "⚙ Sincronização" para autenticar por código.', 'warning');
-      return;
-    }
-
     try {
       const res = await authenticateStudentToken(token, config, state.settings);
       const st = res.student;
@@ -633,7 +635,11 @@ const actions = {
       toast(`Bem-vindo(a), ${saved.studentName || saved.studentId}! Carregando seus cursos…`, 'success');
       const url = new URL(window.location.href);
       url.searchParams.set('perfil', saved.defaultProfile);
-      window.location.href = url.toString();
+      if (url.toString() === window.location.href) {
+        window.location.reload();
+      } else {
+        window.location.href = url.toString();
+      }
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Não foi possível validar o código do aluno.', 'danger');
     }
