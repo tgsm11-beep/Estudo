@@ -3,7 +3,7 @@ import {
   applyPendingToRegistro,
   computeAnalytics
 } from './analytics.js';
-import { computeStudyGoal, normalizeStudyGoal } from './goal.js';
+import { computeHoursLogSummary, computeStudyGoal, normalizeStudyGoal } from './goal.js';
 import { setupModals } from './modals.js';
 import {
   parseControlePorBloco,
@@ -17,18 +17,25 @@ import {
   clearStudentSession,
   configureRemoteEmail,
   createRemoteSpreadsheet,
+  deleteRemoteHoursLog,
   exportRegistroCsv,
   fetchAllSheetTabs,
+  fetchRemoteHoursLog,
   isBuiltinProfile,
   loadEmailPrefs,
+  loadHoursLogLocal,
   loadPendingOps,
   loadSettings,
+  mergeHoursLogEntries,
+  normalizeHoursLogEntry,
+  postRemoteHoursLog,
   pushOperationsToSheet,
   removeCustomProfile,
   removePendingOp,
   resetStudyGoal,
   saveCustomProfile,
   saveEmailPrefs,
+  saveHoursLogLocal,
   saveSettings,
   saveStudentSession,
   saveStudyGoal,
@@ -64,6 +71,9 @@ const state = {
   settings: loadSettings(),
   emailPrefs: loadEmailPrefs(),
   pendingOps: loadPendingOps(),
+  hoursLog: loadHoursLogLocal(config.id),
+  hoursSummary: null,
+  hoursRemoteSynced: false,
   writeConfiguredServer: false,
   writeModeServer: 'client_or_local',
   fetchedAt: null,
@@ -172,6 +182,7 @@ function recomputeAndRender(focusOptions = null) {
   state.weeks = applyPendingToPlano(state.baseWeeks, state.pendingOps);
   state.analytics = computeAnalytics(mergedRegistro, state.controle, state.weeks, config);
   state.goal = computeStudyGoal(state.analytics, config.studyGoal, state.controle?.semFiltroMap);
+  state.hoursSummary = computeHoursLogSummary(state.hoursLog, state.goal);
 
   if (state.expandedGoalWeeks.size === 0 && state.goal.weeklySchedule.length > 0) {
     const current = state.goal.weeklySchedule.find((w) => w.isCurrent) || state.goal.weeklySchedule[0];
@@ -303,6 +314,7 @@ async function loadData({ silent = false } = {}) {
     loadingEl.classList.add('hidden');
     errorEl.classList.add('hidden');
     recomputeAndRender();
+    loadRemoteHoursLog();
 
     if (silent) {
       toast('Dados atualizados da planilha!', 'success');
@@ -319,6 +331,23 @@ async function loadData({ silent = false } = {}) {
     const pill = document.getElementById('sync-status-pill');
     pill.classList.add('is-error');
     document.getElementById('sync-status-label').textContent = 'Erro de conexão';
+  }
+}
+
+async function loadRemoteHoursLog() {
+  const canRemote = Boolean(state.writeConfiguredServer || state.settings?.appsScriptUrl);
+  if (!canRemote) return;
+  try {
+    const remoteEntries = await fetchRemoteHoursLog(config, state.settings);
+    const merged = mergeHoursLogEntries(remoteEntries, state.hoursLog);
+    state.hoursLog = saveHoursLogLocal(merged, config.id);
+    state.hoursRemoteSynced = true;
+    state.hoursSummary = computeHoursLogSummary(state.hoursLog, state.goal);
+    if (state.activeTab === 'meta') {
+      renderActiveView();
+    }
+  } catch {
+    // Mantém silenciosamente o espelho local (ex.: Apps Script ainda na v3 ou offline)
   }
 }
 
@@ -370,6 +399,124 @@ const actions = {
 
   openGoalModal() {
     modals.openGoalModal();
+  },
+
+  openHoursModal(prefill = {}) {
+    modals.openHoursModal(prefill);
+  },
+
+  async saveHoursEntry(draft) {
+    const entry = normalizeHoursLogEntry({
+      ...draft,
+      criadoEm: new Date().toISOString(),
+      pendingSync: true
+    });
+
+    // Aplica imediatamente no espelho local (funciona mesmo offline)
+    state.hoursLog = saveHoursLogLocal([entry, ...state.hoursLog], config.id);
+    recomputeAndRender();
+
+    const canRemote = Boolean(state.writeConfiguredServer || state.settings?.appsScriptUrl);
+    if (!canRemote) {
+      toast(
+        `${entry.minutos} min (${entry.horas.toFixed(2).replace('.', ',')}h) salvos localmente! Conecte o Apps Script para gravar na aba "Log de Horas".`,
+        'warning'
+      );
+      return;
+    }
+
+    try {
+      const res = await postRemoteHoursLog(entry, config, state.settings);
+      const remainingLocal = state.hoursLog.filter((e) => e.criadoEm !== entry.criadoEm);
+      const merged = Array.isArray(res.entries)
+        ? mergeHoursLogEntries(res.entries, remainingLocal)
+        : [normalizeHoursLogEntry({ ...(res.entry || entry), pendingSync: false }), ...remainingLocal];
+      state.hoursLog = saveHoursLogLocal(merged, config.id);
+      state.hoursRemoteSynced = true;
+      recomputeAndRender();
+      toast(
+        `${entry.minutos} min (${entry.horas.toFixed(2).replace('.', ',')}h) gravados na aba "Log de Horas"!`,
+        'success'
+      );
+    } catch (err) {
+      toast(
+        `Salvo localmente (offline/pendente): ${err instanceof Error ? err.message : 'erro ao sincronizar com a planilha'}`,
+        'warning'
+      );
+    }
+  },
+
+  async deleteHoursEntry(criadoEm) {
+    const target = state.hoursLog.find((e) => e.criadoEm === criadoEm);
+    if (!target) return;
+
+    state.hoursLog = saveHoursLogLocal(
+      state.hoursLog.filter((e) => e.criadoEm !== criadoEm),
+      config.id
+    );
+    recomputeAndRender();
+
+    const canRemote = Boolean(state.writeConfiguredServer || state.settings?.appsScriptUrl);
+    if (target.pendingSync || !canRemote) {
+      toast('Lançamento de horas removido.', 'default');
+      return;
+    }
+
+    try {
+      const res = await deleteRemoteHoursLog(target, config, state.settings);
+      if (Array.isArray(res.entries)) {
+        state.hoursLog = saveHoursLogLocal(mergeHoursLogEntries(res.entries, state.hoursLog), config.id);
+        recomputeAndRender();
+      }
+      toast('Lançamento excluído da aba "Log de Horas"!', 'success');
+    } catch (err) {
+      toast(
+        `Removido localmente (aviso ao excluir na planilha: ${err instanceof Error ? err.message : 'erro'})`,
+        'warning'
+      );
+    }
+  },
+
+  async syncPendingHours() {
+    const pending = state.hoursLog.filter((e) => e.pendingSync);
+    if (pending.length === 0) return;
+
+    const canRemote = Boolean(state.writeConfiguredServer || state.settings?.appsScriptUrl);
+    if (!canRemote) {
+      modals.openSettingsModal();
+      toast('Configure o Apps Script em "⚙ Sincronização" para enviar as horas pendentes.', 'warning');
+      return;
+    }
+
+    let synced = 0;
+    let lastRemoteEntries = null;
+    const syncedIds = new Set();
+
+    for (const item of pending) {
+      try {
+        const res = await postRemoteHoursLog(item, config, state.settings);
+        synced += 1;
+        syncedIds.add(item.criadoEm);
+        if (Array.isArray(res.entries)) lastRemoteEntries = res.entries;
+      } catch (err) {
+        toast(
+          `Erro ao sincronizar horas (${synced}/${pending.length}): ${err instanceof Error ? err.message : 'falha'}`,
+          'danger'
+        );
+        break;
+      }
+    }
+
+    if (synced > 0) {
+      const remaining = state.hoursLog.filter((e) => !syncedIds.has(e.criadoEm));
+      const next = lastRemoteEntries
+        ? mergeHoursLogEntries(lastRemoteEntries, remaining)
+        : state.hoursLog.map((e) => (syncedIds.has(e.criadoEm) ? { ...e, pendingSync: false } : e));
+      state.hoursLog = saveHoursLogLocal(next, config.id);
+      state.hoursRemoteSynced = true;
+      recomputeAndRender();
+      toast(`${synced} lançamento(s) de horas sincronizado(s) com "Log de Horas"!`, 'success');
+    }
   },
 
   openCreatePlanModal() {
@@ -847,6 +994,7 @@ function init() {
     tabBtn.addEventListener('click', () => actions.switchTab(tabBtn.dataset.tab));
   });
 
+  document.getElementById('btn-new-hours')?.addEventListener('click', () => modals.openHoursModal({}));
   document.getElementById('btn-new-entry').addEventListener('click', () => modals.openCycleModal({}));
   document.getElementById('btn-refresh').addEventListener('click', () => loadData({ silent: true }));
   document.getElementById('btn-retry-load').addEventListener('click', () => loadData({ silent: false }));

@@ -146,6 +146,10 @@
     studentName: (studentSession && studentSession.studentName) || active.studentName || '',
     studentToken: (studentSession && studentSession.studentToken) || '',
     lockProfile: Boolean((studentSession && studentSession.lockProfile) || active.lockProfile),
+    hoursLogSheetName: active.hoursLogSheetName || 'Log de Horas',
+    hoursLogTypes: Array.isArray(active.hoursLogTypes) && active.hoursLogTypes.length > 0
+      ? active.hoursLogTypes
+      : ['Teoria/PDF', 'Questões', 'Revisão', 'Jurisprudência', 'Peças', 'Prova Oral', 'Simulado'],
     studyGoal: { ...active.studyGoal, ...(savedGoal || {}) },
     appsScriptUrl: localStorage.getItem(`estudo_apps_script_${active.id}`) || active.appsScriptUrl || '',
     get csvUrl() {

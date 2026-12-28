@@ -303,6 +303,123 @@ export function setupModals(getState, actions) {
   });
 
   // =========================================================================
+  // Modal 3b: Lançar Horas de Estudo Executadas
+  // =========================================================================
+  const formHours = document.getElementById('form-hours');
+  const inpHoursDate = document.getElementById('hours-date');
+  const selHoursTipo = document.getElementById('hours-tipo');
+  const selHoursMateria = document.getElementById('hours-materia');
+  const wrapHoursCustomMateria = document.getElementById('hours-materia-custom-wrap');
+  const inpHoursCustomMateria = document.getElementById('hours-materia-custom');
+  const inpHoursConteudo = document.getElementById('hours-conteudo');
+  const inpHoursDuration = document.getElementById('hours-duration');
+  const selHoursUnit = document.getElementById('hours-unit');
+  const inpHoursObs = document.getElementById('hours-observacao');
+
+  function getHoursModalMinutes() {
+    const raw = Number(String(inpHoursDuration?.value || '').replace(',', '.'));
+    if (!Number.isFinite(raw) || raw <= 0) return 0;
+    return selHoursUnit?.value === 'h' ? Math.round(raw * 60) : Math.round(raw);
+  }
+
+  function updateHoursPreview() {
+    const mins = getHoursModalMinutes();
+    const hrs = mins / 60;
+    const durEl = document.getElementById('hours-preview-duration');
+    const wkEl = document.getElementById('hours-preview-week');
+
+    if (durEl) {
+      durEl.textContent = `${mins} min (${hrs.toFixed(2).replace('.', ',')}h)`;
+    }
+    if (wkEl) {
+      const state = getState();
+      const summary = state.hoursSummary;
+      if (summary && summary.weeklyTargetHours > 0) {
+        const projected = summary.weekHours + hrs;
+        wkEl.textContent = `${projected.toFixed(1).replace('.', ',')}h / ${summary.weeklyTargetHours.toFixed(1).replace('.', ',')}h`;
+      } else {
+        wkEl.textContent = `${hrs.toFixed(1).replace('.', ',')}h`;
+      }
+    }
+  }
+
+  selHoursMateria?.addEventListener('change', () => {
+    const isCustom = selHoursMateria.value === '__custom__';
+    wrapHoursCustomMateria?.classList.toggle('hidden', !isCustom);
+    if (inpHoursCustomMateria) {
+      inpHoursCustomMateria.required = isCustom;
+      if (isCustom) inpHoursCustomMateria.focus();
+    }
+  });
+
+  [inpHoursDuration, selHoursUnit].forEach((el) => {
+    el?.addEventListener('input', updateHoursPreview);
+    el?.addEventListener('change', updateHoursPreview);
+  });
+
+  document.querySelectorAll('[data-hours-preset]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const mins = Number(btn.dataset.hoursPreset || 0);
+      if (!mins || !inpHoursDuration || !selHoursUnit) return;
+      if (selHoursUnit.value === 'h') {
+        inpHoursDuration.value = String(Math.round((mins / 60) * 100) / 100);
+      } else {
+        inpHoursDuration.value = String(mins);
+      }
+      updateHoursPreview();
+    });
+  });
+
+  formHours?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const mins = getHoursModalMinutes();
+    if (mins <= 0 || mins > 1440) {
+      actions.toast('Informe um tempo válido (entre 1 minuto e 24 horas).', 'warning');
+      inpHoursDuration?.focus();
+      return;
+    }
+
+    const materia =
+      selHoursMateria?.value === '__custom__'
+        ? (inpHoursCustomMateria?.value || '').trim()
+        : (selHoursMateria?.value || '').trim();
+    if (!materia) {
+      actions.toast('Informe a matéria estudada.', 'warning');
+      return;
+    }
+
+    const conteudo = (inpHoursConteudo?.value || '').trim();
+    if (!conteudo) {
+      actions.toast('Descreva o conteúdo trabalhado.', 'warning');
+      inpHoursConteudo?.focus();
+      return;
+    }
+
+    const btn = document.getElementById('btn-hours-submit');
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Salvando…';
+    }
+    try {
+      await actions.saveHoursEntry({
+        date: inpHoursDate?.value || new Date().toISOString().slice(0, 10),
+        materia,
+        conteudo,
+        tipo: selHoursTipo?.value || 'Teoria/PDF',
+        minutos: mins,
+        horas: Math.round((mins / 60) * 100) / 100,
+        observacao: (inpHoursObs?.value || '').trim()
+      });
+      closeModal('modal-hours');
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = 'Salvar Horas';
+      }
+    }
+  });
+
+  // =========================================================================
   // Modal 4: Configurações de Sincronização & Perfis
   // =========================================================================
   document.getElementById('apps-script-preview').textContent = APPS_SCRIPT_CODE;
@@ -857,6 +974,59 @@ export function setupModals(getState, actions) {
       updateGoalPreview();
       openModal('modal-goal');
       setTimeout(() => inpGoalWeeks.focus(), 60);
+    },
+
+    openHoursModal(prefill = {}) {
+      const state = getState();
+      const types = window.ESTUDO_CONFIG?.hoursLogTypes || [
+        'Teoria/PDF',
+        'Questões',
+        'Revisão',
+        'Jurisprudência',
+        'Peças',
+        'Prova Oral',
+        'Simulado'
+      ];
+      if (selHoursTipo) {
+        selHoursTipo.innerHTML = types
+          .map((t) => `<option value="${escapeHtml(t)}">${escapeHtml(t)}</option>`)
+          .join('');
+        if (prefill.tipo && types.includes(prefill.tipo)) {
+          selHoursTipo.value = prefill.tipo;
+        }
+      }
+
+      const subjects = state.analytics?.subjects || [];
+      if (selHoursMateria) {
+        const opts = subjects.map((s) => {
+          const label = s.materia && s.materia !== s.sigla ? `${s.sigla} — ${s.materia}` : s.sigla;
+          const val = s.materia || s.sigla;
+          return `<option value="${escapeHtml(val)}">${escapeHtml(label)}</option>`;
+        });
+        opts.push('<option value="Geral / Revisão Integrada">Geral / Revisão Integrada</option>');
+        opts.push('<option value="__custom__">Outra matéria…</option>');
+        selHoursMateria.innerHTML = opts.join('');
+        if (prefill.materia) {
+          selHoursMateria.value = prefill.materia;
+        }
+      }
+      wrapHoursCustomMateria?.classList.add('hidden');
+      if (inpHoursCustomMateria) {
+        inpHoursCustomMateria.value = '';
+        inpHoursCustomMateria.required = false;
+      }
+
+      const todayLocal = new Date();
+      const todayIso = `${todayLocal.getFullYear()}-${String(todayLocal.getMonth() + 1).padStart(2, '0')}-${String(todayLocal.getDate()).padStart(2, '0')}`;
+      if (inpHoursDate) inpHoursDate.value = prefill.date || todayIso;
+      if (inpHoursConteudo) inpHoursConteudo.value = prefill.conteudo || '';
+      if (selHoursUnit) selHoursUnit.value = 'min';
+      if (inpHoursDuration) inpHoursDuration.value = prefill.minutos ? String(prefill.minutos) : '60';
+      if (inpHoursObs) inpHoursObs.value = prefill.observacao || '';
+
+      updateHoursPreview();
+      openModal('modal-hours');
+      setTimeout(() => inpHoursConteudo?.focus(), 60);
     },
 
     openCreatePlanModal() {

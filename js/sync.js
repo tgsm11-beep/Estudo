@@ -651,6 +651,231 @@ export async function parseEditalTextRemote(text, config) {
   return data;
 }
 
+/* ==================== Log Diário de Horas (espelho local + Apps Script) ==================== */
+
+function hoursLogKey(id) {
+  return `estudo_hours_log_${id}`;
+}
+
+function normalizeHoursDateClient(rawDate) {
+  const str = String(rawDate || '').trim();
+  const iso = str.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (iso) {
+    return { iso: `${iso[1]}-${iso[2]}-${iso[3]}`, br: `${iso[3]}/${iso[2]}/${iso[1]}` };
+  }
+  const br = str.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/);
+  if (br) {
+    const yyyy = br[3].length === 2 ? String(2000 + Number(br[3])) : br[3];
+    const mm = String(Number(br[2])).padStart(2, '0');
+    const dd = String(Number(br[1])).padStart(2, '0');
+    return { iso: `${yyyy}-${mm}-${dd}`, br: `${dd}/${mm}/${yyyy}` };
+  }
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return { iso: `${y}-${m}-${d}`, br: `${d}/${m}/${y}` };
+}
+
+export function normalizeHoursLogEntry(raw = {}) {
+  const dt = normalizeHoursDateClient(raw.date || raw.dateBR || raw.data || '');
+  let minutos = Number(raw.minutos);
+  let horas = Number(raw.horas);
+  if (!Number.isFinite(minutos) || minutos <= 0) {
+    minutos = Number.isFinite(horas) && horas > 0 ? Math.round(horas * 60) : 0;
+  } else {
+    minutos = Math.round(minutos);
+  }
+  if (!Number.isFinite(horas) || horas <= 0) {
+    horas = minutos > 0 ? Math.round((minutos / 60) * 100) / 100 : 0;
+  } else {
+    horas = Math.round(horas * 100) / 100;
+  }
+
+  const criadoEm = String(raw.criadoEm || new Date().toISOString()).trim();
+  return {
+    rowNumber: Number.isInteger(Number(raw.rowNumber)) && Number(raw.rowNumber) >= 2 ? Number(raw.rowNumber) : null,
+    date: dt.iso,
+    dateBR: dt.br,
+    materia: String(raw.materia || 'Geral').trim(),
+    conteudo: String(raw.conteudo || raw.conteudoTrabalhado || '').trim(),
+    tipo: String(raw.tipo || 'Teoria/PDF').trim() || 'Teoria/PDF',
+    minutos,
+    horas,
+    observacao: String(raw.observacao || '').trim(),
+    criadoEm,
+    pendingSync: Boolean(raw.pendingSync)
+  };
+}
+
+export function loadHoursLogLocal(profileId = getActiveProfileId()) {
+  try {
+    const raw = localStorage.getItem(hoursLogKey(profileId));
+    const parsed = raw ? JSON.parse(raw) : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.map(normalizeHoursLogEntry).filter((e) => e.minutos > 0);
+  } catch {
+    return [];
+  }
+}
+
+export function saveHoursLogLocal(entries, profileId = getActiveProfileId()) {
+  const normalized = (Array.isArray(entries) ? entries : [])
+    .map(normalizeHoursLogEntry)
+    .filter((e) => e.minutos > 0);
+  try {
+    localStorage.setItem(hoursLogKey(profileId), JSON.stringify(normalized));
+  } catch {
+    // ignore quota errors
+  }
+  return normalized;
+}
+
+export function mergeHoursLogEntries(remoteEntries, localEntries) {
+  const remoteNorm = (Array.isArray(remoteEntries) ? remoteEntries : [])
+    .map((e) => normalizeHoursLogEntry({ ...e, pendingSync: false }))
+    .filter((e) => e.minutos > 0);
+
+  const remoteKeys = new Set(
+    remoteNorm.map((e) => e.criadoEm || `${e.date}|${e.materia}|${e.conteudo}|${e.minutos}`)
+  );
+
+  const localPending = (Array.isArray(localEntries) ? localEntries : [])
+    .map(normalizeHoursLogEntry)
+    .filter((e) => {
+      if (!e.pendingSync || e.minutos <= 0) return false;
+      const k = e.criadoEm || `${e.date}|${e.materia}|${e.conteudo}|${e.minutos}`;
+      return !remoteKeys.has(k);
+    });
+
+  return [...remoteNorm, ...localPending];
+}
+
+export async function fetchRemoteHoursLog(config, settings) {
+  const scriptUrl = (settings?.appsScriptUrl || '').trim();
+  if (scriptUrl) {
+    const qs = new URLSearchParams({
+      action: 'hoursLog',
+      spreadsheetId: config.spreadsheetId
+    });
+    if (config.id) qs.set('profileId', config.id);
+    if (config.studentToken) qs.set('studentToken', config.studentToken);
+    if (settings?.secret) qs.set('secret', settings.secret);
+
+    const res = await fetch(`${scriptUrl}?${qs.toString()}`, {
+      method: 'GET',
+      redirect: 'follow',
+      cache: 'no-store'
+    });
+    const text = await res.text();
+    const data = JSON.parse(text);
+    if (!res.ok || data.ok === false) {
+      throw new Error(data.error || `Erro HTTP ${res.status} ao buscar Log de Horas`);
+    }
+    return (data.entries || []).map((e) => normalizeHoursLogEntry({ ...e, pendingSync: false }));
+  }
+
+  const res = await fetch(`${config.apiBase || '/api'}/write`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({
+      action: 'hoursLog',
+      profileId: config.id || '',
+      studentToken: config.studentToken || '',
+      spreadsheetId: config.spreadsheetId,
+      secret: settings?.secret || ''
+    })
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || data.ok === false) {
+    const err = new Error(data.error || `Erro HTTP ${res.status} ao buscar Log de Horas`);
+    err.code = data.code || '';
+    throw err;
+  }
+  return (data.entries || []).map((e) => normalizeHoursLogEntry({ ...e, pendingSync: false }));
+}
+
+export async function postRemoteHoursLog(entry, config, settings) {
+  const payload = {
+    action: 'logHours',
+    profileId: config.id || '',
+    studentToken: config.studentToken || '',
+    spreadsheetId: config.spreadsheetId,
+    secret: settings?.secret || '',
+    entry
+  };
+
+  const scriptUrl = (settings?.appsScriptUrl || '').trim();
+  const targetUrl = scriptUrl || `${config.apiBase || '/api'}/write`;
+
+  const res = await fetch(targetUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    redirect: 'follow',
+    body: JSON.stringify(payload)
+  });
+
+  const rawText = await res.text();
+  let data = {};
+  try {
+    data = JSON.parse(rawText);
+  } catch {
+    throw new Error(
+      res.ok
+        ? 'O Apps Script não retornou JSON válido. Verifique se a versão v4 do Code.gs está implantada.'
+        : `Erro HTTP ${res.status} ao salvar horas.`
+    );
+  }
+
+  if (!res.ok || data.ok === false) {
+    const err = new Error(data.error || `Erro HTTP ${res.status} ao salvar horas.`);
+    err.code = data.code || '';
+    throw err;
+  }
+  return data;
+}
+
+export async function deleteRemoteHoursLog(entry, config, settings) {
+  const payload = {
+    action: 'deleteHoursLog',
+    profileId: config.id || '',
+    studentToken: config.studentToken || '',
+    spreadsheetId: config.spreadsheetId,
+    secret: settings?.secret || '',
+    rowNumber: entry.rowNumber || 0,
+    criadoEm: entry.criadoEm || ''
+  };
+
+  const scriptUrl = (settings?.appsScriptUrl || '').trim();
+  const targetUrl = scriptUrl || `${config.apiBase || '/api'}/write`;
+
+  const res = await fetch(targetUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    redirect: 'follow',
+    body: JSON.stringify(payload)
+  });
+
+  const rawText = await res.text();
+  let data = {};
+  try {
+    data = JSON.parse(rawText);
+  } catch {
+    throw new Error(
+      res.ok
+        ? 'O Apps Script não retornou JSON válido ao excluir lançamento.'
+        : `Erro HTTP ${res.status} ao excluir lançamento.`
+    );
+  }
+
+  if (!res.ok || data.ok === false) {
+    const err = new Error(data.error || `Erro HTTP ${res.status} ao excluir lançamento.`);
+    err.code = data.code || '';
+    throw err;
+  }
+  return data;
+}
+
 export function downloadFile(filename, content, mimeType) {
   const blob = new Blob([content], { type: mimeType });
   const url = URL.createObjectURL(blob);

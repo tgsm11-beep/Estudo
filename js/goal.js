@@ -425,3 +425,103 @@ export function computeStudyGoal(analytics, rawGoal, semFiltroMap = {}, today = 
     weeklySchedule
   };
 }
+
+/**
+ * Consolida os lançamentos diários de horas executadas comparando com:
+ *  - Horas estimadas e horas disponíveis da aba "Meta & Ritmo"
+ *  - Meta semanal (dias/sem × horas/dia) e saldo da semana atual (Seg–Dom)
+ */
+export function computeHoursLogSummary(entries = [], goalData = null, today = new Date()) {
+  const list = Array.isArray(entries) ? entries : [];
+  const todayMs = toUtcMidnight(today) ?? toUtcMidnight(new Date());
+  const todayDate = new Date(todayMs);
+  // Semana civil atual: Segunda (0) até Domingo (6)
+  const dow = todayDate.getUTCDay(); // 0=Dom..6=Sáb
+  const offsetFromMonday = dow === 0 ? 6 : dow - 1;
+  const weekStartMs = todayMs - offsetFromMonday * DAY_MS;
+  const weekEndMs = weekStartMs + 6 * DAY_MS;
+
+  let totalMinutes = 0;
+  let weekMinutes = 0;
+  let todayMinutes = 0;
+  let pendingCount = 0;
+  const typeMinutesMap = new Map();
+
+  const sortedEntries = [...list].sort((a, b) => {
+    const da = String(a.date || '');
+    const db = String(b.date || '');
+    if (da !== db) return db.localeCompare(da);
+    return String(b.criadoEm || '').localeCompare(String(a.criadoEm || ''));
+  });
+
+  for (const item of sortedEntries) {
+    const mins = Math.max(0, Number(item.minutos) || Math.round((Number(item.horas) || 0) * 60));
+    if (mins <= 0) continue;
+    totalMinutes += mins;
+    if (item.pendingSync) pendingCount += 1;
+
+    const tipo = String(item.tipo || 'Estudo').trim() || 'Estudo';
+    typeMinutesMap.set(tipo, (typeMinutesMap.get(tipo) || 0) + mins);
+
+    const itemMs = parseISODateUTC(item.date);
+    if (itemMs !== null) {
+      if (itemMs >= weekStartMs && itemMs <= weekEndMs) {
+        weekMinutes += mins;
+      }
+      if (itemMs === todayMs) {
+        todayMinutes += mins;
+      }
+    }
+  }
+
+  const totalHours = totalMinutes / 60;
+  const weekHours = weekMinutes / 60;
+  const todayHours = todayMinutes / 60;
+
+  const estimatedHours = Math.max(0, Number(goalData?.pace?.hoursNeeded) || 0);
+  const availableHours = Math.max(0, Number(goalData?.pace?.hoursAvailable) || 0);
+  const weeklyTargetHours = Math.max(0, Number(goalData?.pace?.hoursPerWeekBudget) || 0);
+
+  const pctEstimated = estimatedHours > 0 ? (totalHours / estimatedHours) * 100 : 0;
+  const pctAvailable = availableHours > 0 ? (totalHours / availableHours) * 100 : 0;
+  const weekPct = weeklyTargetHours > 0 ? (weekHours / weeklyTargetHours) * 100 : 0;
+  const weekDeltaHours = weekHours - weeklyTargetHours;
+
+  let weekStatus = 'on_track';
+  if (weeklyTargetHours > 0) {
+    if (weekDeltaHours >= 0.05) weekStatus = 'ahead';
+    else if (weekDeltaHours <= -0.05) weekStatus = 'behind';
+  }
+
+  const byType = Array.from(typeMinutesMap.entries())
+    .map(([tipo, mins]) => ({
+      tipo,
+      minutos: mins,
+      horas: mins / 60,
+      pct: totalMinutes > 0 ? (mins / totalMinutes) * 100 : 0
+    }))
+    .sort((a, b) => b.minutos - a.minutos);
+
+  return {
+    entriesCount: sortedEntries.length,
+    pendingCount,
+    totalMinutes,
+    totalHours,
+    todayMinutes,
+    todayHours,
+    estimatedHours,
+    availableHours,
+    pctEstimated,
+    pctAvailable,
+    weekStartBR: formatShortDateBRFromMs(weekStartMs),
+    weekEndBR: formatShortDateBRFromMs(weekEndMs),
+    weekMinutes,
+    weekHours,
+    weeklyTargetHours,
+    weekDeltaHours,
+    weekPct,
+    weekStatus,
+    byType,
+    sortedEntries
+  };
+}

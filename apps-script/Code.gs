@@ -20,6 +20,8 @@ var OPTIONAL_SECRET = ''; // Opcional: se preencher, informe o mesmo valor no Pa
 var DEFAULT_SPREADSHEET_ID = '1W2kFEJlSTIypslGCFxg9f_TVsqr_jUpeZw-LMDKozX4';
 var DEFAULT_SHEET_NAME = 'Registro de Questões';
 var ACCESS_SHEET_NAME = 'Acessos'; // Aba opcional com colunas: studentToken, studentName, allowedProfiles, spreadsheetId
+var HOURS_LOG_SHEET_NAME = 'Log de Horas';
+var HOURS_LOG_HEADERS = ['Data', 'Matéria', 'Conteúdo Trabalhado', 'Tipo', 'Minutos', 'Horas', 'Observação', 'CriadoEm'];
 
 var CYCLE_BLOCKS = [
   { num: 1,  startCol: 5  }, // F..K (escreve F..I, preserva J=Total e K=Apr.%)
@@ -53,6 +55,18 @@ function doGet(e) {
         student: formatStudentPayload_(authRes.entry),
         timestamp: new Date().toISOString()
       });
+    }
+
+    if (action === 'hoursLog') {
+      var hoursAuth = authorizeStudentRequest_(params, masterSs, 'hoursLog');
+      if (!hoursAuth.ok) return jsonResponse(hoursAuth);
+
+      var hoursSsId =
+        String(params.spreadsheetId || '').trim() ||
+        (hoursAuth.entry && !hoursAuth.isAdmin && hoursAuth.entry.spreadsheetId) ||
+        resolveSpreadsheetId_();
+      var hoursSs = SpreadsheetApp.openById(hoursSsId);
+      return jsonResponse(readHoursLog_(hoursSs));
     }
 
     var isReadRequest =
@@ -90,9 +104,9 @@ function doGet(e) {
     var dir = loadAccessDirectory_(masterSs);
     return jsonResponse({
       ok: true,
-      service: 'Painel de Estudo (Apps Script v3)',
+      service: 'Painel de Estudo (Apps Script v4)',
       authRequired: dir.authConfigured,
-      features: ['write', 'email_schedule', 'create_spreadsheet', 'student_auth'],
+      features: ['write', 'email_schedule', 'create_spreadsheet', 'student_auth', 'hours_log'],
       timestamp: new Date().toISOString()
     });
   } catch (err) {
@@ -188,13 +202,25 @@ function doPost(e) {
       resolveSpreadsheetId_();
     var ss = SpreadsheetApp.openById(effectiveSsId);
 
+    if (action === 'hoursLog') {
+      return jsonResponse(readHoursLog_(ss));
+    }
+
+    if (action === 'logHours') {
+      return jsonResponse(logHoursEntry_(ss, payload));
+    }
+
+    if (action === 'deleteHoursLog') {
+      return jsonResponse(deleteHoursLogEntry_(ss, payload));
+    }
+
     if (action === 'ping') {
       return jsonResponse({
         ok: true,
         spreadsheetTitle: ss.getName(),
         authActive: auth.authActive,
         student: auth.entry ? formatStudentPayload_(auth.entry) : null,
-        features: ['write', 'email_schedule', 'create_spreadsheet', 'student_auth'],
+        features: ['write', 'email_schedule', 'create_spreadsheet', 'student_auth', 'hours_log'],
         message: 'Conexão verificada com sucesso!'
       });
     }
@@ -1246,6 +1272,268 @@ function clearAndFillPlanoSheet_(sheet, planWeeksByNum) {
         sheet.getRange(baseActRow1, p.mondayCol + 1, 3, 7).setValues([actRow, qRow, tRow]);
       }
     }
+  }
+}
+
+/* ============================================================================
+   Log diário de horas de estudo executadas (aba dedicada "Log de Horas")
+   Nunca altera "Registro de Questões" nem a área protegida BX:CF.
+   ============================================================================ */
+
+function findHoursLogSheet_(ss) {
+  var exact = ss.getSheetByName(HOURS_LOG_SHEET_NAME);
+  if (exact) return exact;
+  var sheets = ss.getSheets();
+  var targetNorm = normalizeSheetKey_(HOURS_LOG_SHEET_NAME);
+  for (var i = 0; i < sheets.length; i++) {
+    if (normalizeSheetKey_(sheets[i].getName()) === targetNorm) {
+      return sheets[i];
+    }
+  }
+  return null;
+}
+
+function ensureHoursLogSheet_(ss) {
+  var sheet = findHoursLogSheet_(ss);
+  if (!sheet) {
+    sheet = ss.insertSheet(HOURS_LOG_SHEET_NAME);
+    sheet.getRange(1, 1, 1, HOURS_LOG_HEADERS.length).setValues([HOURS_LOG_HEADERS]);
+    try {
+      sheet.setFrozenRows(1);
+      sheet.getRange(1, 1, 1, HOURS_LOG_HEADERS.length).setFontWeight('bold');
+    } catch (_) {}
+    return sheet;
+  }
+
+  if (sheet.getLastRow() === 0) {
+    sheet.getRange(1, 1, 1, HOURS_LOG_HEADERS.length).setValues([HOURS_LOG_HEADERS]);
+    try {
+      sheet.setFrozenRows(1);
+      sheet.getRange(1, 1, 1, HOURS_LOG_HEADERS.length).setFontWeight('bold');
+    } catch (_) {}
+  }
+  return sheet;
+}
+
+function normalizeHoursDate_(rawDate) {
+  var str = String(rawDate || '').trim();
+  var iso = str.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (iso) {
+    return {
+      iso: iso[1] + '-' + iso[2] + '-' + iso[3],
+      br: iso[3] + '/' + iso[2] + '/' + iso[1]
+    };
+  }
+  var br = str.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/);
+  if (br) {
+    var yyyy = br[3].length === 2 ? String(2000 + Number(br[3])) : br[3];
+    var mm = ('0' + Number(br[2])).slice(-2);
+    var dd = ('0' + Number(br[1])).slice(-2);
+    return {
+      iso: yyyy + '-' + mm + '-' + dd,
+      br: dd + '/' + mm + '/' + yyyy
+    };
+  }
+  var now = new Date();
+  var y = now.getFullYear();
+  var m = ('0' + (now.getMonth() + 1)).slice(-2);
+  var d = ('0' + now.getDate()).slice(-2);
+  return {
+    iso: y + '-' + m + '-' + d,
+    br: d + '/' + m + '/' + y
+  };
+}
+
+function toDecimalNum_(val) {
+  if (typeof val === 'number') return isNaN(val) ? 0 : val;
+  var s = String(val === undefined || val === null ? '' : val).trim();
+  if (!s) return 0;
+  var hasDot = s.indexOf('.') !== -1;
+  var hasComma = s.indexOf(',') !== -1;
+  var normalized = s;
+  if (hasDot && hasComma) {
+    normalized = s.lastIndexOf(',') > s.lastIndexOf('.')
+      ? s.replace(/\./g, '').replace(',', '.')
+      : s.replace(/,/g, '');
+  } else if (hasComma) {
+    normalized = s.replace(',', '.');
+  }
+  normalized = normalized.replace(/[^\d.-]/g, '');
+  var n = Number(normalized);
+  return isNaN(n) ? 0 : n;
+}
+
+function readHoursLog_(ss) {
+  var sheet = findHoursLogSheet_(ss);
+  if (!sheet || sheet.getLastRow() < 2) {
+    return {
+      ok: true,
+      spreadsheetId: ss.getId(),
+      sheetName: HOURS_LOG_SHEET_NAME,
+      entries: [],
+      timestamp: new Date().toISOString()
+    };
+  }
+
+  var lastRow = sheet.getLastRow();
+  var numCols = Math.max(HOURS_LOG_HEADERS.length, sheet.getLastColumn());
+  var values = sheet.getRange(2, 1, lastRow - 1, Math.min(numCols, HOURS_LOG_HEADERS.length)).getDisplayValues();
+  var entries = [];
+
+  for (var i = 0; i < values.length; i++) {
+    var r = values[i];
+    var rawDate = String(r[0] || '').trim();
+    var materia = String(r[1] || '').trim();
+    var conteudo = String(r[2] || '').trim();
+    var tipo = String(r[3] || '').trim();
+    var minutos = Math.round(toDecimalNum_(r[4]));
+    var horas = toDecimalNum_(r[5]);
+    var observacao = String(r[6] || '').trim();
+    var criadoEm = String(r[7] || '').trim();
+
+    if (!rawDate && !materia && !conteudo && minutos <= 0 && horas <= 0) continue;
+
+    if (minutos <= 0 && horas > 0) minutos = Math.round(horas * 60);
+    if (minutos > 0) horas = Math.round((minutos / 60) * 100) / 100;
+
+    var dt = normalizeHoursDate_(rawDate);
+    entries.push({
+      rowNumber: i + 2,
+      date: dt.iso,
+      dateBR: dt.br,
+      materia: materia || 'Geral',
+      conteudo: conteudo,
+      tipo: tipo || 'Estudo',
+      minutos: Math.round(minutos),
+      horas: Math.round(horas * 100) / 100,
+      observacao: observacao,
+      criadoEm: criadoEm
+    });
+  }
+
+  return {
+    ok: true,
+    spreadsheetId: ss.getId(),
+    sheetName: sheet.getName(),
+    entries: entries,
+    timestamp: new Date().toISOString()
+  };
+}
+
+function logHoursEntry_(ss, payload) {
+  payload = payload || {};
+  var raw = payload.entry && typeof payload.entry === 'object' ? payload.entry : payload;
+
+  var dt = normalizeHoursDate_(raw.date || raw.data || '');
+  var materia = String(raw.materia || '').trim().slice(0, 140);
+  var conteudo = String(raw.conteudo || raw.conteudoTrabalhado || '').trim().slice(0, 300);
+  var tipo = String(raw.tipo || 'Teoria/PDF').trim().slice(0, 60) || 'Teoria/PDF';
+  var observacao = String(raw.observacao || '').trim().slice(0, 500);
+  var criadoEm = String(raw.criadoEm || new Date().toISOString()).trim().slice(0, 64);
+
+  var minutos = toDecimalNum_(raw.minutos);
+  var horas = toDecimalNum_(raw.horas);
+  if (minutos <= 0 && horas > 0) {
+    minutos = Math.round(horas * 60);
+    horas = Math.round((minutos / 60) * 100) / 100;
+  } else if (minutos > 0) {
+    minutos = Math.round(minutos);
+    horas = Math.round((minutos / 60) * 100) / 100;
+  }
+
+  if (!materia) {
+    return { ok: false, error: 'Informe a matéria estudada.' };
+  }
+  if (minutos <= 0 || minutos > 1440) {
+    return { ok: false, error: 'Informe um tempo executado válido (entre 1 minuto e 24 horas).' };
+  }
+
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    var sheet = ensureHoursLogSheet_(ss);
+    var nextRow = Math.max(2, sheet.getLastRow() + 1);
+    sheet.getRange(nextRow, 1, 1, HOURS_LOG_HEADERS.length).setValues([
+      [dt.br, materia, conteudo, tipo, minutos, horas, observacao, criadoEm]
+    ]);
+    SpreadsheetApp.flush();
+
+    var created = {
+      rowNumber: nextRow,
+      date: dt.iso,
+      dateBR: dt.br,
+      materia: materia,
+      conteudo: conteudo,
+      tipo: tipo,
+      minutos: minutos,
+      horas: horas,
+      observacao: observacao,
+      criadoEm: criadoEm
+    };
+
+    return {
+      ok: true,
+      spreadsheetId: ss.getId(),
+      sheetName: sheet.getName(),
+      entry: created,
+      entries: readHoursLog_(ss).entries,
+      timestamp: new Date().toISOString()
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function deleteHoursLogEntry_(ss, payload) {
+  payload = payload || {};
+  var targetCriadoEm = String(payload.criadoEm || (payload.entry && payload.entry.criadoEm) || '').trim();
+  var targetRow = Number(payload.rowNumber || (payload.entry && payload.entry.rowNumber) || 0);
+
+  if (!targetCriadoEm && (!targetRow || targetRow < 2)) {
+    return { ok: false, error: 'Informe rowNumber ou criadoEm do lançamento a excluir.' };
+  }
+
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    var sheet = findHoursLogSheet_(ss);
+    if (!sheet || sheet.getLastRow() < 2) {
+      return { ok: false, error: 'Aba "Log de Horas" ainda não possui lançamentos.' };
+    }
+
+    var lastRow = sheet.getLastRow();
+    var rowToDelete = -1;
+
+    if (targetCriadoEm) {
+      var idCol = sheet.getRange(2, 8, lastRow - 1, 1).getDisplayValues();
+      for (var i = 0; i < idCol.length; i++) {
+        if (String(idCol[i][0] || '').trim() === targetCriadoEm) {
+          rowToDelete = i + 2;
+          break;
+        }
+      }
+    }
+
+    if (rowToDelete === -1 && targetRow >= 2 && targetRow <= lastRow) {
+      rowToDelete = Math.floor(targetRow);
+    }
+
+    if (rowToDelete < 2 || rowToDelete > lastRow) {
+      return { ok: false, error: 'Lançamento não encontrado na aba "Log de Horas".' };
+    }
+
+    sheet.deleteRow(rowToDelete);
+    SpreadsheetApp.flush();
+
+    return {
+      ok: true,
+      spreadsheetId: ss.getId(),
+      deletedRow: rowToDelete,
+      entries: readHoursLog_(ss).entries,
+      timestamp: new Date().toISOString()
+    };
+  } finally {
+    lock.releaseLock();
   }
 }
 

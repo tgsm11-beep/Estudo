@@ -147,10 +147,13 @@ export function renderMetaView(container, state, actions) {
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
         <div class="chip-row" style="margin:0;">${presetChipsHtml}</div>
+        <button class="btn btn-primary btn-sm" type="button" id="btn-open-hours-meta">
+          + Lançar Horas
+        </button>
         <button class="btn btn-secondary btn-sm" type="button" id="btn-open-wizard-meta">
           + Novo Cronograma / Planilha
         </button>
-        <button class="btn btn-primary btn-sm" type="button" id="btn-open-goal-modal">
+        <button class="btn btn-secondary btn-sm" type="button" id="btn-open-goal-modal">
           Ajustar meta
         </button>
       </div>
@@ -195,6 +198,8 @@ export function renderMetaView(container, state, actions) {
         </div>
       </article>
     </div>
+
+    ${renderHoursComparisonCard(state, goalData)}
 
     <section class="card goal-progress-card">
       <div class="card-header" style="margin-bottom:10px;">
@@ -282,6 +287,10 @@ export function renderMetaView(container, state, actions) {
     </div>
   `;
 
+  container.querySelector('#btn-open-hours-meta')?.addEventListener('click', () => {
+    actions.openHoursModal({});
+  });
+
   container.querySelector('#btn-open-goal-modal')?.addEventListener('click', () => {
     actions.openGoalModal();
   });
@@ -325,6 +334,9 @@ export function renderMetaView(container, state, actions) {
       });
     });
   });
+
+  // Controles do Log de Horas executadas
+  bindHoursLogEvents(container, actions);
 
   // Controles de disparo de e-mail conforme cronograma
   bindEmailScheduleEvents(container, state, actions);
@@ -545,5 +557,236 @@ function bindEmailScheduleEvents(container, state, actions) {
 
   container.querySelector('#btn-email-open-settings')?.addEventListener('click', () => {
     actions.openSettingsModal();
+  });
+}
+
+function formatDurationCompact(mins) {
+  const m = Math.max(0, Math.round(Number(mins) || 0));
+  const h = Math.floor(m / 60);
+  const rem = m % 60;
+  if (h === 0) return `${rem} min`;
+  if (rem === 0) return `${h}h`;
+  return `${h}h${String(rem).padStart(2, '0')}`;
+}
+
+function renderHoursComparisonCard(state, goalData) {
+  const summary = state.hoursSummary || {
+    entriesCount: 0,
+    pendingCount: 0,
+    totalMinutes: 0,
+    totalHours: 0,
+    todayHours: 0,
+    estimatedHours: goalData?.pace?.hoursNeeded || 0,
+    availableHours: goalData?.pace?.hoursAvailable || 0,
+    pctEstimated: 0,
+    pctAvailable: 0,
+    weekStartBR: '—',
+    weekEndBR: '—',
+    weekHours: 0,
+    weeklyTargetHours: goalData?.pace?.hoursPerWeekBudget || 0,
+    weekDeltaHours: -(goalData?.pace?.hoursPerWeekBudget || 0),
+    weekPct: 0,
+    weekStatus: 'behind',
+    byType: [],
+    sortedEntries: []
+  };
+
+  const weekBalanceTone =
+    summary.weekStatus === 'ahead' || summary.weekStatus === 'on_track'
+      ? 'success'
+      : summary.weekPct >= 50
+        ? 'warning'
+        : 'danger';
+
+  const weekBalanceText =
+    summary.weeklyTargetHours <= 0
+      ? 'Sem meta semanal definida'
+      : summary.weekStatus === 'ahead'
+        ? `+${fmtDec(summary.weekDeltaHours)}h adiantado`
+        : summary.weekStatus === 'on_track'
+          ? 'Na meta semanal'
+          : `${fmtDec(summary.weekDeltaHours)}h atrasado (faltam ${fmtDec(Math.abs(summary.weekDeltaHours))}h)`;
+
+  const totalBarPct = Math.min(100, Math.max(0, summary.pctEstimated));
+  const weekBarPct = Math.min(100, Math.max(0, summary.weekPct));
+
+  const typePillsHtml =
+    summary.byType.length > 0
+      ? `<div class="hours-type-pills">${summary.byType
+          .slice(0, 6)
+          .map(
+            (t) =>
+              `<span class="badge badge-neutral">${escapeHtml(t.tipo)}: <strong>${fmtDec(t.horas)}h</strong></span>`
+          )
+          .join('')}</div>`
+      : '';
+
+  const recent = summary.sortedEntries.slice(0, 12);
+  const rowsHtml =
+    recent.length > 0
+      ? recent
+          .map(
+            (entry) => `
+              <tr>
+                <td class="mono hours-col-date">${escapeHtml(entry.dateBR)}</td>
+                <td>
+                  <div class="hours-entry-main">
+                    <strong>${escapeHtml(entry.materia)}</strong>
+                    ${entry.conteudo ? `<span class="hours-entry-content">${escapeHtml(entry.conteudo)}</span>` : ''}
+                    ${entry.observacao ? `<small class="hours-entry-obs">${escapeHtml(entry.observacao)}</small>` : ''}
+                  </div>
+                </td>
+                <td class="hours-col-type">
+                  <span class="badge badge-neutral">${escapeHtml(entry.tipo)}</span>
+                  ${entry.pendingSync ? '<span class="badge badge-warning" title="Salvo localmente; aguardando envio à planilha">Local</span>' : ''}
+                </td>
+                <td class="mono hours-col-dur">
+                  <strong>${fmtDec(entry.horas, 2)}h</strong>
+                  <small class="field-hint">${formatDurationCompact(entry.minutos)}</small>
+                </td>
+                <td class="hours-col-actions">
+                  <button
+                    type="button"
+                    class="btn btn-danger-ghost btn-xs"
+                    data-delete-hours-log="${escapeHtml(entry.criadoEm)}"
+                    aria-label="Excluir lançamento de ${escapeHtml(entry.materia)}"
+                  >
+                    Excluir
+                  </button>
+                </td>
+              </tr>
+            `
+          )
+          .join('')
+      : '';
+
+  const logListHtml =
+    recent.length > 0
+      ? `
+        <div class="table-wrap hours-log-table-wrap">
+          <table class="data-table hours-log-table">
+            <thead>
+              <tr>
+                <th>Data</th>
+                <th>Matéria &amp; Conteúdo trabalhado</th>
+                <th>Tipo</th>
+                <th>Tempo</th>
+                <th style="text-align:right;">Ação</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${rowsHtml}
+            </tbody>
+          </table>
+        </div>
+        ${
+          summary.entriesCount > recent.length
+            ? `<p class="field-hint" style="margin:8px 0 0;">Exibindo os ${recent.length} lançamentos mais recentes de ${summary.entriesCount} registrados na aba "Log de Horas".</p>`
+            : ''
+        }
+      `
+      : `
+        <div class="hours-empty-state">
+          <p>Nenhum lançamento de horas registrado ainda para este perfil.</p>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-open-hours-empty">+ Lançar primeiras horas</button>
+        </div>
+      `;
+
+  return `
+    <section class="card hours-compare-card" id="hours-log-card">
+      <div class="card-header" style="margin-bottom:14px;">
+        <div>
+          <h3 class="card-title">Horas Executadas vs. Estimadas &amp; Meta Semanal</h3>
+          <p class="card-caption">Controle diário salvo na aba "Log de Horas" (com espelho local offline por perfil).</p>
+        </div>
+        <div class="hours-card-actions">
+          ${
+            summary.pendingCount > 0
+              ? `<button type="button" class="btn btn-warning btn-sm" id="btn-sync-hours-pending">Sincronizar horas (${summary.pendingCount})</button>`
+              : ''
+          }
+          <button type="button" class="btn btn-primary btn-sm" id="btn-open-hours-card">+ Lançar Horas</button>
+        </div>
+      </div>
+
+      <div class="hours-compare-grid">
+        <div class="hours-compare-box">
+          <div class="hours-compare-top">
+            <span class="hours-compare-label">Total Executado vs. Estimado</span>
+            <span class="badge badge-info">${fmtDec(summary.pctEstimated)}% concluído</span>
+          </div>
+          <div class="hours-compare-value mono">
+            <strong>${fmtDec(summary.totalHours)}h</strong>
+            <span>/ ${fmtDec(summary.estimatedHours, 0)}h estimadas</span>
+          </div>
+          <div class="goal-bar-track" style="height:9px;" title="${fmtDec(summary.pctEstimated)}% das horas estimadas">
+            <div class="goal-bar-fill" style="width:${totalBarPct.toFixed(1)}%"></div>
+          </div>
+          <div class="hours-compare-foot">
+            <span>Disponível no plano: <strong>${fmtDec(summary.availableHours, 0)}h</strong> (${fmtDec(summary.pctAvailable)}% usado)</span>
+            <span>Hoje: <strong>${fmtDec(summary.todayHours)}h</strong></span>
+          </div>
+        </div>
+
+        <div class="hours-compare-box">
+          <div class="hours-compare-top">
+            <span class="hours-compare-label">Semana Atual (${escapeHtml(summary.weekStartBR)} a ${escapeHtml(summary.weekEndBR)})</span>
+            <span class="badge badge-${weekBalanceTone}">${escapeHtml(weekBalanceText)}</span>
+          </div>
+          <div class="hours-compare-value mono">
+            <strong>${fmtDec(summary.weekHours)}h</strong>
+            <span>/ ${fmtDec(summary.weeklyTargetHours)}h meta semanal</span>
+          </div>
+          <div class="goal-bar-track" style="height:9px;" title="${fmtDec(summary.weekPct)}% da meta semanal">
+            <div class="goal-bar-fill ${summary.weekStatus === 'ahead' || summary.weekStatus === 'on_track' ? 'is-success-fill' : ''}" style="width:${weekBarPct.toFixed(1)}%"></div>
+          </div>
+          <div class="hours-compare-foot">
+            <span>Progresso semanal: <strong>${fmtDec(summary.weekPct, 0)}%</strong></span>
+            <span>Registros: <strong>${summary.entriesCount}</strong></span>
+          </div>
+        </div>
+      </div>
+
+      ${typePillsHtml}
+
+      <div class="hours-log-section">
+        <div class="hours-log-subhead">
+          <h4>Últimos lançamentos diários</h4>
+          <span class="field-hint">${summary.entriesCount} lançamento${summary.entriesCount === 1 ? '' : 's'} · ${fmtDec(summary.totalHours)}h totais</span>
+        </div>
+        ${logListHtml}
+      </div>
+    </section>
+  `;
+}
+
+function bindHoursLogEvents(container, actions) {
+  container.querySelector('#btn-open-hours-card')?.addEventListener('click', () => {
+    actions.openHoursModal({});
+  });
+  container.querySelector('#btn-open-hours-empty')?.addEventListener('click', () => {
+    actions.openHoursModal({});
+  });
+  container.querySelector('#btn-sync-hours-pending')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.textContent = 'Sincronizando…';
+    try {
+      await actions.syncPendingHours();
+    } finally {
+      btn.disabled = false;
+    }
+  });
+  container.querySelectorAll('[data-delete-hours-log]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const id = btn.dataset.deleteHoursLog;
+      if (!id) return;
+      btn.disabled = true;
+      try {
+        await actions.deleteHoursEntry(id);
+      } finally {
+        btn.disabled = false;
+      }
+    });
   });
 }

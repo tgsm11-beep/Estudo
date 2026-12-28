@@ -52,6 +52,11 @@
           <svg id="theme-icon-moon" class="hidden" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
         </button>
 
+        <button id="btn-new-hours" class="btn btn-secondary btn-header-hours" type="button" title="Lançar horas de estudo executadas hoje">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+          <span>+ Horas</span>
+        </button>
+
         <button id="btn-new-entry" class="btn btn-primary" type="button">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
           <span>Lançar Questões</span>
@@ -307,6 +312,97 @@
           <div class="modal-footer-right">
             <button class="btn btn-ghost" type="button" data-close-modal="modal-goal">Cancelar</button>
             <button id="btn-goal-submit" class="btn btn-primary" type="submit">Salvar Meta</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal: Lançar Horas de Estudo Executadas -->
+  <div id="modal-hours" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-hours-title">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <div>
+          <h2 id="modal-hours-title">Lançar Horas de Estudo</h2>
+          <p class="modal-subtitle">Registre seu tempo diário na aba "Log de Horas" (com backup local offline) para comparar com sua meta.</p>
+        </div>
+        <button class="btn btn-ghost btn-icon modal-close" type="button" data-close-modal="modal-hours" aria-label="Fechar">✕</button>
+      </div>
+
+      <form id="form-hours" class="modal-body">
+        <div class="form-grid-2">
+          <div class="form-field">
+            <label for="hours-date">Data</label>
+            <input id="hours-date" type="date" required>
+          </div>
+          <div class="form-field">
+            <label for="hours-tipo">Tipo de estudo</label>
+            <select id="hours-tipo" required></select>
+          </div>
+        </div>
+
+        <div class="form-field">
+          <label for="hours-materia">Matéria</label>
+          <select id="hours-materia" required></select>
+        </div>
+
+        <div class="form-field hidden" id="hours-materia-custom-wrap">
+          <label for="hours-materia-custom">Nome da matéria</label>
+          <input id="hours-materia-custom" type="text" placeholder="Ex.: Medicina Legal" maxlength="140">
+        </div>
+
+        <div class="form-field">
+          <label for="hours-conteudo">Conteúdo trabalhado</label>
+          <input id="hours-conteudo" type="text" placeholder="Ex.: Inquérito Policial (arts. 4º a 23 do CPP)" maxlength="300" required>
+        </div>
+
+        <div class="form-grid-2">
+          <div class="form-field">
+            <label for="hours-duration">Tempo executado</label>
+            <input id="hours-duration" type="number" min="0.1" max="1440" step="any" placeholder="Ex.: 90" required>
+          </div>
+          <div class="form-field">
+            <label for="hours-unit">Unidade</label>
+            <select id="hours-unit">
+              <option value="min">Minutos</option>
+              <option value="h">Horas</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="hours-quick-chips" aria-label="Atalhos de duração">
+          <button type="button" class="chip chip-sm" data-hours-preset="30">30 min</button>
+          <button type="button" class="chip chip-sm" data-hours-preset="45">45 min</button>
+          <button type="button" class="chip chip-sm" data-hours-preset="60">1h</button>
+          <button type="button" class="chip chip-sm" data-hours-preset="90">1h30</button>
+          <button type="button" class="chip chip-sm" data-hours-preset="120">2h</button>
+          <button type="button" class="chip chip-sm" data-hours-preset="180">3h</button>
+        </div>
+
+        <div class="cycle-preview-bar" id="hours-preview-bar">
+          <div>
+            <span class="preview-label">Duração calculada</span>
+            <strong id="hours-preview-duration">0 min (0,00h)</strong>
+          </div>
+          <div>
+            <span class="preview-label">Semana após lançar</span>
+            <strong id="hours-preview-week">—</strong>
+          </div>
+          <div>
+            <span class="preview-label">Aba de destino</span>
+            <strong>Log de Horas</strong>
+          </div>
+        </div>
+
+        <div class="form-field">
+          <label for="hours-observacao">Observação (opcional)</label>
+          <textarea id="hours-observacao" rows="2" maxlength="500" placeholder="Ex.: Revisar súmulas 522 e 523 do STF amanhã"></textarea>
+        </div>
+
+        <div class="modal-footer">
+          <div class="modal-footer-right" style="margin-left:auto;">
+            <button class="btn btn-ghost" type="button" data-close-modal="modal-hours">Cancelar</button>
+            <button id="btn-hours-submit" class="btn btn-primary" type="submit">Salvar Horas</button>
           </div>
         </div>
       </form>

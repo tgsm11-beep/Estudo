@@ -297,6 +297,9 @@ export default async function handler(req, res) {
 
     const passthroughActions = new Set([
       'authStudent',
+      'hoursLog',
+      'logHours',
+      'deleteHoursLog',
       'getEmailConfig',
       'configureEmail',
       'sendEmailNow',
@@ -310,7 +313,7 @@ export default async function handler(req, res) {
           ok: false,
           code: 'WRITE_NOT_CONFIGURED',
           error:
-            'Conecte a URL do Google Apps Script em "⚙ Sincronização & Perfis" para gerenciar disparos de e-mail, autenticação de aluno ou criar planilhas no Google Sheets.'
+            'Conecte a URL do Google Apps Script em "⚙ Sincronização & Perfis" para gerenciar disparos de e-mail, log de horas, autenticação de aluno ou criar planilhas no Google Sheets.'
         });
         return;
       }
@@ -324,6 +327,9 @@ export default async function handler(req, res) {
       if (body.templateSpreadsheetId !== undefined) forwardPayload.templateSpreadsheetId = body.templateSpreadsheetId;
       if (body.emailConfig !== undefined) forwardPayload.emailConfig = body.emailConfig;
       if (body.spec !== undefined) forwardPayload.spec = body.spec;
+      if (body.entry !== undefined) forwardPayload.entry = body.entry;
+      if (body.rowNumber !== undefined) forwardPayload.rowNumber = body.rowNumber;
+      if (body.criadoEm !== undefined) forwardPayload.criadoEm = body.criadoEm;
 
       const result = await writeViaAppsScript(effectiveScriptUrl, forwardPayload);
       res.status(200).json(result);
