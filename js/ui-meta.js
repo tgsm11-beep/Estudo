@@ -21,7 +21,7 @@ export function renderMetaView(container, state, actions) {
     return;
   }
 
-  const { goal, timeline, counts, pace, feasibility, bySubject, weeklySchedule } = goalData;
+  const { goal, edital, timeline, counts, pace, feasibility, bySubject, weeklySchedule } = goalData;
 
   const presetChipsHtml = GOAL_WEEK_PRESETS.map(
     (w) => `
@@ -37,7 +37,7 @@ export function renderMetaView(container, state, actions) {
   } else if (timeline.timeStatus === 'ended') {
     timelineSubtitle = `Prazo encerrado em ${timeline.endDateBR} · Início em ${timeline.startDateBR}`;
   } else {
-    timelineSubtitle = `Semana ${timeline.currentWeek} de ${goal.targetWeeks} · ${timeline.startDateBR} até ${timeline.endDateBR} (${timeline.daysRemaining} dia${timeline.daysRemaining === 1 ? '' : 's'} restantes)`;
+    timelineSubtitle = `Semana ${timeline.currentWeek} de ${goal.targetWeeks} · ${timeline.startDateBR} até ${timeline.endDateBR} (${edital.remainingDays} dia${edital.remainingDays === 1 ? '' : 's'} / ${fmtDec(edital.remainingWeeks)} sem. restantes)`;
   }
 
   const paceDeltaLabel =
@@ -67,8 +67,8 @@ export function renderMetaView(container, state, actions) {
               <button type="button" class="link-btn" data-meta-subject="${escapeHtml(s.sigla)}">${escapeHtml(s.materia)}</button>
             </div>
           </td>
-          <td class="mono">${s.startedBlocks}/${s.totalBlocks}</td>
-          <td class="mono"><strong>${s.remainingBlocks}</strong></td>
+          <td class="mono">${s.startedTopics}/${s.totalTopics}</td>
+          <td class="mono"><strong>${s.remainingBlocks}</strong><span style="color:var(--ink-muted)">/${s.totalBlocks}</span></td>
           <td class="mono">${s.remainingBlocks > 0 ? fmtDec(s.blocksPerWeek) + '/sem' : '—'}</td>
           <td>
             <div class="goal-mini-bar">
@@ -155,12 +155,21 @@ export function renderMetaView(container, state, actions) {
 
     <div class="kpi-grid">
       <article class="kpi-card">
+        <span class="kpi-label">Tópicos do Edital</span>
+        <div class="kpi-value">${edital.topicosEstudados}<span style="font-size:1.05rem;color:var(--ink-muted)">/${edital.totalTopicosEdital}</span></div>
+        <div class="kpi-meta">
+          <span class="badge badge-info">${fmtDec(edital.pctConcluido)}%</span>
+          <span>Faltam <strong>${edital.faltamTopicos}</strong> (${fmtDec(edital.topicosPorSemana)} tóp/sem)</span>
+        </div>
+      </article>
+
+      <article class="kpi-card">
         <span class="kpi-label">Prazo da Meta</span>
         <div class="kpi-value">${timeline.timeStatus === 'before_start' ? `Sem. 0` : `Sem. ${timeline.currentWeek}`}<span style="font-size:1.05rem;color:var(--ink-muted)">/${goal.targetWeeks}</span></div>
         <div class="kpi-meta">
           <span>Fim: <strong>${timeline.endDateBR}</strong></span>
           <span>·</span>
-          <span>${timeline.daysRemaining}d rest.</span>
+          <span>${edital.remainingDays}d rest.</span>
         </div>
       </article>
 
@@ -168,17 +177,9 @@ export function renderMetaView(container, state, actions) {
         <span class="kpi-label">Blocos Restantes (C1)</span>
         <div class="kpi-value">${counts.remainingBlocks}<span style="font-size:1.05rem;color:var(--ink-muted)">/${counts.totalBlocks}</span></div>
         <div class="kpi-meta">
-          <span>${counts.startedBlocks} iniciados (${Math.round(counts.overallPct)}%)</span>
-        </div>
-      </article>
-
-      <article class="kpi-card">
-        <span class="kpi-label">Ritmo Necessário</span>
-        <div class="kpi-value">${fmtDec(pace.blocksPerWeek)}<span style="font-size:1rem;color:var(--ink-muted)"> bl/sem</span></div>
-        <div class="kpi-meta">
-          <span>${fmtDec(pace.blocksPerStudyDay, 2)} bloco/dia útil</span>
+          <span><strong>${fmtDec(pace.blocksPerWeek)}</strong> bl/sem</span>
           <span>·</span>
-          <span>~${formatInt(Math.round(pace.questionsPerWeek))} q/sem</span>
+          <span>${fmtDec(pace.blocksPerStudyDay, 2)}/dia útil</span>
         </div>
       </article>
 
@@ -195,25 +196,25 @@ export function renderMetaView(container, state, actions) {
     <section class="card goal-progress-card">
       <div class="card-header" style="margin-bottom:10px;">
         <div>
-          <h3 class="card-title">Progresso na Janela da Meta</h3>
+          <h3 class="card-title">Avanço do Edital &amp; Ritmo da Meta</h3>
           <p class="card-caption">${escapeHtml(feasibility.detail)}</p>
         </div>
         <span class="badge badge-${paceDeltaTone}">${escapeHtml(paceDeltaLabel)}</span>
       </div>
 
       <div class="goal-bar-wrap">
-        <div class="goal-bar-track">
-          <div class="goal-bar-fill" style="width:${Math.min(100, counts.windowDonePct).toFixed(1)}%"></div>
+        <div class="goal-bar-track" title="Avanço total do edital em tópicos: ${fmtDec(edital.pctConcluido)}%">
+          <div class="goal-bar-fill" style="width:${Math.min(100, edital.pctConcluido).toFixed(1)}%"></div>
           ${
             timeline.timeStatus === 'active'
-              ? `<div class="goal-bar-expected" style="left:${Math.min(100, counts.windowExpectedPct).toFixed(1)}%" title="Ritmo esperado até hoje: ${fmtDec(counts.expectedDone)} blocos"></div>`
+              ? `<div class="goal-bar-expected" style="left:${Math.min(100, counts.windowExpectedPct).toFixed(1)}%" title="Tempo decorrido da meta: ${fmtDec(counts.windowExpectedPct)}%"></div>`
               : ''
           }
         </div>
         <div class="goal-bar-legend">
-          <span><strong>${counts.doneSinceStart}</strong> de ${counts.baselineToClose} blocos concluídos desde ${timeline.startDateBR}</span>
-          <span>Esperado até hoje: <strong>${fmtDec(counts.expectedDone)}</strong></span>
-          <span>Carga configurada: <strong>${goal.daysPerWeek}d/sem × ${fmtDec(goal.hoursPerDay)}h = ${fmtDec(pace.hoursPerWeekBudget)}h/sem</strong> (${fmtDec(goal.minutesPerQuestion)} min/q)</span>
+          <span>Edital: <strong>${edital.topicosEstudados} de ${edital.totalTopicosEdital} tópicos</strong> (${fmtDec(edital.pctConcluido)}%) · meta de <strong>${fmtDec(edital.topicosPorSemana)} tópicos/sem</strong></span>
+          <span>Blocos desde ${timeline.startDateBR}: <strong>${counts.doneSinceStart}</strong> (esp.: ${fmtDec(counts.expectedDone)})</span>
+          <span>Carga: <strong>${goal.daysPerWeek}d/sem × ${fmtDec(goal.hoursPerDay)}h = ${fmtDec(pace.hoursPerWeekBudget)}h/sem</strong> (${fmtDec(goal.minutesPerQuestion)} min/q)</span>
         </div>
       </div>
 
@@ -240,8 +241,8 @@ export function renderMetaView(container, state, actions) {
       <section class="card">
         <div class="card-header">
           <div>
-            <h3 class="card-title">Blocos Restantes por Matéria</h3>
-            <p class="card-caption">Ordenado por maior volume pendente no Ciclo 1 (exclui células SEM FILTRO)</p>
+            <h3 class="card-title">Cobertura por Matéria</h3>
+            <p class="card-caption">Tópicos iniciados e blocos pendentes no Ciclo 1 (exclui células SEM FILTRO)</p>
           </div>
         </div>
         <div class="table-wrap">
@@ -249,8 +250,8 @@ export function renderMetaView(container, state, actions) {
             <thead>
               <tr>
                 <th>Matéria</th>
-                <th>Iniciados</th>
-                <th>Restam</th>
+                <th>Tópicos</th>
+                <th>Blocos rest.</th>
                 <th>Ritmo</th>
                 <th style="min-width:130px;">Cobertura</th>
               </tr>

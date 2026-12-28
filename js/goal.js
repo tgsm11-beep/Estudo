@@ -98,6 +98,34 @@ function interleaveBySubject(items) {
 }
 
 /**
+ * Calcula o avanço e o ritmo semanal necessário em tópicos/filtros para fechar o edital.
+ */
+export function calcularMetaEdital(totalTopicosEdital, topicosEstudados, goal, today = new Date()) {
+  const start = new Date(`${goal.startDate}T00:00:00`);
+  const msDay = 24 * 60 * 60 * 1000;
+
+  const targetWeeks = Math.max(1, Number(goal.targetWeeks) || 12);
+  const totalDays = targetWeeks * 7;
+  const elapsedDays = Math.max(0, Math.floor((today - start) / msDay));
+  const remainingDays = Math.max(1, totalDays - elapsedDays);
+  const remainingWeeks = remainingDays / 7;
+
+  const faltamTopicos = Math.max(0, totalTopicosEdital - topicosEstudados);
+  const pctConcluido = totalTopicosEdital > 0 ? (topicosEstudados / totalTopicosEdital) * 100 : 0;
+  const topicosPorSemana = faltamTopicos / remainingWeeks;
+
+  return {
+    totalTopicosEdital,
+    topicosEstudados,
+    faltamTopicos,
+    pctConcluido,
+    remainingDays,
+    remainingWeeks,
+    topicosPorSemana
+  };
+}
+
+/**
  * Calcula métricas de prazo, ritmo necessário, viabilidade de horas,
  * cobertura restante por matéria e cronograma semanal sugerido.
  */
@@ -250,7 +278,11 @@ export function computeStudyGoal(analytics, rawGoal, semFiltroMap = {}, today = 
     };
   }
 
-  // Cobertura restante por matéria
+  const totalTopicosEdital = analytics?.kpis?.filtrosTotal ?? 0;
+  const topicosEstudados = analytics?.kpis?.filtrosIniciados ?? 0;
+  const edital = calcularMetaEdital(totalTopicosEdital, topicosEstudados, goal, today);
+
+  // Cobertura restante por matéria (tópicos e blocos)
   const subjectMap = new Map();
   for (const item of eligibleItems) {
     if (!subjectMap.has(item.sigla)) {
@@ -259,21 +291,41 @@ export function computeStudyGoal(analytics, rawGoal, semFiltroMap = {}, today = 
         materia: item.materia,
         totalBlocks: 0,
         startedBlocks: 0,
-        remainingBlocks: 0
+        remainingBlocks: 0,
+        _topicsTotal: new Set(),
+        _topicsStarted: new Set()
       });
     }
     const entry = subjectMap.get(item.sigla);
     entry.totalBlocks += 1;
-    if (item.cycleCount > 0) entry.startedBlocks += 1;
-    else entry.remainingBlocks += 1;
+    entry._topicsTotal.add(item.filtro);
+    if (item.cycleCount > 0) {
+      entry.startedBlocks += 1;
+      entry._topicsStarted.add(item.filtro);
+    } else {
+      entry.remainingBlocks += 1;
+    }
   }
 
   const bySubject = [...subjectMap.values()]
-    .map((s) => ({
-      ...s,
-      pctDone: s.totalBlocks > 0 ? (s.startedBlocks / s.totalBlocks) * 100 : 100,
-      blocksPerWeek: effectiveWeeks > 0 ? s.remainingBlocks / effectiveWeeks : s.remainingBlocks
-    }))
+    .map((s) => {
+      const totalTopics = s._topicsTotal.size;
+      const startedTopics = s._topicsStarted.size;
+      const remainingTopics = Math.max(0, totalTopics - startedTopics);
+      return {
+        sigla: s.sigla,
+        materia: s.materia,
+        totalBlocks: s.totalBlocks,
+        startedBlocks: s.startedBlocks,
+        remainingBlocks: s.remainingBlocks,
+        totalTopics,
+        startedTopics,
+        remainingTopics,
+        pctDone: s.totalBlocks > 0 ? (s.startedBlocks / s.totalBlocks) * 100 : 100,
+        blocksPerWeek: effectiveWeeks > 0 ? s.remainingBlocks / effectiveWeeks : s.remainingBlocks,
+        topicsPerWeek: edital.remainingWeeks > 0 ? remainingTopics / edital.remainingWeeks : remainingTopics
+      };
+    })
     .sort((a, b) => b.remainingBlocks - a.remainingBlocks || a.sigla.localeCompare(b.sigla));
 
   // Cronograma semanal sugerido (distribui os blocos não iniciados nas semanas restantes)
@@ -325,6 +377,7 @@ export function computeStudyGoal(analytics, rawGoal, semFiltroMap = {}, today = 
 
   return {
     goal,
+    edital,
     timeline: {
       startMs,
       endMs,

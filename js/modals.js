@@ -269,7 +269,7 @@ export function setupModals(getState, actions) {
     const preview = computeStudyGoal(state.analytics, draft, state.controle?.semFiltroMap);
     document.getElementById('goal-preview-end').textContent = preview.timeline.endDateBR;
     document.getElementById('goal-preview-pace').textContent =
-      `${preview.pace.blocksPerWeek.toFixed(1).replace('.', ',')} bl/sem`;
+      `${preview.edital.topicosPorSemana.toFixed(1).replace('.', ',')} tóp/sem · ${preview.pace.blocksPerWeek.toFixed(1).replace('.', ',')} bl/sem`;
     document.getElementById('goal-preview-hours').textContent =
       `${Math.round(preview.pace.hoursNeeded)}h / ${Math.round(preview.pace.hoursAvailable)}h (${preview.feasibility.label})`;
   }
