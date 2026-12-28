@@ -480,7 +480,42 @@ export async function sendEmailReportNow(emailConfig, config, settings) {
 }
 
 export async function createRemoteSpreadsheet(spec, config, settings) {
-  return callAppsScriptAction('createSpreadsheet', { spec }, config, settings);
+  const payload = {
+    action: 'createStudy',
+    spreadsheetId: config.spreadsheetId,
+    templateSpreadsheetId: spec.templateSpreadsheetId || config.spreadsheetId,
+    secret: settings?.secret || '',
+    spec
+  };
+
+  const scriptUrl = (settings?.appsScriptUrl || '').trim();
+  const targetUrl = scriptUrl || `${config.apiBase || '/api'}/write`;
+
+  const res = await fetch(targetUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    redirect: 'follow',
+    body: JSON.stringify(payload)
+  });
+
+  const rawText = await res.text();
+  let data = {};
+  try {
+    data = JSON.parse(rawText);
+  } catch {
+    throw new Error(
+      res.ok
+        ? 'O Apps Script não retornou JSON válido. Verifique se a versão atualizada está implantada como App da Web com acesso "Qualquer pessoa".'
+        : `Erro HTTP ${res.status} ao criar planilha.`
+    );
+  }
+
+  if (!res.ok || data.ok === false) {
+    const err = new Error(data.error || `Erro HTTP ${res.status}`);
+    err.code = data.code || '';
+    throw err;
+  }
+  return data;
 }
 
 export async function parseEditalPdfFile(file, config) {

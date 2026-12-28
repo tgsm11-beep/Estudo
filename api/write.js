@@ -207,7 +207,7 @@ async function writeViaAppsScript(scriptUrl, payload) {
   const response = await fetch(scriptUrl, {
     method: 'POST',
     headers: {
-      'Content-Type': 'application/json',
+      'Content-Type': 'text/plain;charset=utf-8',
       Accept: 'application/json'
     },
     redirect: 'follow',
@@ -297,6 +297,7 @@ export default async function handler(req, res) {
       'getEmailConfig',
       'configureEmail',
       'sendEmailNow',
+      'createStudy',
       'createSpreadsheet'
     ]);
 
@@ -315,6 +316,7 @@ export default async function handler(req, res) {
         spreadsheetId,
         secret: body.secret || process.env.APPS_SCRIPT_SECRET || ''
       };
+      if (body.templateSpreadsheetId !== undefined) forwardPayload.templateSpreadsheetId = body.templateSpreadsheetId;
       if (body.emailConfig !== undefined) forwardPayload.emailConfig = body.emailConfig;
       if (body.spec !== undefined) forwardPayload.spec = body.spec;
 

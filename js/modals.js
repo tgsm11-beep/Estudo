@@ -618,10 +618,6 @@ export function setupModals(getState, actions) {
   formWiz?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const { subjects, est } = computeWizardEstimate();
-    if (subjects.length === 0) {
-      actions.toast('Envie o PDF do edital ou preencha ao menos 1 matéria e tópico.', 'warning');
-      return;
-    }
     const profileId = slugifyProfileId(inpWizId.value);
     if (!/^[a-z0-9-]{2,40}$/.test(profileId) || profileId === 'trt-rs') {
       actions.toast('Escolha um ID de perfil válido (ex.: tre-rs, trf4-ajaa; "trt-rs" é reservado).', 'warning');
@@ -630,30 +626,34 @@ export function setupModals(getState, actions) {
 
     const submitBtn = document.getElementById('btn-wiz-create');
     submitBtn.disabled = true;
-    submitBtn.textContent = 'Criando planilha no Google Sheets…';
+    submitBtn.textContent = 'Clonando planilha modelo no Google Drive…';
     if (resultWizBanner) resultWizBanner.classList.add('hidden');
 
     try {
-      const planWeeks = generateStudyPlanWeeks({
-        subjects,
-        blocksMode: selWizBlocksMode.value,
-        startDate: inpWizStart.value,
-        targetWeeks: est.targetWeeks,
-        daysPerWeek: est.daysPerWeek,
-        minutesPerBlock: est.minutesPerBlock
-      });
+      const targetWeeks = subjects.length > 0 ? est.targetWeeks : Math.max(1, Math.round(Number(inpWizWeeks?.value || 16)));
+      const planWeeks = subjects.length > 0
+        ? generateStudyPlanWeeks({
+            subjects,
+            blocksMode: selWizBlocksMode.value,
+            startDate: inpWizStart.value,
+            targetWeeks,
+            daysPerWeek: est.daysPerWeek,
+            minutesPerBlock: est.minutesPerBlock
+          })
+        : [];
 
       const spec = {
         studentName: inpWizStudent.value.trim(),
         examTitle: inpWizExam.value.trim(),
         profileId,
+        templateSpreadsheetId: window.ESTUDO_CONFIG.spreadsheetId,
         spreadsheetTitle: `${inpWizStudent.value.trim()} - ${inpWizExam.value.trim()} - Controle de Resultados`,
         blocksMode: selWizBlocksMode.value,
         sharePublicRead: Boolean(chkWizShare?.checked),
         endDateBR: est.endDateBR,
         studyGoal: {
           startDate: inpWizStart.value,
-          targetWeeks: est.targetWeeks,
+          targetWeeks,
           daysPerWeek: est.daysPerWeek,
           hoursPerDay: est.hoursPerDay,
           minutesPerQuestion: 3

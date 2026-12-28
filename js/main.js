@@ -391,14 +391,15 @@ const actions = {
 
     try {
       const res = await createRemoteSpreadsheet(spec, config, state.settings);
+      const profileSheets = res.sheets && res.sheets.registro ? res.sheets : config.sheets;
       const rawProfile = {
         id: spec.profileId,
         appTitle: `Painel de Estudo — ${spec.examTitle}`,
         appSubtitle: `${spec.studentName} · Controle de Questões por Ciclo`,
         spreadsheetId: res.spreadsheetId,
-        sheetName: res.sheets?.registro?.name || 'Registro de Questões',
+        sheetName: profileSheets?.registro?.name || config.sheetName || 'Registro de Questões',
         mode: 'cycles_matrix',
-        sheets: res.sheets,
+        sheets: profileSheets,
         studyGoal: spec.studyGoal,
         appsScriptUrl: state.settings.appsScriptUrl || ''
       };

@@ -55,8 +55,8 @@ function doPost(e) {
       return jsonResponse({ ok: false, error: 'Chave secreta inválida.' });
     }
 
-    if (payload.action === 'createSpreadsheet') {
-      return jsonResponse(createSpreadsheet_(payload.spec || {}));
+    if (payload.action === 'createStudy' || payload.action === 'createSpreadsheet') {
+      return jsonResponse(createStudy_(payload));
     }
 
     if (payload.action === 'getEmailConfig') {
@@ -560,248 +560,90 @@ function removerTriggerDiarioEstudo() {
 }
 
 /* ============================================================================
-   Criação de planilha completa do zero no Google Sheets
+   Criação de nova planilha clonando o modelo pelo Drive (ação: createStudy)
    ============================================================================ */
 
-function createSpreadsheet_(spec) {
+function createStudy_(payload) {
+  payload = payload || {};
+  var spec = payload.spec && typeof payload.spec === 'object' ? payload.spec : payload;
   var studentName = String(spec.studentName || 'Estudante').trim();
-  var examTitle = String(spec.examTitle || 'Novo Concurso').trim();
-  var title = String(spec.spreadsheetTitle || (studentName + ' - ' + examTitle + ' - Controle de Resultados')).trim();
-  var blocksMode = spec.blocksMode === 'single' ? 'single' : 'abc';
-  var blockLabels = blocksMode === 'single' ? ['Bloco - A'] : ['Bloco - A', 'Bloco - B', 'Bloco - C'];
-  var goal = spec.studyGoal || {};
-  var targetWeeks = Math.max(1, Math.min(104, Math.round(Number(goal.targetWeeks || 16))));
-  var daysPerWeek = Math.max(1, Math.min(7, Math.round(Number(goal.daysPerWeek || 6))));
-  var hoursPerDay = Math.max(0.5, Math.min(16, Number(goal.hoursPerDay || 3)));
-  var startDate = String(goal.startDate || '2026-12-28');
-  var endDateBR = String(spec.endDateBR || '');
+  var examTitle = String(spec.examTitle || 'Novo Estudo').trim();
+  var title = String(
+    spec.spreadsheetTitle || (studentName + ' - ' + examTitle + ' - Controle de Resultados')
+  ).trim();
+  var templateId = String(
+    spec.templateSpreadsheetId ||
+      payload.templateSpreadsheetId ||
+      payload.spreadsheetId ||
+      resolveSpreadsheetId_()
+  ).trim();
 
-  var subjects = Array.isArray(spec.subjects) ? spec.subjects : [];
-  if (subjects.length === 0) {
-    throw new Error('Informe ao menos uma matéria com tópicos para criar a planilha.');
-  }
+  // 1) Clona a planilha modelo pelo Google Drive (preserva layout, gráficos e fórmulas)
+  var templateFile = DriveApp.getFileById(templateId);
+  var copiedFile = templateFile.makeCopy(title);
 
-  var ss = SpreadsheetApp.create(title);
-  var sheetsMeta = {};
-
-  // 1) Aba Início
-  var inicioSheet = ss.getSheets()[0];
-  inicioSheet.setName('Início');
-  var totalTopicos = 0;
-  for (var si = 0; si < subjects.length; si++) {
-    totalTopicos += (subjects[si].topics || []).length;
-  }
-  var totalBlocos = totalTopicos * blockLabels.length;
-
-  var inicioRows = [
-    ['', 'CONTROLE DE RESULTADOS — ' + examTitle.toUpperCase(), '', ''],
-    ['', '', '', ''],
-    ['', 'NOME DO MENTORANDO:', studentName, ''],
-    ['', 'CONCURSO:', examTitle, ''],
-    ['', 'DATA DA SUA PROVA / META:', endDateBR || startDate, ''],
-    ['', 'INÍCIO DO PLANO:', startDate, ''],
-    ['', 'META DE SEMANAS:', targetWeeks, ''],
-    ['', 'CARGA DIÁRIA:', daysPerWeek + ' dias/sem × ' + hoursPerDay + 'h/dia', ''],
-    ['', 'TÓPICOS DO EDITAL:', totalTopicos, ''],
-    ['', 'BLOCOS NO REGISTRO:', totalBlocos, '']
-  ];
-  inicioSheet.getRange(2, 1, inicioRows.length, 4).setValues(inicioRows);
-  inicioSheet.getRange('B2:D2').merge().setBackground('#1B4D3E').setFontColor('#FFFFFF').setFontWeight('bold').setFontSize(13);
-  inicioSheet.getRange('B4:B11').setFontWeight('bold').setBackground('#F0EDE5');
-  inicioSheet.setColumnWidth(1, 28);
-  inicioSheet.setColumnWidth(2, 230);
-  inicioSheet.setColumnWidth(3, 320);
-  sheetsMeta.inicio = { name: 'Início', gid: inicioSheet.getSheetId() };
-
-  // 2) Aba Registro de Questões (mesma estrutura fixa F..BV de 10 ciclos)
-  var regSheet = ss.insertSheet(DEFAULT_SHEET_NAME);
-  var regTotalCols = 74; // até BV
-  if (regSheet.getMaxColumns() < regTotalCols) {
-    regSheet.insertColumnsAfter(regSheet.getMaxColumns(), regTotalCols - regSheet.getMaxColumns());
-  }
-
-  var headerRow3 = new Array(regTotalCols).fill('');
-  var headerRow4 = new Array(regTotalCols).fill('');
-  headerRow3[1] = 'CONTROLE DE QUESTÕES POR CICLO — ' + examTitle.toUpperCase();
-  headerRow4[1] = 'Mat.';
-  headerRow4[2] = 'Filtro de Questões';
-  headerRow4[3] = 'Bloco';
-
-  for (var cIdx = 0; cIdx < CYCLE_BLOCKS.length; cIdx++) {
-    var sc = CYCLE_BLOCKS[cIdx].startCol;
-    headerRow3[sc] = 'CICLO ' + CYCLE_BLOCKS[cIdx].num;
-    headerRow4[sc]     = 'Data';
-    headerRow4[sc + 1] = 'Acertos (Seguros)';
-    headerRow4[sc + 2] = 'Acertos (Com dúvida)';
-    headerRow4[sc + 3] = 'Erros';
-    headerRow4[sc + 4] = 'Total';
-    headerRow4[sc + 5] = 'Apr. (%)';
-  }
-
-  regSheet.getRange(3, 1, 2, regTotalCols).setValues([headerRow3, headerRow4]);
-  regSheet.getRange(3, 2, 1, regTotalCols - 1).setBackground('#1B4D3E').setFontColor('#FFFFFF').setFontWeight('bold');
-  regSheet.getRange(4, 2, 1, regTotalCols - 1).setBackground('#264A3E').setFontColor('#FFFFFF').setFontWeight('bold');
-
-  var dataRows = [];
-  for (var sIdx = 0; sIdx < subjects.length; sIdx++) {
-    var subj = subjects[sIdx];
-    var matLabel = String(subj.materia || subj.sigla || 'Geral').trim();
-    var topics = Array.isArray(subj.topics) ? subj.topics : [];
-    for (var tIdx = 0; tIdx < topics.length; tIdx++) {
-      var topicLabel = String(topics[tIdx] || '').trim();
-      if (!topicLabel) continue;
-      for (var bIdx = 0; bIdx < blockLabels.length; bIdx++) {
-        var rowArr = new Array(regTotalCols).fill('');
-        rowArr[1] = matLabel;
-        rowArr[2] = topicLabel;
-        rowArr[3] = blockLabels[bIdx];
-        dataRows.push(rowArr);
-      }
-    }
-  }
-
-  var lastDataRow = 4 + dataRows.length;
-  if (dataRows.length > 0) {
-    if (regSheet.getMaxRows() < lastDataRow + 5) {
-      regSheet.insertRowsAfter(regSheet.getMaxRows(), lastDataRow + 5 - regSheet.getMaxRows());
-    }
-    regSheet.getRange(5, 1, dataRows.length, regTotalCols).setValues(dataRows);
-
-    // Preenche fórmulas de Total e Apr. (%) em bloco por ciclo (rápido e preserva edição futura)
-    for (var ci = 0; ci < CYCLE_BLOCKS.length; ci++) {
-      var sc0 = CYCLE_BLOCKS[ci].startCol;
-      var segL = colIndexToLetter_(sc0 + 1);
-      var duvL = colIndexToLetter_(sc0 + 2);
-      var errL = colIndexToLetter_(sc0 + 3);
-      var totL = colIndexToLetter_(sc0 + 4);
-      var formulas = [];
-      for (var ri = 0; ri < dataRows.length; ri++) {
-        var rNum = 5 + ri;
-        formulas.push([
-          '=IF(COUNTA(' + segL + rNum + ':' + errL + rNum + ')=0,"",SUM(' + segL + rNum + ':' + errL + rNum + '))',
-          '=IF(' + totL + rNum + '="","",IF(' + totL + rNum + '=0,0,(' + segL + rNum + '+' + duvL + rNum + ')/' + totL + rNum + '))'
-        ]);
-      }
-      regSheet.getRange(5, sc0 + 5, dataRows.length, 2).setFormulas(formulas);
-      regSheet.getRange(5, sc0 + 6, dataRows.length, 1).setNumberFormat('0.0%');
-    }
-  }
-
-  regSheet.setFrozenRows(4);
-  regSheet.setFrozenColumns(4);
-  regSheet.setColumnWidth(2, 180);
-  regSheet.setColumnWidth(3, 300);
-  regSheet.setColumnWidth(4, 95);
-  sheetsMeta.registro = { name: DEFAULT_SHEET_NAME, gid: regSheet.getSheetId() };
-
-  // 3) Aba Controle por Bloco (colunas C..I Bloco A, L..R Bloco B, U..AA Bloco C)
-  var ctrlSheet = ss.insertSheet('Controle por Bloco');
-  var ctrlCols = 27; // até AA
-  if (ctrlSheet.getMaxColumns() < ctrlCols) {
-    ctrlSheet.insertColumnsAfter(ctrlSheet.getMaxColumns(), ctrlCols - ctrlSheet.getMaxColumns());
-  }
-  var ctrlHead3 = new Array(ctrlCols).fill('');
-  var ctrlHead4 = new Array(ctrlCols).fill('');
-  var ctrlBlockDefs = [
-    { bloco: 'A', label: 'Bloco - A', start: 2 },
-    { bloco: 'B', label: 'Bloco - B', start: 11 },
-    { bloco: 'C', label: 'Bloco - C', start: 20 }
-  ];
-  for (var cb = 0; cb < ctrlBlockDefs.length; cb++) {
-    var st = ctrlBlockDefs[cb].start;
-    ctrlHead3[st] = 'BLOCO ' + ctrlBlockDefs[cb].bloco;
-    ctrlHead4[st]     = 'SIGLAS';
-    ctrlHead4[st + 1] = 'MATÉRIAS';
-    ctrlHead4[st + 2] = 'Seguros';
-    ctrlHead4[st + 3] = 'Com dúvida';
-    ctrlHead4[st + 4] = 'Erros';
-    ctrlHead4[st + 5] = 'Total';
-    ctrlHead4[st + 6] = 'Apr. (%)';
-  }
-  ctrlSheet.getRange(3, 1, 2, ctrlCols).setValues([ctrlHead3, ctrlHead4]);
-  ctrlSheet.getRange(3, 3, 2, ctrlCols - 2).setBackground('#1B4D3E').setFontColor('#FFFFFF').setFontWeight('bold');
-
-  var sumCyclesFormula = function (offsetFromCycleStart, matRef, blocoLabel) {
-    var parts = [];
-    for (var k = 0; k < CYCLE_BLOCKS.length; k++) {
-      var colL = colIndexToLetter_(CYCLE_BLOCKS[k].startCol + offsetFromCycleStart);
-      parts.push(
-        "SUMIFS('" + DEFAULT_SHEET_NAME + "'!$" + colL + '$5:$' + colL + '$' + Math.max(5, lastDataRow) +
-        ",'" + DEFAULT_SHEET_NAME + "'!$B$5:$B$" + Math.max(5, lastDataRow) + ',' + matRef +
-        ",'" + DEFAULT_SHEET_NAME + "'!$D$5:$D$" + Math.max(5, lastDataRow) + ',"' + blocoLabel + '")'
-      );
-    }
-    return '=' + parts.join('+');
-  };
-
-  var ctrlRows = [];
-  for (var sj = 0; sj < subjects.length; sj++) {
-    var sub = subjects[sj];
-    var rIdx1 = 5 + sj;
-    var rowC = new Array(ctrlCols).fill('');
-    for (var bi = 0; bi < ctrlBlockDefs.length; bi++) {
-      var def = ctrlBlockDefs[bi];
-      var sCol = def.start;
-      rowC[sCol] = String(sub.sigla || 'MAT').toUpperCase();
-      rowC[sCol + 1] = String(sub.materia || sub.sigla || 'Geral');
-      if (blocksMode === 'single' && def.bloco !== 'A') {
-        rowC[sCol + 2] = 'SEM FILTRO';
-      } else {
-        var matCell = colIndexToLetter_(sCol + 1) + rIdx1;
-        var segCell = colIndexToLetter_(sCol + 2) + rIdx1;
-        var duvCell = colIndexToLetter_(sCol + 3) + rIdx1;
-        var errCell = colIndexToLetter_(sCol + 4) + rIdx1;
-        var totCell = colIndexToLetter_(sCol + 5) + rIdx1;
-        rowC[sCol + 2] = sumCyclesFormula(1, matCell, def.label);
-        rowC[sCol + 3] = sumCyclesFormula(2, matCell, def.label);
-        rowC[sCol + 4] = sumCyclesFormula(3, matCell, def.label);
-        rowC[sCol + 5] = '=SUM(' + segCell + ':' + errCell + ')';
-        rowC[sCol + 6] = '=IF(' + totCell + '=0,"",(' + segCell + '+' + duvCell + ')/' + totCell + ')';
-      }
-    }
-    ctrlRows.push(rowC);
-  }
-  if (ctrlRows.length > 0) {
-    ctrlSheet.getRange(5, 1, ctrlRows.length, ctrlCols).setValues(ctrlRows);
-    ctrlSheet.getRange(5, 9, ctrlRows.length, 1).setNumberFormat('0.0%');
-    ctrlSheet.getRange(5, 18, ctrlRows.length, 1).setNumberFormat('0.0%');
-    ctrlSheet.getRange(5, 27, ctrlRows.length, 1).setNumberFormat('0.0%');
-  }
-  sheetsMeta.controle = { name: 'Controle por Bloco', gid: ctrlSheet.getSheetId() };
-
-  // 4) Abas Plano de Estudos (1/3), (2/3), (3/3) preenchidas com o cronograma gerado
-  var planWeeks = Array.isArray(spec.planWeeks) ? spec.planWeeks : [];
-  if (planWeeks.length > 0) {
-    var phaseBuckets = [
-      { key: 'plano1', name: 'Plano de Estudos (1/3)', weeks: planWeeks.filter(function (w) { return w.weekNum <= 10; }) },
-      { key: 'plano2', name: 'Plano de Estudos (2/3)', weeks: planWeeks.filter(function (w) { return w.weekNum >= 11 && w.weekNum <= 20; }) },
-      { key: 'plano3', name: 'Plano de Estudos (3/3)', weeks: planWeeks.filter(function (w) { return w.weekNum >= 21; }) }
-    ];
-
-    for (var p = 0; p < phaseBuckets.length; p++) {
-      var bucket = phaseBuckets[p];
-      if (bucket.weeks.length === 0) continue;
-      var pSheet = ss.insertSheet(bucket.name);
-      buildPlanoTab_(pSheet, bucket.weeks);
-      sheetsMeta[bucket.key] = { name: bucket.name, gid: pSheet.getSheetId() };
-    }
-  }
-
-  SpreadsheetApp.flush();
-
-  // Compartilha em modo "qualquer pessoa com o link pode visualizar" para leitura CSV imediata no Painel
+  // 2) Libera leitura por link ("Qualquer pessoa com o link pode visualizar")
   var sharedOk = false;
   if (spec.sharePublicRead !== false) {
     try {
-      DriveApp.getFileById(ss.getId()).setSharing(
-        DriveApp.Access.ANYONE_WITH_LINK,
-        DriveApp.Permission.VIEW
-      );
+      copiedFile.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
       sharedOk = true;
     } catch (shareErr) {
       sharedOk = false;
     }
   }
+
+  var ss = SpreadsheetApp.openById(copiedFile.getId());
+
+  // 3) Atualiza cabeçalho do estudante na aba Início (sem tocar em fórmulas)
+  var inicioSheet = ss.getSheetByName('Início');
+  if (inicioSheet) {
+    updateInicioMeta_(inicioSheet, studentName, examTitle, spec.endDateBR || '');
+  }
+
+  // 4) Limpa APENAS os lançamentos antigos dos 10 ciclos em "Registro de Questões"
+  //    (colunas Data, Acertos Seguros, Com Dúvida e Erros; preserva 100% das fórmulas Total e Apr. %)
+  var regSheet = ss.getSheetByName(DEFAULT_SHEET_NAME);
+  if (regSheet) {
+    clearRegistroEntries_(regSheet);
+  }
+
+  // 5) Limpa APENAS os lançamentos antigos das abas "Plano de Estudos" (preserva fórmulas Status)
+  //    e preenche o novo cronograma caso spec.planWeeks tenha sido enviado
+  var planWeeksByNum = {};
+  if (Array.isArray(spec.planWeeks)) {
+    for (var pw = 0; pw < spec.planWeeks.length; pw++) {
+      var wObj = spec.planWeeks[pw];
+      if (wObj && wObj.weekNum) planWeeksByNum[Number(wObj.weekNum)] = wObj;
+    }
+  }
+
+  var allSheets = ss.getSheets();
+  var sheetsMeta = {};
+
+  for (var i = 0; i < allSheets.length; i++) {
+    var sh = allSheets[i];
+    var rawName = sh.getName();
+    var trimmed = rawName.trim();
+    var norm = normalizeSheetKey_(trimmed);
+
+    if (norm === 'INICIO') {
+      sheetsMeta.inicio = { name: rawName, gid: sh.getSheetId() };
+    } else if (norm === 'REGISTRO DE QUESTOES') {
+      sheetsMeta.registro = { name: rawName, gid: sh.getSheetId() };
+    } else if (norm === 'CONTROLE POR BLOCO') {
+      sheetsMeta.controle = { name: rawName, gid: sh.getSheetId() };
+    } else if (norm.indexOf('DASHBOARD') !== -1) {
+      sheetsMeta.dashboard = { name: rawName, gid: sh.getSheetId() };
+    } else if (norm.indexOf('PLANO DE ESTUDOS') === 0) {
+      clearAndFillPlanoSheet_(sh, planWeeksByNum);
+      if (trimmed.indexOf('(1/3)') !== -1) sheetsMeta.plano1 = { name: rawName, gid: sh.getSheetId() };
+      else if (trimmed.indexOf('(2/3)') !== -1) sheetsMeta.plano2 = { name: rawName, gid: sh.getSheetId() };
+      else if (trimmed.indexOf('(3/3)') !== -1) sheetsMeta.plano3 = { name: rawName, gid: sh.getSheetId() };
+    }
+  }
+
+  SpreadsheetApp.flush();
 
   return {
     ok: true,
@@ -813,77 +655,153 @@ function createSpreadsheet_(spec) {
   };
 }
 
-function buildPlanoTab_(sheet, weeks) {
-  // Cada semana ocupa 33 linhas (1 header + 1 data + 6 sessões × 5 linhas + 1 linha em branco = 33)
-  var dayCols = ['SEGUNDA', 'TERÇA', 'QUARTA', 'QUINTA', 'SEXTA', 'SÁBADO', 'DOMINGO'];
-  var totalRows = weeks.length * 33 + 2;
-  var totalCols = 9; // Col A vazia, Col B rótulos, Cols C..I dias da semana
-  if (sheet.getMaxRows() < totalRows) {
-    sheet.insertRowsAfter(sheet.getMaxRows(), totalRows - sheet.getMaxRows());
-  }
+function normalizeSheetKey_(str) {
+  return String(str || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toUpperCase();
+}
 
-  var grid = [];
-  for (var r = 0; r < totalRows; r++) {
-    grid.push(new Array(totalCols).fill(''));
-  }
+function updateInicioMeta_(sheet, studentName, examTitle, examDate) {
+  var maxR = Math.min(30, sheet.getLastRow() || 15);
+  var maxC = Math.min(15, sheet.getLastColumn() || 8);
+  var range = sheet.getRange(1, 1, maxR, maxC);
+  var values = range.getDisplayValues();
+  var formulas = range.getFormulas();
 
-  var checkRanges = [];
-
-  for (var wIdx = 0; wIdx < weeks.length; wIdx++) {
-    var week = weeks[wIdx];
-    var baseRow0 = 1 + wIdx * 33; // 0-based -> 1-based row = baseRow0 + 1
-    var wLabel = 'SEMANA Nº ' + String(week.weekNum).padStart(2, '0');
-    grid[baseRow0][1] = wLabel;
-    for (var d = 0; d < 7; d++) {
-      grid[baseRow0][2 + d] = dayCols[d];
-      var dayObj = (week.days || [])[d] || {};
-      grid[baseRow0 + 1][2 + d] = dayObj.date || '';
+  var writeNextEditable = function (rIdx, cIdx, val) {
+    if (!val) return;
+    for (var k = cIdx + 1; k < maxC; k++) {
+      if (formulas[rIdx][k]) continue;
+      var existing = String(values[rIdx][k] || '').trim();
+      var existingNorm = normalizeSheetKey_(existing);
+      if (existingNorm.indexOf('DATA') !== -1 || existingNorm.indexOf('FALTAM') !== -1) continue;
+      sheet.getRange(rIdx + 1, k + 1).setValue(val);
+      return;
     }
-    grid[baseRow0 + 1][1] = 'DATA';
+  };
 
-    for (var s = 0; s < 6; s++) {
-      var stRow0 = baseRow0 + 2 + s * 5;
-      var actRow1 = stRow0 + 2;
-      var chkRow1 = stRow0 + 5;
-      grid[stRow0][1]     = 'Status S' + (s + 1);
-      grid[stRow0 + 1][1] = 'Atividades';
-      grid[stRow0 + 2][1] = 'Questões';
-      grid[stRow0 + 3][1] = 'Tempo';
-      grid[stRow0 + 4][1] = 'Check';
-
-      for (var d2 = 0; d2 < 7; d2++) {
-        var dayData = (week.days || [])[d2] || {};
-        var sess = (dayData.sessions || [])[s] || null;
-        var colLetter = colIndexToLetter_(2 + d2);
-        grid[stRow0][2 + d2] =
-          '=IF(' + colLetter + chkRow1 + '=TRUE,"MISSÃO CUMPRIDA",IF(' + colLetter + actRow1 + '="","","PENDENTE"))';
-        if (sess) {
-          grid[stRow0 + 1][2 + d2] = sess.activity || '';
-          grid[stRow0 + 2][2 + d2] = sess.questions !== undefined && sess.questions !== null ? sess.questions : '';
-          grid[stRow0 + 3][2 + d2] = sess.time || '';
-        }
-        grid[stRow0 + 4][2 + d2] = false;
+  for (var r = 0; r < maxR; r++) {
+    for (var c = 0; c < maxC; c++) {
+      var norm = normalizeSheetKey_(values[r][c]);
+      if (!norm) continue;
+      if (norm.indexOf('NOME DO MENTORANDO') === 0) {
+        writeNextEditable(r, c, studentName);
+      } else if (norm.indexOf('CONCURSO:') === 0) {
+        writeNextEditable(r, c, examTitle);
+      } else if (examDate && norm.indexOf('DATA DA SUA PROVA') === 0) {
+        writeNextEditable(r, c, examDate);
       }
-      checkRanges.push('C' + chkRow1 + ':I' + chkRow1);
+    }
+  }
+}
+
+function clearRegistroEntries_(regSheet) {
+  var lastRow = regSheet.getLastRow();
+  if (lastRow < 5) return;
+
+  var ranges = [];
+  for (var i = 0; i < CYCLE_BLOCKS.length; i++) {
+    var sc = CYCLE_BLOCKS[i].startCol;
+    var startL = colIndexToLetter_(sc);
+    var endL = colIndexToLetter_(sc + 3); // Apenas Data, Seguros, Com dúvida e Erros
+    ranges.push(startL + '5:' + endL + lastRow);
+  }
+  if (ranges.length > 0) {
+    regSheet.getRangeList(ranges).clearContent();
+  }
+}
+
+function clearAndFillPlanoSheet_(sheet, planWeeksByNum) {
+  var lastRow = sheet.getLastRow();
+  var lastCol = sheet.getLastColumn();
+  if (lastRow < 5 || lastCol < 8) return;
+
+  var values = sheet.getRange(1, 1, lastRow, lastCol).getDisplayValues();
+  var clearRanges = [];
+  var checkRanges = [];
+  var weekPlacements = [];
+
+  for (var rIdx = 0; rIdx < values.length; rIdx++) {
+    var row = values[rIdx];
+    for (var cIdx = 0; cIdx < row.length; cIdx++) {
+      var cell = String(row[cIdx] || '').trim();
+      var m = cell.match(/^SEMANA\s+N[º°o]\s*0*(\d+)$/i);
+      if (!m) continue;
+
+      var weekNum = Number(m[1]);
+      var mondayCol = -1;
+      for (var k = cIdx + 1; k < Math.min(row.length, cIdx + 6); k++) {
+        if (normalizeSheetKey_(row[k]) === 'SEGUNDA') {
+          mondayCol = k;
+          break;
+        }
+      }
+      if (mondayCol === -1) continue;
+
+      var startColL = colIndexToLetter_(mondayCol);
+      var endColL = colIndexToLetter_(mondayCol + 6);
+
+      for (var s = 0; s < 6; s++) {
+        var statusRow0 = rIdx + 2 + s * 5;
+        var actRow1 = statusRow0 + 2;  // 1-based (preserva statusRow0 + 1 que é fórmula)
+        var timeRow1 = statusRow0 + 4; // cobre Atividades, Questões e Tempo
+        var checkRow1 = statusRow0 + 5;
+        if (checkRow1 > lastRow) break;
+
+        clearRanges.push(startColL + actRow1 + ':' + endColL + timeRow1);
+        checkRanges.push(startColL + checkRow1 + ':' + endColL + checkRow1);
+      }
+
+      if (planWeeksByNum[weekNum]) {
+        weekPlacements.push({
+          weekNum: weekNum,
+          rIdx: rIdx,
+          mondayCol: mondayCol,
+          weekData: planWeeksByNum[weekNum]
+        });
+      }
     }
   }
 
-  sheet.getRange(1, 1, totalRows, totalCols).setValues(grid);
-
-  // Estilização dos cabeçalhos de cada semana e inserção de checkboxes
-  for (var wi = 0; wi < weeks.length; wi++) {
-    var hRow1 = 2 + wi * 33;
-    sheet.getRange(hRow1, 2, 1, 8).setBackground('#1B4D3E').setFontColor('#FFFFFF').setFontWeight('bold');
-    sheet.getRange(hRow1 + 1, 2, 1, 8).setBackground('#F0EDE5').setFontWeight('bold');
+  if (clearRanges.length > 0) {
+    sheet.getRangeList(clearRanges).clearContent();
   }
   if (checkRanges.length > 0) {
-    sheet.getRangeList(checkRanges).insertCheckboxes();
+    sheet.getRangeList(checkRanges).setValue(false);
   }
 
-  sheet.setColumnWidth(1, 24);
-  sheet.setColumnWidth(2, 125);
-  for (var c = 3; c <= 9; c++) {
-    sheet.setColumnWidth(c, 195);
+  // Preenche sessões geradas se o usuário tiver criado um cronograma a partir do PDF
+  for (var wp = 0; wp < weekPlacements.length; wp++) {
+    var p = weekPlacements[wp];
+    var days = p.weekData.days || [];
+    var dateValues = [];
+    for (var d = 0; d < 7; d++) {
+      dateValues.push((days[d] && days[d].date) || '');
+    }
+    if (p.rIdx + 2 <= lastRow) {
+      sheet.getRange(p.rIdx + 2, p.mondayCol + 1, 1, 7).setValues([dateValues]);
+    }
+    for (var sIdx = 0; sIdx < 6; sIdx++) {
+      var baseActRow1 = p.rIdx + 4 + sIdx * 5;
+      if (baseActRow1 + 2 > lastRow) break;
+      var actRow = [];
+      var qRow = [];
+      var tRow = [];
+      var hasAny = false;
+      for (var d2 = 0; d2 < 7; d2++) {
+        var sess = (days[d2] && days[d2].sessions && days[d2].sessions[sIdx]) || null;
+        if (sess && sess.activity) hasAny = true;
+        actRow.push((sess && sess.activity) || '');
+        qRow.push(sess && sess.questions !== undefined && sess.questions !== null ? sess.questions : '');
+        tRow.push((sess && sess.time) || '');
+      }
+      if (hasAny) {
+        sheet.getRange(baseActRow1, p.mondayCol + 1, 3, 7).setValues([actRow, qRow, tRow]);
+      }
+    }
   }
 }
 
