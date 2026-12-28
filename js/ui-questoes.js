@@ -68,10 +68,11 @@ export function renderQuestoes(container, state, actions) {
     )
     .join('');
 
-  const cycleOptions = Array.from({ length: 10 }, (_, idx) => {
-    const n = idx + 1;
-    return `<option value="${n}" ${String(filters.cycle) === String(n) ? 'selected' : ''}>Ciclo ${n}</option>`;
-  }).join('');
+  const configuredCycles = window.ESTUDO_CONFIG?.cycles || Array.from({ length: 10 }, (_, idx) => ({ num: idx + 1 }));
+  const maxCycleCount = configuredCycles.length;
+  const cycleOptions = configuredCycles
+    .map((c) => `<option value="${c.num}" ${String(filters.cycle) === String(c.num) ? 'selected' : ''}>Ciclo ${c.num}</option>`)
+    .join('');
 
   const statusChips = [
     { key: 'all', label: 'Todos' },
@@ -112,7 +113,7 @@ export function renderQuestoes(container, state, actions) {
                   .join('');
 
                 const addBtn =
-                  item.cycleCount < 10
+                  item.cycleCount < maxCycleCount
                     ? `<button type="button" class="cycle-pill-add" data-edit-row="${item.rowNumber}" data-edit-cycle="${item.nextCycleNum}" title="Lançar Ciclo ${item.nextCycleNum}">+ C${item.nextCycleNum}</button>`
                     : '';
 

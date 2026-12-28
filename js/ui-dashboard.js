@@ -170,6 +170,31 @@ export function renderDashboard(container, state, actions) {
       </article>
     </div>
 
+    ${
+      state.goal
+        ? `
+      <section class="goal-strip-card">
+        <div class="goal-strip-main">
+          <span class="badge badge-${state.goal.feasibility.tone}">${escapeHtml(state.goal.feasibility.label)}</span>
+          <div class="goal-strip-text">
+            <strong>Meta de ${state.goal.goal.targetWeeks} semanas</strong>
+            <span>
+              · Fim em ${state.goal.timeline.endDateBR}
+              · <strong>${state.goal.counts.remainingBlocks}</strong> bloco${state.goal.counts.remainingBlocks === 1 ? '' : 's'} restante${state.goal.counts.remainingBlocks === 1 ? '' : 's'}
+              (<strong>${state.goal.pace.blocksPerWeek.toFixed(1).replace('.', ',')}</strong>/sem)
+              · ${Math.round(state.goal.pace.hoursNeeded)}h est. / ${Math.round(state.goal.pace.hoursAvailable)}h disp.
+            </span>
+          </div>
+        </div>
+        <div class="goal-strip-actions">
+          <button class="btn btn-ghost btn-xs" type="button" data-open-goal-modal>Ajustar</button>
+          <button class="btn btn-secondary btn-xs" type="button" data-go-tab="meta">Ver Meta &amp; Ritmo →</button>
+        </div>
+      </section>
+    `
+        : ''
+    }
+
     <div class="grid-2">
       <section class="card">
         <div class="card-header">
@@ -233,6 +258,10 @@ export function renderDashboard(container, state, actions) {
 
   container.querySelectorAll('[data-go-tab]').forEach((el) => {
     el.addEventListener('click', () => actions.switchTab(el.dataset.goTab));
+  });
+
+  container.querySelectorAll('[data-open-goal-modal]').forEach((el) => {
+    el.addEventListener('click', () => actions.openGoalModal());
   });
 
   container.querySelectorAll('[data-quick-review-row]').forEach((btn) => {

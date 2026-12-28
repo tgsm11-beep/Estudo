@@ -405,11 +405,14 @@ export function formatMinutesHM(totalMinutes) {
  * Parser das 3 abas "Plano de Estudos (1/3)", "(2/3)" e "(3/3)" (Semanas 1 a 30).
  */
 export function parsePlanoDeEstudos(tabsMap, sheetsConfig) {
-  const sources = [
-    { key: 'plano1', phase: 1, range: [1, 10], sheetName: sheetsConfig.plano1.name },
-    { key: 'plano2', phase: 2, range: [11, 20], sheetName: sheetsConfig.plano2.name },
-    { key: 'plano3', phase: 3, range: [21, 30], sheetName: sheetsConfig.plano3.name }
+  const defs = [
+    { key: 'plano1', phase: 1, range: [1, 10] },
+    { key: 'plano2', phase: 2, range: [11, 20] },
+    { key: 'plano3', phase: 3, range: [21, 30] }
   ];
+  const sources = defs
+    .filter((d) => sheetsConfig && sheetsConfig[d.key] && sheetsConfig[d.key].name)
+    .map((d) => ({ ...d, sheetName: sheetsConfig[d.key].name }));
 
   const weeks = [];
   const seenWeekNumbers = new Set();

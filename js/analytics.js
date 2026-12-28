@@ -10,18 +10,23 @@ import {
  * Aplica edições locais pendentes sobre os itens da planilha para atualização reativa imediata.
  */
 export function applyPendingToRegistro(baseItems, pendingOps) {
-  const opsByKey = new Map();
+  const opsByRow = new Map();
   for (const op of Object.values(pendingOps || {})) {
     if (op.action === 'updateCycle') {
-      opsByKey.set(`${op.rowNumber}:${op.cycleNum}`, op);
+      const rowKey = Number(op.rowNumber);
+      if (!opsByRow.has(rowKey)) opsByRow.set(rowKey, []);
+      opsByRow.get(rowKey).push(op);
     }
   }
+  if (opsByRow.size === 0) return baseItems;
 
   return baseItems.map((item) => {
+    const rowOps = opsByRow.get(item.rowNumber);
+    if (!rowOps || rowOps.length === 0) return item;
     const cycles = { ...item.cycles };
-    for (let cNum = 1; cNum <= 10; cNum++) {
-      const op = opsByKey.get(`${item.rowNumber}:${cNum}`);
-      if (!op) continue;
+    for (const op of rowOps) {
+      const cNum = Number(op.cycleNum);
+      if (!Number.isInteger(cNum) || cNum < 1) continue;
 
       if (op.clear) {
         delete cycles[cNum];
@@ -116,9 +121,15 @@ export function computeAnalytics(items, controleMeta, weeks, config) {
   const filtersSeen = new Set();
   const filtersStarted = new Set();
 
-  // Agregadores por ciclo (1..10)
+  // Agregadores por ciclo (config.cycles)
+  const configuredCycles = Array.isArray(config?.cycles) && config.cycles.length > 0
+    ? config.cycles
+    : Array.from({ length: 10 }, (_, idx) => ({ num: idx + 1 }));
+  const maxCycleNum = configuredCycles.reduce((m, c) => Math.max(m, Number(c.num) || 0), 1);
   const cycleStatsMap = new Map();
-  for (let c = 1; c <= 10; c++) {
+  for (const cyc of configuredCycles) {
+    const c = Number(cyc.num);
+    if (!Number.isInteger(c) || c < 1) continue;
     cycleStatsMap.set(c, {
       cycleNum: c,
       entries: 0,
@@ -362,7 +373,7 @@ export function computeAnalytics(items, controleMeta, weeks, config) {
       ...item,
       cycleList,
       cycleCount: cycleList.length,
-      nextCycleNum: Math.min(10, (latestCycle?.cycleNum || 0) + 1),
+      nextCycleNum: Math.min(maxCycleNum, (latestCycle?.cycleNum || 0) + 1),
       latestCycle,
       prevCycle,
       trendDelta,

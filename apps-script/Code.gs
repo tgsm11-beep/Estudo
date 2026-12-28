@@ -89,7 +89,11 @@ function applyOperation_(ss, op) {
 
     var row = Number(op.rowNumber);
     var cycleNum = Number(op.cycleNum);
-    var startCol0 = CYCLE_START_COLS[cycleNum];
+    var explicitCol = op.startCol !== undefined && op.startCol !== null ? Number(op.startCol) : NaN;
+    var startCol0 =
+      !isNaN(explicitCol) && explicitCol === Math.floor(explicitCol) && explicitCol >= 0 && explicitCol <= 300
+        ? explicitCol
+        : CYCLE_START_COLS[cycleNum];
 
     if (!row || row < 5) throw new Error('Linha inválida: ' + row);
     if (startCol0 === undefined) throw new Error('Ciclo inválido: ' + cycleNum);

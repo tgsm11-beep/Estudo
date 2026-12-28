@@ -39,8 +39,8 @@ function isValidAppsScriptUrl(url) {
 }
 
 function sanitizeSpreadsheetId(id) {
-  if (!id || typeof id !== 'string') return DEFAULT_SPREADSHEET_ID;
-  return /^[a-zA-Z0-9_-]{20,80}$/.test(id) ? id : DEFAULT_SPREADSHEET_ID;
+  if (!id || typeof id !== 'string') return null;
+  return /^[a-zA-Z0-9_-]{20,80}$/.test(id) ? id : null;
 }
 
 function base64Url(input) {
@@ -96,11 +96,18 @@ function buildValueRanges(operation) {
   if (operation.action === 'updateCycle') {
     const rowNumber = Number(operation.rowNumber);
     const cycleNum = Number(operation.cycleNum);
-    const startCol = CYCLE_START_COLS[cycleNum];
-    if (!Number.isInteger(rowNumber) || rowNumber < 5 || rowNumber > 1000) {
+    const explicitCol =
+      operation.startCol !== undefined && operation.startCol !== null
+        ? Number(operation.startCol)
+        : NaN;
+    const startCol =
+      Number.isInteger(explicitCol) && explicitCol >= 0 && explicitCol <= 300
+        ? explicitCol
+        : CYCLE_START_COLS[cycleNum];
+    if (!Number.isInteger(rowNumber) || rowNumber < 5 || rowNumber > 2000) {
       throw new Error(`Linha inválida para ciclo: ${operation.rowNumber}`);
     }
-    if (startCol === undefined) {
+    if (!Number.isInteger(cycleNum) || cycleNum < 1 || cycleNum > 50 || startCol === undefined) {
       throw new Error(`Ciclo inválido: ${operation.cycleNum}`);
     }
     const sheetName = operation.sheetName || 'Registro de Questões';
@@ -247,7 +254,10 @@ export default async function handler(req, res) {
 
   try {
     const body = typeof req.body === 'string' ? JSON.parse(req.body) : req.body || {};
-    const spreadsheetId = sanitizeSpreadsheetId(process.env.SPREADSHEET_ID || body.spreadsheetId);
+    const spreadsheetId =
+      sanitizeSpreadsheetId(body.spreadsheetId) ||
+      sanitizeSpreadsheetId(process.env.SPREADSHEET_ID) ||
+      DEFAULT_SPREADSHEET_ID;
     const action = body.action;
 
     const envScriptUrl = process.env.APPS_SCRIPT_URL || '';

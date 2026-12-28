@@ -1,0 +1,374 @@
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+export const GOAL_DEFAULTS = {
+  startDate: '2026-12-28',
+  targetWeeks: 16,
+  daysPerWeek: 6,
+  hoursPerDay: 3,
+  minutesPerQuestion: 3
+};
+
+export const GOAL_WEEK_PRESETS = [8, 12, 16, 20, 24];
+
+function clamp(val, min, max, fallback) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, n));
+}
+
+export function normalizeStudyGoal(raw = {}) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const startDate =
+    typeof src.startDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(src.startDate.trim())
+      ? src.startDate.trim()
+      : GOAL_DEFAULTS.startDate;
+
+  return {
+    startDate,
+    targetWeeks: Math.round(clamp(src.targetWeeks, 1, 104, GOAL_DEFAULTS.targetWeeks)),
+    daysPerWeek: Math.round(clamp(src.daysPerWeek, 1, 7, GOAL_DEFAULTS.daysPerWeek)),
+    hoursPerDay: Math.round(clamp(src.hoursPerDay, 0.5, 16, GOAL_DEFAULTS.hoursPerDay) * 10) / 10,
+    minutesPerQuestion:
+      Math.round(clamp(src.minutesPerQuestion, 1, 15, GOAL_DEFAULTS.minutesPerQuestion) * 10) / 10
+  };
+}
+
+export function parseISODateUTC(iso) {
+  const m = String(iso || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return null;
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  const ms = Date.UTC(y, mo - 1, d);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function toUtcMidnight(dateObj) {
+  if (!(dateObj instanceof Date) || Number.isNaN(dateObj.getTime())) return null;
+  return Date.UTC(dateObj.getFullYear(), dateObj.getMonth(), dateObj.getDate());
+}
+
+export function formatDateBRFromMs(ms) {
+  if (!Number.isFinite(ms)) return '—';
+  const d = new Date(ms);
+  const dd = String(d.getUTCDate()).padStart(2, '0');
+  const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const yyyy = d.getUTCFullYear();
+  return `${dd}/${mm}/${yyyy}`;
+}
+
+export function formatShortDateBRFromMs(ms) {
+  if (!Number.isFinite(ms)) return '—';
+  const d = new Date(ms);
+  const dd = String(d.getUTCDate()).padStart(2, '0');
+  const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+  return `${dd}/${mm}`;
+}
+
+/**
+ * Intercala blocos restantes por matéria usando chave (i + 0.5) / n para distribuir
+ * proporcionalmente todas as disciplinas ao longo das semanas do plano.
+ */
+function interleaveBySubject(items) {
+  const groups = new Map();
+  for (const item of items) {
+    if (!groups.has(item.sigla)) groups.set(item.sigla, []);
+    groups.get(item.sigla).push(item);
+  }
+
+  const scored = [];
+  for (const [, list] of groups.entries()) {
+    const n = list.length;
+    list.forEach((item, idx) => {
+      scored.push({
+        item,
+        key: (idx + 0.5) / n,
+        groupSize: n
+      });
+    });
+  }
+
+  scored.sort((a, b) => {
+    if (Math.abs(a.key - b.key) > 1e-9) return a.key - b.key;
+    if (b.groupSize !== a.groupSize) return b.groupSize - a.groupSize;
+    return a.item.rowNumber - b.item.rowNumber;
+  });
+
+  return scored.map((s) => s.item);
+}
+
+/**
+ * Calcula métricas de prazo, ritmo necessário, viabilidade de horas,
+ * cobertura restante por matéria e cronograma semanal sugerido.
+ */
+export function computeStudyGoal(analytics, rawGoal, semFiltroMap = {}, today = new Date()) {
+  const goal = normalizeStudyGoal(rawGoal);
+  const todayMs = toUtcMidnight(today) ?? toUtcMidnight(new Date());
+  const startMs = parseISODateUTC(goal.startDate) ?? todayMs;
+  const totalDays = goal.targetWeeks * 7;
+  const endMs = startMs + (totalDays - 1) * DAY_MS;
+
+  let timeStatus = 'active'; // 'before_start' | 'active' | 'ended'
+  let currentWeek = 1;
+  let daysRemaining = totalDays;
+  let daysUntilStart = 0;
+  let elapsedFraction = 0;
+
+  if (todayMs < startMs) {
+    timeStatus = 'before_start';
+    currentWeek = 0;
+    daysUntilStart = Math.max(1, Math.round((startMs - todayMs) / DAY_MS));
+    daysRemaining = totalDays;
+    elapsedFraction = 0;
+  } else if (todayMs > endMs) {
+    timeStatus = 'ended';
+    currentWeek = goal.targetWeeks;
+    daysRemaining = 0;
+    elapsedFraction = 1;
+  } else {
+    timeStatus = 'active';
+    const elapsedDays = Math.floor((todayMs - startMs) / DAY_MS);
+    currentWeek = Math.min(goal.targetWeeks, Math.floor(elapsedDays / 7) + 1);
+    daysRemaining = Math.max(1, Math.floor((endMs - todayMs) / DAY_MS) + 1);
+    elapsedFraction = Math.min(1, Math.max(0, (elapsedDays + 1) / totalDays));
+  }
+
+  const weeksRemaining = daysRemaining > 0 ? daysRemaining / 7 : 0;
+  const studyDaysRemaining =
+    daysRemaining > 0 ? Math.max(1, Math.round(weeksRemaining * goal.daysPerWeek)) : 0;
+  const hoursPerWeekBudget = goal.daysPerWeek * goal.hoursPerDay;
+  const hoursAvailable = studyDaysRemaining * goal.hoursPerDay;
+
+  const allItems = analytics?.enrichedItems || [];
+  const sfMap = semFiltroMap || {};
+  const eligibleItems = allItems.filter((item) => {
+    const isSemFiltro = Boolean(sfMap[`${item.sigla}:${item.bloco}`]);
+    return item.cycleCount > 0 || !isSemFiltro;
+  });
+
+  const startedItems = [];
+  const remainingItems = [];
+  let doneSinceStart = 0;
+  let firstCycleQSum = 0;
+  let firstCycleQCount = 0;
+
+  for (const item of eligibleItems) {
+    if (item.cycleCount > 0) {
+      startedItems.push(item);
+      const firstCycle = item.cycleList?.[0];
+      if (firstCycle && firstCycle.total > 0) {
+        firstCycleQSum += firstCycle.total;
+        firstCycleQCount += 1;
+      }
+      const firstMs = toUtcMidnight(firstCycle?.parsedDate);
+      if (firstMs !== null && firstMs >= startMs) {
+        doneSinceStart += 1;
+      }
+    } else {
+      remainingItems.push(item);
+    }
+  }
+
+  const totalBlocks = eligibleItems.length;
+  const startedBlocks = startedItems.length;
+  const remainingBlocks = remainingItems.length;
+  const baselineToClose = remainingBlocks + doneSinceStart;
+  const expectedDone = baselineToClose * elapsedFraction;
+  const paceDelta = doneSinceStart - expectedDone;
+
+  const overallPct = totalBlocks > 0 ? (startedBlocks / totalBlocks) * 100 : 100;
+  const windowDonePct = baselineToClose > 0 ? (doneSinceStart / baselineToClose) * 100 : 100;
+  const windowExpectedPct = elapsedFraction * 100;
+
+  const avgQuestionsPerBlock =
+    firstCycleQCount > 0 ? firstCycleQSum / firstCycleQCount : 25;
+
+  const remainingQuestionsEst = Math.round(remainingBlocks * avgQuestionsPerBlock);
+  const reviewQueue = analytics?.review?.queue || [];
+  const reviewQuestionsEst = Math.round(
+    reviewQueue.reduce(
+      (sum, item) => sum + (item.latestCycle?.total > 0 ? item.latestCycle.total : avgQuestionsPerBlock),
+      0
+    )
+  );
+
+  const hoursForNew = (remainingQuestionsEst * goal.minutesPerQuestion) / 60;
+  const hoursForReview = (reviewQuestionsEst * goal.minutesPerQuestion) / 60;
+  const hoursNeeded = hoursForNew + hoursForReview;
+  const utilization =
+    hoursAvailable > 0 ? hoursNeeded / hoursAvailable : hoursNeeded > 0 ? Infinity : 0;
+
+  const effectiveWeeks = weeksRemaining > 0 ? Math.max(1 / 7, weeksRemaining) : 0;
+  const blocksPerWeek = effectiveWeeks > 0 ? remainingBlocks / effectiveWeeks : remainingBlocks;
+  const blocksPerStudyDay =
+    studyDaysRemaining > 0 ? remainingBlocks / studyDaysRemaining : remainingBlocks;
+  const questionsPerWeek =
+    effectiveWeeks > 0
+      ? (remainingQuestionsEst + reviewQuestionsEst) / effectiveWeeks
+      : remainingQuestionsEst + reviewQuestionsEst;
+
+  const suggestedWeeks =
+    hoursPerWeekBudget > 0
+      ? Math.min(104, Math.max(1, Math.ceil(hoursNeeded / (hoursPerWeekBudget * 0.9))))
+      : goal.targetWeeks;
+
+  let feasibility;
+  if (remainingBlocks === 0) {
+    feasibility = {
+      code: 'closed',
+      label: 'Edital fechado',
+      tone: 'success',
+      detail: 'Todos os blocos com filtro do edital já foram iniciados no Ciclo 1.'
+    };
+  } else if (timeStatus === 'ended') {
+    feasibility = {
+      code: 'expired',
+      label: 'Prazo encerrado',
+      tone: 'danger',
+      detail: `O prazo terminou em ${formatDateBRFromMs(endMs)} com ${remainingBlocks} bloco${remainingBlocks === 1 ? '' : 's'} pendente${remainingBlocks === 1 ? '' : 's'}. Ajuste a meta para replanejar.`
+    };
+  } else if (utilization <= 0.85) {
+    feasibility = {
+      code: 'comfortable',
+      label: 'Ritmo confortável',
+      tone: 'success',
+      detail: `Carga estimada usa ${Math.round(utilization * 100)}% do tempo disponível, com folga para revisões e simulados.`
+    };
+  } else if (utilization <= 1.0) {
+    feasibility = {
+      code: 'tight',
+      label: 'Ritmo ajustado',
+      tone: 'warning',
+      detail: `Carga estimada usa ${Math.round(utilization * 100)}% do tempo disponível. Viável mantendo constância diária.`
+    };
+  } else {
+    feasibility = {
+      code: 'over',
+      label: 'Acima da capacidade',
+      tone: 'danger',
+      detail: `Carga estimada excede o tempo disponível (${Math.round(utilization * 100)}%). Sugestão: ${suggestedWeeks} semanas ou aumentar horas/dia.`
+    };
+  }
+
+  // Cobertura restante por matéria
+  const subjectMap = new Map();
+  for (const item of eligibleItems) {
+    if (!subjectMap.has(item.sigla)) {
+      subjectMap.set(item.sigla, {
+        sigla: item.sigla,
+        materia: item.materia,
+        totalBlocks: 0,
+        startedBlocks: 0,
+        remainingBlocks: 0
+      });
+    }
+    const entry = subjectMap.get(item.sigla);
+    entry.totalBlocks += 1;
+    if (item.cycleCount > 0) entry.startedBlocks += 1;
+    else entry.remainingBlocks += 1;
+  }
+
+  const bySubject = [...subjectMap.values()]
+    .map((s) => ({
+      ...s,
+      pctDone: s.totalBlocks > 0 ? (s.startedBlocks / s.totalBlocks) * 100 : 100,
+      blocksPerWeek: effectiveWeeks > 0 ? s.remainingBlocks / effectiveWeeks : s.remainingBlocks
+    }))
+    .sort((a, b) => b.remainingBlocks - a.remainingBlocks || a.sigla.localeCompare(b.sigla));
+
+  // Cronograma semanal sugerido (distribui os blocos não iniciados nas semanas restantes)
+  const weeklySchedule = [];
+  if (remainingBlocks > 0) {
+    const ordered = interleaveBySubject(remainingItems);
+    const startWeekNum = timeStatus === 'active' ? currentWeek : 1;
+    const totalSchedWeeks =
+      timeStatus === 'active'
+        ? Math.max(1, goal.targetWeeks - currentWeek + 1)
+        : goal.targetWeeks;
+    const basePerWeek = Math.floor(ordered.length / totalSchedWeeks);
+    const extra = ordered.length % totalSchedWeeks;
+
+    let cursor = 0;
+    for (let idx = 0; idx < totalSchedWeeks; idx++) {
+      const count = basePerWeek + (idx < extra ? 1 : 0);
+      const slice = ordered.slice(cursor, cursor + count);
+      cursor += count;
+      const weekNum = startWeekNum + idx;
+      const weekStartMs =
+        timeStatus === 'ended'
+          ? todayMs + idx * 7 * DAY_MS
+          : startMs + (weekNum - 1) * 7 * DAY_MS;
+      const weekEndMs = weekStartMs + 6 * DAY_MS;
+
+      const subjectsCount = new Map();
+      for (const b of slice) {
+        subjectsCount.set(b.sigla, (subjectsCount.get(b.sigla) || 0) + 1);
+      }
+
+      weeklySchedule.push({
+        weekNum,
+        label: timeStatus === 'ended' ? `Semana +${idx + 1}` : `Semana ${weekNum}`,
+        dateRange: `${formatShortDateBRFromMs(weekStartMs)} – ${formatShortDateBRFromMs(weekEndMs)}`,
+        startMs: weekStartMs,
+        endMs: weekEndMs,
+        isCurrent:
+          (timeStatus === 'active' && weekNum === currentWeek) ||
+          (timeStatus === 'before_start' && idx === 0) ||
+          (timeStatus === 'ended' && idx === 0),
+        blocks: slice,
+        estimatedQuestions: Math.round(slice.length * avgQuestionsPerBlock),
+        estimatedHours: (slice.length * avgQuestionsPerBlock * goal.minutesPerQuestion) / 60,
+        subjectBadges: [...subjectsCount.entries()].sort((a, b) => b[1] - a[1])
+      });
+    }
+  }
+
+  return {
+    goal,
+    timeline: {
+      startMs,
+      endMs,
+      todayMs,
+      startDateBR: formatDateBRFromMs(startMs),
+      endDateBR: formatDateBRFromMs(endMs),
+      timeStatus,
+      currentWeek,
+      daysUntilStart,
+      daysRemaining,
+      weeksRemaining,
+      studyDaysRemaining,
+      elapsedFraction
+    },
+    counts: {
+      totalBlocks,
+      startedBlocks,
+      remainingBlocks,
+      doneSinceStart,
+      baselineToClose,
+      expectedDone,
+      paceDelta,
+      overallPct,
+      windowDonePct,
+      windowExpectedPct,
+      avgQuestionsPerBlock,
+      remainingQuestionsEst,
+      reviewQuestionsEst,
+      reviewQueueCount: reviewQueue.length
+    },
+    pace: {
+      blocksPerWeek,
+      blocksPerStudyDay,
+      questionsPerWeek,
+      hoursPerWeekBudget,
+      hoursAvailable,
+      hoursForNew,
+      hoursForReview,
+      hoursNeeded,
+      utilization,
+      suggestedWeeks
+    },
+    feasibility,
+    bySubject,
+    weeklySchedule
+  };
+}

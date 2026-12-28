@@ -58,7 +58,11 @@ function applyOperation_(ss, op) {
     var sheet = ss.getSheetByName(op.sheetName || 'Registro de Questões');
     if (!sheet) throw new Error('Aba não encontrada: ' + op.sheetName);
     var row = Number(op.rowNumber);
-    var startCol0 = CYCLE_START_COLS[Number(op.cycleNum)];
+    var explicitCol = op.startCol !== undefined && op.startCol !== null ? Number(op.startCol) : NaN;
+    var startCol0 =
+      !isNaN(explicitCol) && explicitCol === Math.floor(explicitCol) && explicitCol >= 0 && explicitCol <= 300
+        ? explicitCol
+        : CYCLE_START_COLS[Number(op.cycleNum)];
     if (!row || row < 5 || startCol0 === undefined) throw new Error('Coordenadas inválidas');
 
     var range = sheet.getRange(row, startCol0 + 1, 1, 4);

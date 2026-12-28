@@ -23,6 +23,8 @@
       </div>
 
       <div class="header-actions">
+        <select id="profile-select" class="profile-select hidden" aria-label="Selecionar perfil de estudo" title="Trocar perfil de estudo"></select>
+
         <div id="sync-status-pill" class="status-indicator" title="Status da sincronização com o Google Sheets">
           <span class="status-dot" aria-hidden="true"></span>
           <span id="sync-status-label">Carregando...</span>
@@ -36,7 +38,7 @@
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
         </button>
 
-        <button id="btn-settings" class="btn btn-ghost btn-icon" type="button" aria-label="Configurar sincronização com Google Sheets" title="Configurar sincronização e exportação">
+        <button id="btn-settings" class="btn btn-ghost btn-icon" type="button" aria-label="Configurar sincronização e perfis" title="Configurar sincronização, perfis e exportação">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
         </button>
 
@@ -56,6 +58,10 @@
       <div class="container nav-inner" role="tablist">
         <button class="nav-tab is-active" role="tab" aria-selected="true" data-tab="dashboard" id="tab-btn-dashboard">
           Visão Geral
+        </button>
+        <button class="nav-tab" role="tab" aria-selected="false" data-tab="meta" id="tab-btn-meta">
+          Meta &amp; Ritmo
+          <span class="nav-count" id="nav-count-meta">—</span>
         </button>
         <button class="nav-tab" role="tab" aria-selected="false" data-tab="questoes" id="tab-btn-questoes">
           Registro de Questões
@@ -95,6 +101,7 @@
     </div>
 
     <section id="view-dashboard" class="tab-view hidden" aria-labelledby="tab-btn-dashboard"></section>
+    <section id="view-meta" class="tab-view hidden" aria-labelledby="tab-btn-meta"></section>
     <section id="view-questoes" class="tab-view hidden" aria-labelledby="tab-btn-questoes"></section>
     <section id="view-revisao" class="tab-view hidden" aria-labelledby="tab-btn-revisao"></section>
     <section id="view-blocos" class="tab-view hidden" aria-labelledby="tab-btn-blocos"></section>
@@ -148,7 +155,7 @@
 
         <div class="form-grid-2">
           <div class="form-field">
-            <label for="cycle-num">Ciclo (1 a 10)</label>
+            <label for="cycle-num">Ciclo</label>
             <select id="cycle-num" required></select>
           </div>
           <div class="form-field">
@@ -238,13 +245,76 @@
     </div>
   </div>
 
-  <!-- Modal: Configurações de Sincronização & Apps Script -->
+  <!-- Modal: Ajustar Meta de Estudo -->
+  <div id="modal-goal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-goal-title">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <div>
+          <h2 id="modal-goal-title">Ajustar Meta de Estudo</h2>
+          <p class="modal-subtitle">Salva apenas neste navegador (por perfil), sem precisar publicar novamente.</p>
+        </div>
+        <button class="btn btn-ghost btn-icon modal-close" type="button" data-close-modal="modal-goal" aria-label="Fechar">✕</button>
+      </div>
+      <form id="form-goal" class="modal-body">
+        <div class="form-grid-2">
+          <div class="form-field">
+            <label for="goal-start-date">Data de início do plano</label>
+            <input id="goal-start-date" type="date" required>
+          </div>
+          <div class="form-field">
+            <label for="goal-target-weeks">Meta de semanas (1 a 104)</label>
+            <input id="goal-target-weeks" type="number" min="1" max="104" step="1" required>
+          </div>
+        </div>
+
+        <div class="form-grid-3">
+          <div class="form-field">
+            <label for="goal-days-week">Dias / semana</label>
+            <input id="goal-days-week" type="number" min="1" max="7" step="1" required>
+          </div>
+          <div class="form-field">
+            <label for="goal-hours-day">Horas / dia</label>
+            <input id="goal-hours-day" type="number" min="0.5" max="16" step="0.5" required>
+          </div>
+          <div class="form-field">
+            <label for="goal-min-question">Min / questão</label>
+            <input id="goal-min-question" type="number" min="1" max="15" step="0.5" required>
+          </div>
+        </div>
+
+        <div class="cycle-preview-bar" id="goal-preview-bar">
+          <div>
+            <span class="preview-label">Data final</span>
+            <strong id="goal-preview-end">—</strong>
+          </div>
+          <div>
+            <span class="preview-label">Ritmo necessário</span>
+            <strong id="goal-preview-pace">—</strong>
+          </div>
+          <div>
+            <span class="preview-label">Horas est. / disp.</span>
+            <strong id="goal-preview-hours">—</strong>
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <button id="btn-goal-reset" class="btn btn-danger-ghost" type="button">Restaurar padrão</button>
+          <div class="modal-footer-right">
+            <button class="btn btn-ghost" type="button" data-close-modal="modal-goal">Cancelar</button>
+            <button id="btn-goal-submit" class="btn btn-primary" type="submit">Salvar Meta</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal: Configurações de Sincronização, Perfis & Apps Script -->
   <div id="modal-settings" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-settings-title">
     <div class="modal-dialog modal-dialog-lg">
       <div class="modal-header">
         <div>
-          <h2 id="modal-settings-title">Sincronização com o Google Sheets</h2>
-          <p class="modal-subtitle">A leitura já funciona ao vivo. Para gravar lançamentos direto na planilha, conecte o Apps Script abaixo em 2 minutos.</p>
+          <h2 id="modal-settings-title">Sincronização &amp; Perfis</h2>
+          <p class="modal-subtitle">Configurações do perfil ativo (<strong id="settings-profile-label">trt-rs</strong>). A leitura funciona ao vivo; conecte o Apps Script para gravar direto na planilha.</p>
         </div>
         <button class="btn btn-ghost btn-icon modal-close" type="button" data-close-modal="modal-settings" aria-label="Fechar">✕</button>
       </div>
@@ -254,9 +324,9 @@
 
         <form id="form-settings" class="settings-form">
           <div class="form-field">
-            <label for="settings-script-url">URL do Google Apps Script Web App</label>
+            <label for="settings-script-url">URL do Google Apps Script Web App (deste perfil)</label>
             <input id="settings-script-url" type="url" placeholder="https://script.google.com/macros/s/.../exec">
-            <small class="field-hint">Opcionalmente, você também pode salvar essa URL na variável <code>APPS_SCRIPT_URL</code> na Vercel para valer em todos os dispositivos.</small>
+            <small class="field-hint">Salva individualmente para este perfil. Opcionalmente, defina <code>APPS_SCRIPT_URL</code> na Vercel como padrão global.</small>
           </div>
 
           <div class="form-field">
@@ -269,6 +339,29 @@
             <button class="btn btn-primary" type="submit">Salvar configuração</button>
           </div>
         </form>
+
+        <hr class="divider">
+
+        <div class="profiles-section">
+          <div class="guide-header">
+            <div>
+              <h3>Perfis de Estudo (Multi-planilha)</h3>
+              <p class="guide-steps">Alterne entre concursos no seletor do topo ou via URL (<code>?perfil=id</code>). Adicione novos perfis colando um JSON abaixo.</p>
+            </div>
+            <button id="btn-copy-profile-json" class="btn btn-secondary btn-sm" type="button">Copiar perfil atual (JSON)</button>
+          </div>
+
+          <div id="profiles-list" class="profiles-list"></div>
+
+          <div class="form-field" style="margin-top:12px;">
+            <label for="profile-import-json">Adicionar ou atualizar perfil (JSON)</label>
+            <textarea id="profile-import-json" rows="4" placeholder='{"id":"tre-rs","appTitle":"Painel de Estudo — TRE RS","spreadsheetId":"SEU_SPREADSHEET_ID","sheets":{"registro":{"name":"Registro de Questões","gid":123456}}}'></textarea>
+            <small class="field-hint">Campos obrigatórios: <code>id</code> (minúsculas/hífen), <code>spreadsheetId</code> e <code>sheets.registro.gid</code>. Demais campos herdam do perfil padrão.</small>
+          </div>
+          <div class="settings-actions-row">
+            <button id="btn-import-profile" class="btn btn-secondary btn-sm" type="button">Adicionar e abrir perfil</button>
+          </div>
+        </div>
 
         <hr class="divider">
 

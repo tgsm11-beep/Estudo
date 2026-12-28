@@ -3,6 +3,7 @@ import {
   applyPendingToRegistro,
   computeAnalytics
 } from './analytics.js';
+import { computeStudyGoal, normalizeStudyGoal } from './goal.js';
 import { setupModals } from './modals.js';
 import {
   parseControlePorBloco,
@@ -17,24 +18,33 @@ import {
   loadPendingOps,
   loadSettings,
   pushOperationsToSheet,
+  removeCustomProfile,
   removePendingOp,
+  resetStudyGoal,
+  saveCustomProfile,
   saveSettings,
+  saveStudyGoal,
+  setActiveProfile,
   testWriteConnection,
-  upsertPendingOp
+  upsertPendingOp,
+  validateProfile
 } from './sync.js';
 import { renderBlocos } from './ui-blocos.js';
 import { renderDashboard } from './ui-dashboard.js';
+import { renderMetaView } from './ui-meta.js';
 import { renderPlano } from './ui-plano.js';
 import { renderQuestoes } from './ui-questoes.js';
 import { renderRevisao } from './ui-revisao.js';
 
 const config = window.ESTUDO_CONFIG;
+const VALID_TABS = ['dashboard', 'meta', 'questoes', 'revisao', 'blocos', 'plano'];
 
 const state = {
   activeTab: 'dashboard',
   reviewSubTab: 'priority',
   selectedWeekNum: null,
   collapsedSubjects: new Set(),
+  expandedGoalWeeks: new Set(),
   filters: {
     search: '',
     sigla: '',
@@ -53,7 +63,8 @@ const state = {
   controle: null,
   baseWeeks: [],
   weeks: [],
-  analytics: null
+  analytics: null,
+  goal: null
 };
 
 let modals = null;
@@ -84,10 +95,33 @@ function applyTheme(theme) {
   }
 }
 
+function renderProfileSelector() {
+  const sel = document.getElementById('profile-select');
+  if (!sel) return;
+  const profiles = Object.values(window.ESTUDO_PROFILES || {});
+  if (profiles.length <= 1) {
+    sel.classList.add('hidden');
+    return;
+  }
+  sel.innerHTML = profiles
+    .map((p) => {
+      const label = (p.appTitle || p.id).replace(/^Painel de Estudo\s*[—–-]\s*/i, '');
+      return `<option value="${p.id}" ${p.id === config.id ? 'selected' : ''}>${label}</option>`;
+    })
+    .join('');
+  sel.classList.remove('hidden');
+}
+
 function recomputeAndRender(focusOptions = null) {
   const mergedRegistro = applyPendingToRegistro(state.baseRegistro, state.pendingOps);
   state.weeks = applyPendingToPlano(state.baseWeeks, state.pendingOps);
   state.analytics = computeAnalytics(mergedRegistro, state.controle, state.weeks, config);
+  state.goal = computeStudyGoal(state.analytics, config.studyGoal, state.controle?.semFiltroMap);
+
+  if (state.expandedGoalWeeks.size === 0 && state.goal.weeklySchedule.length > 0) {
+    const current = state.goal.weeklySchedule.find((w) => w.isCurrent) || state.goal.weeklySchedule[0];
+    if (current) state.expandedGoalWeeks.add(current.weekNum);
+  }
 
   updateHeaderIndicators();
   renderActiveView();
@@ -133,6 +167,10 @@ function updateHeaderIndicators() {
     document.getElementById('nav-count-revisao').textContent = state.analytics.review.queue.length;
     document.getElementById('nav-count-plano').textContent = `${state.weeks.length} sem.`;
   }
+  if (state.goal) {
+    const metaCount = document.getElementById('nav-count-meta');
+    if (metaCount) metaCount.textContent = `${state.goal.goal.targetWeeks} sem.`;
+  }
 
   if (state.inicio?.studentName) {
     document.getElementById('footer-student').textContent = `Mentorando: ${state.inicio.studentName}`;
@@ -150,10 +188,10 @@ function updateHeaderIndicators() {
 function renderActiveView() {
   if (!state.analytics) return;
 
-  const views = ['dashboard', 'questoes', 'revisao', 'blocos', 'plano'];
-  for (const v of views) {
+  for (const v of VALID_TABS) {
     const el = document.getElementById(`view-${v}`);
     const btn = document.getElementById(`tab-btn-${v}`);
+    if (!el || !btn) continue;
     const isActive = state.activeTab === v;
     el.classList.toggle('hidden', !isActive);
     btn.classList.toggle('is-active', isActive);
@@ -162,6 +200,7 @@ function renderActiveView() {
 
   const targetEl = document.getElementById(`view-${state.activeTab}`);
   if (state.activeTab === 'dashboard') renderDashboard(targetEl, state, actions);
+  else if (state.activeTab === 'meta') renderMetaView(targetEl, state, actions);
   else if (state.activeTab === 'questoes') renderQuestoes(targetEl, state, actions);
   else if (state.activeTab === 'revisao') renderRevisao(targetEl, state, actions);
   else if (state.activeTab === 'blocos') renderBlocos(targetEl, state, actions);
@@ -171,6 +210,21 @@ function renderActiveView() {
 async function loadData({ silent = false } = {}) {
   const loadingEl = document.getElementById('loading-state');
   const errorEl = document.getElementById('error-state');
+
+  const mode = config.mode || 'cycles_matrix';
+  if (mode !== 'cycles_matrix') {
+    loadingEl.classList.add('hidden');
+    errorEl.classList.remove('hidden');
+    document.getElementById('error-message').textContent =
+      `O modo "${mode}" configurado para o perfil "${config.id}" ainda não é suportado. Atualmente apenas o modo "cycles_matrix" está implementado.`;
+    document.getElementById('btn-retry-load').classList.add('hidden');
+    const pill = document.getElementById('sync-status-pill');
+    pill.classList.add('is-error');
+    document.getElementById('sync-status-label').textContent = `Modo "${mode}" não suportado`;
+    return;
+  }
+
+  document.getElementById('btn-retry-load').classList.remove('hidden');
 
   if (!silent) {
     loadingEl.classList.remove('hidden');
@@ -212,6 +266,7 @@ const actions = {
   toast,
 
   switchTab(tab) {
+    if (!VALID_TABS.includes(tab)) return;
     state.activeTab = tab;
     window.location.hash = tab;
     renderActiveView();
@@ -251,6 +306,80 @@ const actions = {
 
   openPlanModal(ctx) {
     modals.openPlanModal(ctx);
+  },
+
+  openGoalModal() {
+    modals.openGoalModal();
+  },
+
+  quickSetGoalWeeks(weeks) {
+    const nextGoal = normalizeStudyGoal({ ...config.studyGoal, targetWeeks: weeks });
+    saveStudyGoal(nextGoal, config.id);
+    config.studyGoal = nextGoal;
+    state.expandedGoalWeeks.clear();
+    recomputeAndRender();
+    toast(`Meta ajustada para ${weeks} semanas (salva neste navegador).`, 'success');
+  },
+
+  saveGoal(goalObj) {
+    const nextGoal = normalizeStudyGoal(goalObj);
+    saveStudyGoal(nextGoal, config.id);
+    config.studyGoal = nextGoal;
+    state.expandedGoalWeeks.clear();
+    recomputeAndRender();
+    toast(`Meta de ${nextGoal.targetWeeks} semanas salva!`, 'success');
+  },
+
+  resetGoal() {
+    const base = resetStudyGoal(config.id);
+    config.studyGoal = base;
+    state.expandedGoalWeeks.clear();
+    recomputeAndRender();
+    toast('Meta restaurada para o padrão do perfil.', 'default');
+  },
+
+  toggleGoalWeek(weekNum) {
+    if (state.expandedGoalWeeks.has(weekNum)) state.expandedGoalWeeks.delete(weekNum);
+    else state.expandedGoalWeeks.add(weekNum);
+    renderActiveView();
+  },
+
+  switchProfile(id) {
+    if (!window.ESTUDO_PROFILES?.[id]) return;
+    setActiveProfile(id);
+    const url = new URL(window.location.href);
+    const hadParam = url.searchParams.has('perfil');
+    url.searchParams.delete('perfil');
+    if (hadParam) {
+      window.location.href = url.toString();
+    } else {
+      window.location.reload();
+    }
+  },
+
+  importProfile(rawObj) {
+    const res = validateProfile(rawObj);
+    if (!res.ok) {
+      toast(res.error, 'danger');
+      return;
+    }
+    saveCustomProfile(res.profile);
+    renderProfileSelector();
+    toast(`Perfil "${res.profile.id}" salvo! Abrindo…`, 'success');
+    actions.switchProfile(res.profile.id);
+  },
+
+  deleteProfile(id) {
+    const removed = removeCustomProfile(id);
+    if (!removed) {
+      toast('Não é possível remover este perfil.', 'warning');
+      return;
+    }
+    renderProfileSelector();
+    toast(`Perfil "${id}" removido.`, 'default');
+    if (config.id === id) {
+      actions.switchProfile('trt-rs');
+    }
   },
 
   async saveCycle({ item, cycleNum, startCol, clear, data }) {
@@ -374,22 +503,31 @@ const actions = {
 };
 
 function init() {
-  // Título e link da planilha a partir de window.ESTUDO_CONFIG
+  // Título, monograma e link da planilha a partir de window.ESTUDO_CONFIG
   document.getElementById('app-title').textContent = config.appTitle;
   document.getElementById('app-subtitle').textContent = config.appSubtitle;
   document.title = `${config.appTitle} | ${config.appSubtitle}`;
+  const monogram = document.querySelector('.brand-monogram');
+  if (monogram && config.id) {
+    monogram.textContent = config.id.split('-')[0].slice(0, 3).toUpperCase();
+  }
   document.getElementById('footer-sheet-link').href =
     `https://docs.google.com/spreadsheets/d/${config.spreadsheetId}/edit`;
 
   applyTheme(state.settings.theme || 'light');
+  renderProfileSelector();
 
-  // Restaura aba da URL (#questoes, #revisao, etc.)
+  // Restaura aba da URL (#meta, #questoes, #revisao, etc.)
   const hashTab = window.location.hash.replace('#', '');
-  if (['dashboard', 'questoes', 'revisao', 'blocos', 'plano'].includes(hashTab)) {
+  if (VALID_TABS.includes(hashTab)) {
     state.activeTab = hashTab;
   }
 
   modals = setupModals(() => state, actions);
+
+  document.getElementById('profile-select')?.addEventListener('change', (e) => {
+    actions.switchProfile(e.target.value);
+  });
 
   document.querySelectorAll('.nav-tab').forEach((tabBtn) => {
     tabBtn.addEventListener('click', () => actions.switchTab(tabBtn.dataset.tab));

@@ -4,8 +4,10 @@ Aplicação web completa para acompanhamento de estudos, controle de questões p
 
 ## Recursos incluídos
 
-- **Visão Geral (Dashboard)**: KPIs gerais, gráfico combinado de evolução entre ciclos (Ciclos 1 a 10 com ganho médio em filtros revisados), gráfico de composição (seguros × com dúvida × erros), ranking interativo por matéria e comparativo entre Blocos A, B e C.
-- **Registro de Questões**: exploração completa de todas as 11 matérias, 101 filtros e 246 blocos da aba `Registro de Questões`, com busca instantânea, filtros combinados, visualização de ciclos e lançamento/edição em 1 clique.
+- **Visão Geral (Dashboard)**: KPIs gerais, resumo da meta de semanas, gráfico combinado de evolução entre ciclos (com ganho médio em filtros revisados), gráfico de composição (seguros × com dúvida × erros), ranking interativo por matéria e comparativo entre Blocos A, B e C.
+- **Meta & Ritmo**: meta ajustável de semanas para fechar o edital (`studyGoal` salvo por perfil no navegador sem redeploy), cálculo de ritmo necessário (blocos/semana e horas estimadas vs. disponíveis), cobertura restante por matéria e cronograma semanal intercalado com lançamento rápido do Ciclo 1.
+- **Múltiplos Perfis (Multi-planilha)**: suporte a vários concursos/planilhas via `config.js`, importação em JSON dentro de **⚙ Sincronização & Perfis**, troca rápida no seletor do topo ou por URL (`?perfil=id`), com fila local, meta e Apps Script isolados por perfil.
+- **Registro de Questões**: exploração completa de todas as matérias, filtros e blocos da aba `Registro de Questões`, com busca instantânea, filtros combinados, visualização de ciclos e lançamento/edição em 1 clique.
 - **Revisão & Pontos Fracos**: fila priorizada automaticamente combinando aproveitamento abaixo da meta, acertos com dúvida, queda entre ciclos e tempo desde a última resolução.
 - **Controle por Bloco**: matriz comparativa fiel dos Blocos A, B e C para matérias específicas e básicas (incluindo indicação de `SEM FILTRO` e nota de Legislações Correlatas).
 - **Plano de Estudos (Semanas 1 a 30)**: visualização e edição das sessões diárias das 3 abas `Plano de Estudos (1/3)`, `(2/3)` e `(3/3)`.

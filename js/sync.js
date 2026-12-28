@@ -1,62 +1,300 @@
-const PENDING_KEY = 'estudo_trtrs_pending_ops_v1';
-const SETTINGS_KEY = 'estudo_trtrs_settings_v1';
+const LEGACY_PENDING_KEY = 'estudo_trtrs_pending_ops_v1';
+const LEGACY_SETTINGS_KEY = 'estudo_trtrs_settings_v1';
+const THEME_KEY = 'estudo_theme';
+const CUSTOM_PROFILES_KEY = 'estudo_custom_profiles';
+const ACTIVE_PROFILE_KEY = 'estudo_active_profile';
+const BUILTIN_PROFILE_IDS = new Set(['trt-rs']);
 
-export function loadSettings() {
+export function getActiveProfileId() {
+  return window.ESTUDO_CONFIG?.id || 'trt-rs';
+}
+
+function appsScriptKey(id) {
+  return `estudo_apps_script_${id}`;
+}
+
+function secretKey(id) {
+  return `estudo_secret_${id}`;
+}
+
+function pendingKey(id) {
+  return `estudo_pending_${id}`;
+}
+
+function goalKey(id) {
+  return `estudo_goal_${id}`;
+}
+
+function readLegacySettings() {
   try {
-    const raw = localStorage.getItem(SETTINGS_KEY);
-    const parsed = raw ? JSON.parse(raw) : {};
-    return {
-      appsScriptUrl: parsed.appsScriptUrl || window.ESTUDO_CONFIG?.appsScriptUrl || '',
-      secret: parsed.secret || '',
-      theme: parsed.theme || 'light'
-    };
+    const raw = localStorage.getItem(LEGACY_SETTINGS_KEY);
+    return raw ? JSON.parse(raw) : null;
   } catch {
-    return { appsScriptUrl: '', secret: '', theme: 'light' };
+    return null;
   }
 }
 
-export function saveSettings(partial) {
-  const current = loadSettings();
+export function loadSettings(profileId = getActiveProfileId()) {
+  try {
+    const legacy = profileId === 'trt-rs' ? readLegacySettings() : null;
+    const storedScript = localStorage.getItem(appsScriptKey(profileId));
+    const storedSecret = localStorage.getItem(secretKey(profileId));
+    const storedTheme = localStorage.getItem(THEME_KEY);
+
+    return {
+      appsScriptUrl:
+        (storedScript !== null ? storedScript : null) ||
+        legacy?.appsScriptUrl ||
+        window.ESTUDO_CONFIG?.appsScriptUrl ||
+        '',
+      secret:
+        (storedSecret !== null ? storedSecret : null) ||
+        legacy?.secret ||
+        '',
+      theme: storedTheme || legacy?.theme || 'light'
+    };
+  } catch {
+    return {
+      appsScriptUrl: window.ESTUDO_CONFIG?.appsScriptUrl || '',
+      secret: '',
+      theme: 'light'
+    };
+  }
+}
+
+export function saveSettings(partial, profileId = getActiveProfileId()) {
+  const current = loadSettings(profileId);
   const next = { ...current, ...partial };
-  localStorage.setItem(SETTINGS_KEY, JSON.stringify(next));
+  try {
+    if ('appsScriptUrl' in partial) {
+      const val = (next.appsScriptUrl || '').trim();
+      if (val) localStorage.setItem(appsScriptKey(profileId), val);
+      else localStorage.removeItem(appsScriptKey(profileId));
+      if (window.ESTUDO_CONFIG && window.ESTUDO_CONFIG.id === profileId) {
+        window.ESTUDO_CONFIG.appsScriptUrl = val;
+      }
+    }
+    if ('secret' in partial) {
+      const val = (next.secret || '').trim();
+      if (val) localStorage.setItem(secretKey(profileId), val);
+      else localStorage.removeItem(secretKey(profileId));
+    }
+    if ('theme' in partial) {
+      localStorage.setItem(THEME_KEY, next.theme || 'light');
+    }
+  } catch {
+    // ignore storage quota errors
+  }
   return next;
 }
 
-export function loadPendingOps() {
+export function loadPendingOps(profileId = getActiveProfileId()) {
   try {
-    const raw = localStorage.getItem(PENDING_KEY);
-    return raw ? JSON.parse(raw) : {};
+    const key = pendingKey(profileId);
+    const raw = localStorage.getItem(key);
+    if (raw) return JSON.parse(raw);
+
+    // Migração automática do formato legado para o perfil padrão trt-rs
+    if (profileId === 'trt-rs') {
+      const legacyRaw = localStorage.getItem(LEGACY_PENDING_KEY);
+      if (legacyRaw) {
+        localStorage.setItem(key, legacyRaw);
+        localStorage.removeItem(LEGACY_PENDING_KEY);
+        return JSON.parse(legacyRaw);
+      }
+    }
+    return {};
   } catch {
     return {};
   }
 }
 
-export function savePendingOps(ops) {
-  localStorage.setItem(PENDING_KEY, JSON.stringify(ops));
+export function savePendingOps(ops, profileId = getActiveProfileId()) {
+  localStorage.setItem(pendingKey(profileId), JSON.stringify(ops));
   return ops;
 }
 
-export function upsertPendingOp(key, op) {
-  const ops = loadPendingOps();
+export function upsertPendingOp(key, op, profileId = getActiveProfileId()) {
+  const ops = loadPendingOps(profileId);
   ops[key] = { ...op, savedAt: new Date().toISOString() };
-  return savePendingOps(ops);
+  return savePendingOps(ops, profileId);
 }
 
-export function removePendingOp(key) {
-  const ops = loadPendingOps();
+export function removePendingOp(key, profileId = getActiveProfileId()) {
+  const ops = loadPendingOps(profileId);
   delete ops[key];
-  return savePendingOps(ops);
+  return savePendingOps(ops, profileId);
 }
 
-export function clearAllPendingOps() {
-  return savePendingOps({});
+export function clearAllPendingOps(profileId = getActiveProfileId()) {
+  return savePendingOps({}, profileId);
+}
+
+export function saveStudyGoal(goal, profileId = getActiveProfileId()) {
+  localStorage.setItem(goalKey(profileId), JSON.stringify(goal));
+  if (window.ESTUDO_CONFIG && window.ESTUDO_CONFIG.id === profileId) {
+    window.ESTUDO_CONFIG.studyGoal = { ...window.ESTUDO_CONFIG.studyGoal, ...goal };
+  }
+  return goal;
+}
+
+export function resetStudyGoal(profileId = getActiveProfileId()) {
+  localStorage.removeItem(goalKey(profileId));
+  const baseGoal = window.ESTUDO_PROFILES?.[profileId]?.studyGoal || {
+    startDate: '2026-12-28',
+    targetWeeks: 16,
+    daysPerWeek: 6,
+    hoursPerDay: 3
+  };
+  if (window.ESTUDO_CONFIG && window.ESTUDO_CONFIG.id === profileId) {
+    window.ESTUDO_CONFIG.studyGoal = { ...baseGoal };
+  }
+  return { ...baseGoal };
+}
+
+/* ==================== Perfis customizados ==================== */
+
+export function isBuiltinProfile(id) {
+  return BUILTIN_PROFILE_IDS.has(id);
+}
+
+export function loadCustomProfiles() {
+  try {
+    const raw = localStorage.getItem(CUSTOM_PROFILES_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function validateProfile(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, error: 'O JSON precisa ser um objeto de perfil válido.' };
+  }
+  const id = typeof raw.id === 'string' ? raw.id.trim().toLowerCase() : '';
+  if (!/^[a-z0-9-]{2,40}$/.test(id)) {
+    return {
+      ok: false,
+      error: 'O campo "id" deve ter de 2 a 40 caracteres (letras minúsculas, números e hífen).'
+    };
+  }
+  if (BUILTIN_PROFILE_IDS.has(id)) {
+    return {
+      ok: false,
+      error: `O id "${id}" é reservado para o perfil padrão. Escolha outro identificador (ex: trt-sp, tre-rs).`
+    };
+  }
+  const spreadsheetId = typeof raw.spreadsheetId === 'string' ? raw.spreadsheetId.trim() : '';
+  if (!/^[a-zA-Z0-9_-]{20,80}$/.test(spreadsheetId)) {
+    return {
+      ok: false,
+      error: 'O campo "spreadsheetId" é obrigatório e deve ser o ID válido da planilha do Google Sheets.'
+    };
+  }
+
+  const regDef = raw.sheets?.registro;
+  const regGid = regDef && regDef.gid !== undefined && regDef.gid !== null ? Number(regDef.gid) : NaN;
+  if (!Number.isInteger(regGid) || regGid < 0) {
+    return {
+      ok: false,
+      error: 'O campo "sheets.registro.gid" é obrigatório e deve ser um número inteiro (GID da aba Registro).'
+    };
+  }
+
+  const template = window.ESTUDO_PROFILES?.['trt-rs'] || {};
+  const normalizedSheets = {};
+  for (const [key, def] of Object.entries(raw.sheets || {})) {
+    if (!def || typeof def !== 'object') continue;
+    const gid = Number(def.gid);
+    if (!Number.isInteger(gid) || gid < 0) continue;
+    normalizedSheets[key] = {
+      name: typeof def.name === 'string' && def.name.trim() ? def.name : key,
+      gid
+    };
+  }
+  if (!normalizedSheets.registro) {
+    normalizedSheets.registro = {
+      name: raw.sheetName || 'Registro de Questões',
+      gid: regGid
+    };
+  }
+
+  const profile = {
+    id,
+    appTitle: (typeof raw.appTitle === 'string' && raw.appTitle.trim()) || `Painel de Estudo — ${id.toUpperCase()}`,
+    appSubtitle: (typeof raw.appSubtitle === 'string' && raw.appSubtitle.trim()) || 'Controle de Questões por Ciclo',
+    spreadsheetId,
+    sheetName: (typeof raw.sheetName === 'string' && raw.sheetName.trim()) || normalizedSheets.registro.name || 'Registro de Questões',
+    mode: typeof raw.mode === 'string' && raw.mode.trim() ? raw.mode.trim() : (template.mode || 'cycles_matrix'),
+    sheets: normalizedSheets,
+    columns: raw.columns && typeof raw.columns === 'object' ? { ...template.columns, ...raw.columns } : { ...(template.columns || { materia: 1, filtro: 2, bloco: 3 }) },
+    cycles: Array.isArray(raw.cycles) && raw.cycles.length > 0 ? raw.cycles : (template.cycles || []),
+    studyGoal: { ...(template.studyGoal || { startDate: '2026-12-28', targetWeeks: 16, daysPerWeek: 6, hoursPerDay: 3 }), ...(raw.studyGoal || {}) },
+    thresholds: { ...(template.thresholds || { excellent: 90, attention: 80, doubtRateAlert: 12, reviewDaysWarning: 30, reviewDaysUrgent: 60 }), ...(raw.thresholds || {}) },
+    apiBase: (typeof raw.apiBase === 'string' && raw.apiBase.trim()) || template.apiBase || '/api',
+    appsScriptUrl: typeof raw.appsScriptUrl === 'string' ? raw.appsScriptUrl.trim() : ''
+  };
+
+  return { ok: true, profile };
+}
+
+export function saveCustomProfile(profile) {
+  const custom = loadCustomProfiles();
+  custom[profile.id] = profile;
+  localStorage.setItem(CUSTOM_PROFILES_KEY, JSON.stringify(custom));
+  if (window.ESTUDO_PROFILES) {
+    window.ESTUDO_PROFILES[profile.id] = profile;
+  }
+  return custom;
+}
+
+export function removeCustomProfile(id) {
+  if (BUILTIN_PROFILE_IDS.has(id)) return false;
+  const custom = loadCustomProfiles();
+  if (!(id in custom)) return false;
+  delete custom[id];
+  localStorage.setItem(CUSTOM_PROFILES_KEY, JSON.stringify(custom));
+  if (window.ESTUDO_PROFILES) {
+    delete window.ESTUDO_PROFILES[id];
+  }
+  try {
+    if (localStorage.getItem(ACTIVE_PROFILE_KEY) === id) {
+      localStorage.setItem(ACTIVE_PROFILE_KEY, 'trt-rs');
+    }
+  } catch {
+    // ignore
+  }
+  return true;
+}
+
+export function setActiveProfile(id) {
+  localStorage.setItem(ACTIVE_PROFILE_KEY, id);
+}
+
+/* ==================== Leitura e escrita na planilha ==================== */
+
+function buildGidsParam(config) {
+  const sheets = config?.sheets || {};
+  const pairs = [];
+  for (const [key, def] of Object.entries(sheets)) {
+    if (key === 'dashboard') continue;
+    if (def && Number.isInteger(Number(def.gid))) {
+      pairs.push(`${key}:${Number(def.gid)}`);
+    }
+  }
+  return pairs.join(',');
 }
 
 /**
  * Busca todas as abas via /api/sheets (Vercel Function, zero CORS) com fallback automático para CSV direto.
  */
 export async function fetchAllSheetTabs(config) {
-  const apiUrl = `${config.apiBase || '/api'}/sheets?spreadsheetId=${encodeURIComponent(config.spreadsheetId)}`;
+  const gidsParam = buildGidsParam(config);
+  const qs = new URLSearchParams({ spreadsheetId: config.spreadsheetId });
+  if (gidsParam) qs.set('gids', gidsParam);
+  const apiUrl = `${config.apiBase || '/api'}/sheets?${qs.toString()}`;
+
   try {
     const res = await fetch(apiUrl, { cache: 'no-store' });
     if (res.ok) {
@@ -76,12 +314,12 @@ export async function fetchAllSheetTabs(config) {
   }
 
   // Fallback direto: tenta export CSV por GID e gviz/tq para Registro
-  const tabKeys = ['inicio', 'registro', 'controle', 'plano1', 'plano2', 'plano3'];
+  const tabKeys = Object.keys(config.sheets || {}).filter((k) => k !== 'dashboard');
   const tabs = {};
   await Promise.all(
     tabKeys.map(async (k) => {
       const sheetDef = config.sheets[k];
-      if (!sheetDef) return;
+      if (!sheetDef || sheetDef.gid === undefined) return;
       try {
         const res = await fetch(config.exportCsvUrl(sheetDef.gid), { cache: 'no-store' });
         if (res.ok) {
@@ -223,7 +461,7 @@ export function exportRegistroCsv(enrichedItems) {
     }
   }
   downloadFile(
-    `registro-questoes-trt-rs-${new Date().toISOString().slice(0, 10)}.csv`,
+    `registro-questoes-${getActiveProfileId()}-${new Date().toISOString().slice(0, 10)}.csv`,
     '\uFEFF' + lines.join('\n'),
     'text/csv;charset=utf-8'
   );

@@ -1,6 +1,16 @@
 import { APPS_SCRIPT_CODE } from './apps-script-code.js';
 import { formatPct } from './charts.js';
+import { computeStudyGoal, normalizeStudyGoal } from './goal.js';
 import { colIndexToLetter, formatDateBR } from './parser.js';
+import { isBuiltinProfile } from './sync.js';
+
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
 
 export function setupModals(getState, actions) {
   // Fecha modais ao clicar no backdrop ou botão data-close-modal
@@ -48,7 +58,7 @@ export function setupModals(getState, actions) {
     const items = (getState().analytics?.enrichedItems || []).filter((it) => it.sigla === sigla);
     const uniqueFilters = [...new Set(items.map((it) => it.filtro))];
     selFiltro.innerHTML = uniqueFilters
-      .map((f) => `<option value="${f.replace(/"/g, '&quot;')}">${f}</option>`)
+      .map((f) => `<option value="${f.replace(/"/g, '&quot;')}">${escapeHtml(f)}</option>`)
       .join('');
     if (preferredFiltro && uniqueFilters.includes(preferredFiltro)) {
       selFiltro.value = preferredFiltro;
@@ -62,7 +72,7 @@ export function setupModals(getState, actions) {
     );
     const blocos = matching.map((m) => m.bloco);
     selBloco.innerHTML = blocos
-      .map((b) => `<option value="${b}">Bloco ${b}</option>`)
+      .map((b) => `<option value="${escapeHtml(b)}">Bloco ${escapeHtml(b)}</option>`)
       .join('');
     if (preferredBloco && blocos.includes(preferredBloco)) {
       selBloco.value = preferredBloco;
@@ -234,7 +244,54 @@ export function setupModals(getState, actions) {
   });
 
   // =========================================================================
-  // Modal 3: Configurações de Sincronização
+  // Modal 3: Ajustar Meta de Estudo
+  // =========================================================================
+  const formGoal = document.getElementById('form-goal');
+  const inpGoalStart = document.getElementById('goal-start-date');
+  const inpGoalWeeks = document.getElementById('goal-target-weeks');
+  const inpGoalDays = document.getElementById('goal-days-week');
+  const inpGoalHours = document.getElementById('goal-hours-day');
+  const inpGoalMinQ = document.getElementById('goal-min-question');
+
+  function readGoalForm() {
+    return normalizeStudyGoal({
+      startDate: inpGoalStart.value,
+      targetWeeks: inpGoalWeeks.value,
+      daysPerWeek: inpGoalDays.value,
+      hoursPerDay: inpGoalHours.value,
+      minutesPerQuestion: inpGoalMinQ.value
+    });
+  }
+
+  function updateGoalPreview() {
+    const state = getState();
+    const draft = readGoalForm();
+    const preview = computeStudyGoal(state.analytics, draft, state.controle?.semFiltroMap);
+    document.getElementById('goal-preview-end').textContent = preview.timeline.endDateBR;
+    document.getElementById('goal-preview-pace').textContent =
+      `${preview.pace.blocksPerWeek.toFixed(1).replace('.', ',')} bl/sem`;
+    document.getElementById('goal-preview-hours').textContent =
+      `${Math.round(preview.pace.hoursNeeded)}h / ${Math.round(preview.pace.hoursAvailable)}h (${preview.feasibility.label})`;
+  }
+
+  [inpGoalStart, inpGoalWeeks, inpGoalDays, inpGoalHours, inpGoalMinQ].forEach((el) => {
+    el?.addEventListener('input', updateGoalPreview);
+    el?.addEventListener('change', updateGoalPreview);
+  });
+
+  formGoal?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    actions.saveGoal(readGoalForm());
+    closeModal('modal-goal');
+  });
+
+  document.getElementById('btn-goal-reset')?.addEventListener('click', () => {
+    actions.resetGoal();
+    closeModal('modal-goal');
+  });
+
+  // =========================================================================
+  // Modal 4: Configurações de Sincronização & Perfis
   // =========================================================================
   document.getElementById('apps-script-preview').textContent = APPS_SCRIPT_CODE;
 
@@ -269,6 +326,89 @@ export function setupModals(getState, actions) {
     }
   });
 
+  function renderProfilesList() {
+    const container = document.getElementById('profiles-list');
+    if (!container) return;
+    const profiles = Object.values(window.ESTUDO_PROFILES || {});
+    const activeId = window.ESTUDO_CONFIG?.id;
+
+    container.innerHTML = profiles
+      .map((p) => {
+        const isActive = p.id === activeId;
+        const builtin = isBuiltinProfile(p.id);
+        return `
+          <div class="profile-row ${isActive ? 'is-active' : ''}">
+            <div class="profile-row-info">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <strong>${escapeHtml(p.appTitle || p.id)}</strong>
+                <code style="font-size:0.75rem;">${escapeHtml(p.id)}</code>
+                ${isActive ? '<span class="badge badge-success">Ativo</span>' : ''}
+                ${builtin ? '<span class="badge badge-neutral">Padrão</span>' : ''}
+              </div>
+              <small class="field-hint">Planilha: <code>${escapeHtml((p.spreadsheetId || '').slice(0, 18))}…</code> · Modo: ${escapeHtml(p.mode || 'cycles_matrix')}</small>
+            </div>
+            <div class="profile-row-actions">
+              ${!isActive ? `<button type="button" class="btn btn-secondary btn-xs" data-open-profile="${escapeHtml(p.id)}">Abrir</button>` : ''}
+              ${!builtin ? `<button type="button" class="btn btn-danger-ghost btn-xs" data-remove-profile="${escapeHtml(p.id)}">Remover</button>` : ''}
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+
+    container.querySelectorAll('[data-open-profile]').forEach((btn) => {
+      btn.addEventListener('click', () => actions.switchProfile(btn.dataset.openProfile));
+    });
+    container.querySelectorAll('[data-remove-profile]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        actions.deleteProfile(btn.dataset.removeProfile);
+        renderProfilesList();
+      });
+    });
+  }
+
+  document.getElementById('btn-copy-profile-json')?.addEventListener('click', async () => {
+    const cfg = window.ESTUDO_CONFIG;
+    const exportObj = {
+      id: `${cfg.id}-copia`,
+      appTitle: cfg.appTitle,
+      appSubtitle: cfg.appSubtitle,
+      spreadsheetId: cfg.spreadsheetId,
+      sheetName: cfg.sheetName,
+      mode: cfg.mode || 'cycles_matrix',
+      sheets: cfg.sheets,
+      columns: cfg.columns,
+      cycles: cfg.cycles,
+      studyGoal: cfg.studyGoal,
+      thresholds: cfg.thresholds,
+      apiBase: cfg.apiBase || '/api',
+      appsScriptUrl: ''
+    };
+    const json = JSON.stringify(exportObj, null, 2);
+    try {
+      await navigator.clipboard.writeText(json);
+      actions.toast('JSON do perfil atual copiado! Altere id, spreadsheetId e gids para criar um novo.', 'success');
+    } catch {
+      document.getElementById('profile-import-json').value = json;
+      actions.toast('JSON preenchido no campo abaixo para você copiar ou editar.', 'info');
+    }
+  });
+
+  document.getElementById('btn-import-profile')?.addEventListener('click', () => {
+    const textarea = document.getElementById('profile-import-json');
+    const rawText = (textarea?.value || '').trim();
+    if (!rawText) {
+      actions.toast('Cole o JSON do perfil antes de adicionar.', 'warning');
+      return;
+    }
+    try {
+      const parsed = JSON.parse(rawText);
+      actions.importProfile(parsed);
+    } catch (err) {
+      actions.toast(`JSON inválido: ${err instanceof Error ? err.message : 'verifique a sintaxe'}`, 'danger');
+    }
+  });
+
   document.getElementById('btn-export-csv').addEventListener('click', () => actions.exportCsv());
   document.getElementById('btn-discard-pending').addEventListener('click', () => {
     actions.discardPending();
@@ -283,7 +423,7 @@ export function setupModals(getState, actions) {
       if (items.length === 0) return;
 
       selMateria.innerHTML = subjects
-        .map((s) => `<option value="${s.sigla}">${s.sigla} — ${s.materia}</option>`)
+        .map((s) => `<option value="${escapeHtml(s.sigla)}">${escapeHtml(s.sigla)} — ${escapeHtml(s.materia)}</option>`)
         .join('');
 
       const target = rowNumber ? items.find((it) => it.rowNumber === rowNumber) : items[0];
@@ -309,8 +449,23 @@ export function setupModals(getState, actions) {
       openModal('modal-plan');
     },
 
+    openGoalModal() {
+      const g = normalizeStudyGoal(window.ESTUDO_CONFIG?.studyGoal);
+      inpGoalStart.value = g.startDate;
+      inpGoalWeeks.value = g.targetWeeks;
+      inpGoalDays.value = g.daysPerWeek;
+      inpGoalHours.value = g.hoursPerDay;
+      inpGoalMinQ.value = g.minutesPerQuestion;
+      updateGoalPreview();
+      openModal('modal-goal');
+      setTimeout(() => inpGoalWeeks.focus(), 60);
+    },
+
     openSettingsModal() {
       const state = getState();
+      const profileLabel = document.getElementById('settings-profile-label');
+      if (profileLabel) profileLabel.textContent = window.ESTUDO_CONFIG?.id || 'trt-rs';
+
       document.getElementById('settings-script-url').value = state.settings.appsScriptUrl || '';
       document.getElementById('settings-secret').value = state.settings.secret || '';
 
@@ -331,6 +486,7 @@ export function setupModals(getState, actions) {
         discardBtn.classList.add('hidden');
       }
 
+      renderProfilesList();
       openModal('modal-settings');
     }
   };
