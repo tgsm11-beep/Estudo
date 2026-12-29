@@ -13,11 +13,13 @@ import {
   parseControlePorBloco,
   parseInicio,
   parsePlanoDeEstudos,
-  parseRegistro
+  parseRegistro,
+  scanCsvTabsForErrors
 } from './parser.js';
 import {
   authenticateStudentToken,
   callSyllabusAction,
+  checkRemoteSheetHealth,
   clearAllPendingOps,
   clearPendingSyllabusOps,
   clearStudentSession,
@@ -45,6 +47,7 @@ import {
   removeCustomProfile,
   removePendingOp,
   removePendingSyllabusOp,
+  repairRemoteSheetHealth,
   resetStudyGoal,
   saveCustomProfile,
   saveEmailPrefs,
@@ -277,7 +280,8 @@ function updateHeaderIndicators() {
 
   const footerStudent = document.getElementById('footer-student');
   if (footerStudent) {
-    footerStudent.textContent = state.studentName ? `Mentorando: ${state.studentName}` : 'Mentorando: —';
+    const studentPrefix = config.id === 'trt-rs' ? 'Mentorando' : 'Estudante';
+    footerStudent.textContent = state.studentName ? `${studentPrefix}: ${state.studentName}` : `${studentPrefix}: —`;
   }
   if (state.fetchedAt) {
     const dt = new Date(state.fetchedAt);
@@ -566,16 +570,21 @@ const actions = {
   },
 
   async _runSyllabusMutation(action, payload, label, successFallback) {
+    const activeStructureMode = normalizeStudyGoal(config.studyGoal).structureMode;
+    const enrichedPayload = {
+      structureMode: activeStructureMode,
+      ...(payload || {})
+    };
     const canRemote = Boolean(state.writeConfiguredServer || state.settings?.appsScriptUrl);
     if (!canRemote) {
-      state.pendingSyllabusOps = enqueuePendingSyllabusOp({ action, payload, label }, config.id);
+      state.pendingSyllabusOps = enqueuePendingSyllabusOp({ action, payload: enrichedPayload, label }, config.id);
       recomputeAndRender();
       toast('Alteração salva localmente! Conecte o Apps Script para sincronizar com a planilha.', 'warning');
       return { ok: true, syncedRemote: false };
     }
 
     try {
-      const res = await callSyllabusAction(action, payload, config, state.settings);
+      const res = await callSyllabusAction(action, enrichedPayload, config, state.settings);
       if (res && res.ok === false && res.code === 'HAS_HISTORY') {
         toast(res.error || 'Este item possui histórico de questões.', 'warning');
         return res;
@@ -939,7 +948,7 @@ const actions = {
     const canRemote = Boolean(state.writeConfiguredServer || state.settings?.appsScriptUrl);
     if (!canRemote) {
       modals.openSettingsModal();
-      toast('Conecte a URL do Apps Script (v6) em "⚙ Sincronização" para criar a aba Legenda_Blocos na planilha.', 'warning');
+      toast('Conecte a URL do Apps Script (v7) em "⚙ Sincronização" para criar a aba Legenda_Blocos na planilha.', 'warning');
       return null;
     }
     try {
@@ -948,7 +957,64 @@ const actions = {
       return res;
     } catch (err) {
       toast(
-        err instanceof Error ? err.message : 'Erro ao criar aba Legenda_Blocos na planilha (verifique Apps Script v6).',
+        err instanceof Error ? err.message : 'Erro ao criar aba Legenda_Blocos na planilha (verifique Apps Script v7).',
+        'danger'
+      );
+      return null;
+    }
+  },
+
+  async checkSheetHealth() {
+    const canRemote = Boolean(state.writeConfiguredServer || state.settings?.appsScriptUrl);
+    if (canRemote) {
+      try {
+        const remote = await checkRemoteSheetHealth(config, state.settings);
+        toast(
+          remote.summary || (remote.healthy ? 'Planilha saudável!' : 'Erros de fórmula encontrados.'),
+          remote.healthy ? 'success' : 'warning'
+        );
+        return { ...remote, source: 'apps_script', canRepair: true };
+      } catch (err) {
+        // Fallback automático para varredura CSV quando Apps Script ainda está em versão anterior à v7
+        const csvReport = scanCsvTabsForErrors(state.rawTabs, config.sheets);
+        const note = err instanceof Error ? err.message : 'Apps Script indisponível';
+        toast(
+          `${csvReport.summary} (Aviso remoto: ${note})`,
+          csvReport.healthy ? 'info' : 'warning'
+        );
+        return { ...csvReport, remoteNotice: note, canRepair: false };
+      }
+    }
+
+    const csvReport = scanCsvTabsForErrors(state.rawTabs, config.sheets);
+    toast(csvReport.summary, csvReport.healthy ? 'success' : 'warning');
+    return { ...csvReport, canRepair: false };
+  },
+
+  async repairSheetHealth() {
+    const canRemote = Boolean(state.writeConfiguredServer || state.settings?.appsScriptUrl);
+    if (!canRemote) {
+      toast('Conecte o Apps Script (v7) em "⚙ Sincronização" para corrigir fórmulas automaticamente.', 'warning');
+      return null;
+    }
+
+    try {
+      const goal = normalizeStudyGoal(config.studyGoal);
+      const examTitle = String(config.appTitle || '')
+        .replace(/^Painel de Estudo\s*[—–-]\s*/i, '')
+        .trim();
+      const res = await repairRemoteSheetHealth(config, state.settings, {
+        structureMode: goal.structureMode,
+        examTitle,
+        studentName: state.studentName || config.studentName || ''
+      });
+      await loadData({ silent: false }).catch(() => {});
+      actions._refreshGoalLinkedViews();
+      toast(res.message || 'Fórmulas reparadas e Controle por Bloco ressincronizado!', 'success');
+      return { ...res, source: 'apps_script', canRepair: true };
+    } catch (err) {
+      toast(
+        err instanceof Error ? err.message : 'Erro ao reparar fórmulas (verifique se o Apps Script v7 está implantado).',
         'danger'
       );
       return null;

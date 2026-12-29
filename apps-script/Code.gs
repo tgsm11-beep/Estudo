@@ -23,6 +23,8 @@ var ACCESS_SHEET_NAME = 'Acessos'; // Aba opcional com colunas: studentToken, st
 var HOURS_LOG_SHEET_NAME = 'Log de Horas';
 var HOURS_LOG_HEADERS = ['Data', 'Matéria', 'Conteúdo Trabalhado', 'Tipo', 'Minutos', 'Horas', 'Observação', 'CriadoEm'];
 var BLOCKS_LEGEND_SHEET_NAME = 'Legenda_Blocos';
+var CONTROLE_SHEET_NAME = 'Controle por Bloco';
+var SHEET_ERROR_TOKEN_RE = /^#(ERROR!|REF!|DIV\/0!|VALUE!|N\/A|NAME\?|NUM!|NULL!|LOADING\.\.\.)$/i;
 
 var CYCLE_BLOCKS = [
   { num: 1,  startCol: 5  }, // F..K (escreve F..I, preserva J=Total e K=Apr.%)
@@ -32,7 +34,7 @@ var CYCLE_BLOCKS = [
   { num: 5,  startCol: 33 }, // AH..AM
   { num: 6,  startCol: 40 }, // AO..AT
   { num: 7,  startCol: 47 }, // AV..BA
-  { num: 8,  startCol: 54 }, // BC..BF
+  { num: 8,  startCol: 54 }, // BC..BH
   { num: 9,  startCol: 61 }, // BJ..BO
   { num: 10, startCol: 68 }  // BQ..BV
 ];
@@ -70,6 +72,18 @@ function doGet(e) {
       return jsonResponse(readHoursLog_(hoursSs));
     }
 
+    if (action === 'checkSheetHealth') {
+      var healthAuth = authorizeStudentRequest_(params, masterSs, 'checkSheetHealth');
+      if (!healthAuth.ok) return jsonResponse(healthAuth);
+
+      var healthSsId =
+        String(params.spreadsheetId || '').trim() ||
+        (healthAuth.entry && !healthAuth.isAdmin && healthAuth.entry.spreadsheetId) ||
+        resolveSpreadsheetId_();
+      var healthSs = SpreadsheetApp.openById(healthSsId);
+      return jsonResponse(checkSheetHealth_(healthSs, params));
+    }
+
     var isReadRequest =
       action === 'read' ||
       Boolean(params.spreadsheetId) ||
@@ -105,7 +119,7 @@ function doGet(e) {
     var dir = loadAccessDirectory_(masterSs);
     return jsonResponse({
       ok: true,
-      service: 'Painel de Estudo (Apps Script v6)',
+      service: 'Painel de Estudo (Apps Script v7)',
       authRequired: dir.authConfigured,
       features: [
         'write',
@@ -115,7 +129,8 @@ function doGet(e) {
         'hours_log',
         'syllabus_editor',
         'sheet_structure',
-        'blocks_legend'
+        'blocks_legend',
+        'sheet_health'
       ],
       timestamp: new Date().toISOString()
     });
@@ -248,6 +263,14 @@ function doPost(e) {
       return jsonResponse(createBlocksLegendSheet_(ss, payload));
     }
 
+    if (action === 'checkSheetHealth') {
+      return jsonResponse(checkSheetHealth_(ss, payload));
+    }
+
+    if (action === 'repairSheetHealth') {
+      return jsonResponse(repairSheetHealth_(ss, payload));
+    }
+
     if (action === 'ping') {
       return jsonResponse({
         ok: true,
@@ -262,7 +285,8 @@ function doPost(e) {
           'hours_log',
           'syllabus_editor',
           'sheet_structure',
-          'blocks_legend'
+          'blocks_legend',
+          'sheet_health'
         ],
         message: 'Conexão verificada com sucesso!'
       });
@@ -1050,13 +1074,46 @@ function removerTriggerDiarioEstudo() {
 
 /* ============================================================================
    Criação de nova planilha clonando o modelo pelo Drive (ação: createStudy)
+   - Limpa matérias, tópicos, blocos e lançamentos antigos em Registro e Controle
+   - Atualiza cabeçalhos/títulos/notas removendo marcas residuais de tribunal
+   - Mantém formatação, validações e a área protegida BX:CF 100% intacta
    ============================================================================ */
+
+function scrubResidualTribunalText_(text, examTitle, studentName) {
+  var s = String(text || '');
+  if (!s) return s;
+  var out = s;
+  if (/trteiros/i.test(out)) {
+    out = out.replace(/trteiros/gi, examTitle || 'Painel de Estudo');
+  }
+  if (/ajaj\s*\+\s*tjaa/i.test(out)) {
+    out = out.replace(/ajaj\s*\+\s*tjaa/gi, (examTitle || 'Estudo').toUpperCase());
+  }
+  if (studentName && /j[eé]ssica\s+menezes(\s+da\s+costa)?/i.test(out)) {
+    out = out.replace(/j[eé]ssica\s+menezes(\s+da\s+costa)?/gi, studentName);
+  }
+  return out;
+}
 
 function createStudy_(payload) {
   payload = payload || {};
   var spec = payload.spec && typeof payload.spec === 'object' ? payload.spec : payload;
   var studentName = String(spec.studentName || 'Estudante').trim();
   var examTitle = String(spec.examTitle || 'Novo Estudo').trim();
+  var profileId = String(spec.profileId || payload.profileId || '').trim().toLowerCase();
+  var isTrtRs = profileId === 'trt-rs';
+  var rawMode = String(spec.structureMode || spec.blocksMode || 'abc').trim().toLowerCase();
+  var structureMode =
+    rawMode === 'enxuto' || rawMode === 'single' || rawMode === '1' ? 'enxuto' : 'completo';
+  var rawMin = Number(
+    spec.blockMinutes != null
+      ? spec.blockMinutes
+      : spec.minutesPerBlock != null
+        ? spec.minutesPerBlock
+        : 75
+  );
+  var blockMinutes = !isNaN(rawMin) && rawMin > 0 ? Math.max(15, Math.min(240, Math.round(rawMin))) : 75;
+
   var title = String(
     spec.spreadsheetTitle || (studentName + ' - ' + examTitle + ' - Controle de Resultados')
   ).trim();
@@ -1067,7 +1124,7 @@ function createStudy_(payload) {
       resolveSpreadsheetId_()
   ).trim();
 
-  // 1) Clona a planilha modelo pelo Google Drive (preserva layout, gráficos e fórmulas)
+  // 1) Clona a planilha modelo pelo Google Drive (preserva layout, gráficos e formatação)
   var templateFile = DriveApp.getFileById(templateId);
   var copiedFile = templateFile.makeCopy(title);
 
@@ -1084,20 +1141,77 @@ function createStudy_(payload) {
 
   var ss = SpreadsheetApp.openById(copiedFile.getId());
 
-  // 3) Atualiza cabeçalho do estudante na aba Início (sem tocar em fórmulas)
+  // Salva metadados de estrutura do novo perfil
+  try {
+    PropertiesService.getScriptProperties().setProperty(
+      'SHEET_STRUCTURE_' + ss.getId(),
+      JSON.stringify({
+        structureMode: structureMode,
+        blockMinutes: blockMinutes,
+        examTitle: examTitle,
+        profileId: profileId,
+        updatedAt: new Date().toISOString()
+      })
+    );
+  } catch (_) {}
+
+  // 3) Atualiza cabeçalho do estudante e remove textos residuais de tribunal na aba Início
   var inicioSheet = ss.getSheetByName('Início');
   if (inicioSheet) {
-    updateInicioMeta_(inicioSheet, studentName, examTitle, spec.endDateBR || '');
+    updateInicioMeta_(inicioSheet, studentName, examTitle, spec.endDateBR || '', isTrtRs);
   }
 
-  // 4) Limpa APENAS os lançamentos antigos dos 10 ciclos em "Registro de Questões"
-  //    (colunas Data, Acertos Seguros, Com Dúvida e Erros; preserva 100% das fórmulas Total e Apr. %)
+  // 4) Reset limpo em "Registro de Questões" (limpa matérias, tópicos, blocos e ciclos antigos
+  //    em B5:D e F5:BV; atualiza B3; preserva formatação, validações e 100% da área BX:CF)
   var regSheet = ss.getSheetByName(DEFAULT_SHEET_NAME);
+  var populatedTopics = 0;
   if (regSheet) {
-    clearRegistroEntries_(regSheet);
+    resetRegistroForNewStudy_(regSheet, examTitle, studentName, isTrtRs);
+
+    // Se o wizard enviou matérias/tópicos do edital (PDF ou texto), já popula a partir da linha 5
+    if (Array.isArray(spec.subjects) && spec.subjects.length > 0) {
+      var flatItems = [];
+      for (var si = 0; si < spec.subjects.length; si++) {
+        var subj = spec.subjects[si] || {};
+        var sName = String(subj.materia || '').trim();
+        var sSigla = String(subj.sigla || '').trim().toUpperCase();
+        var sTopics = Array.isArray(subj.topics) ? subj.topics : [];
+        if (!sName || sTopics.length === 0) continue;
+        for (var ti = 0; ti < sTopics.length; ti++) {
+          var tName = String(sTopics[ti] || '').trim();
+          if (!tName) continue;
+          flatItems.push({
+            materia: sName,
+            sigla: sSigla,
+            topico: tName,
+            blocos: structureMode === 'enxuto' ? ['A'] : ['A', 'B', 'C']
+          });
+        }
+      }
+      if (flatItems.length > 0) {
+        var addRes = addSyllabusItemsLocked_(
+          ss,
+          flatItems,
+          regSheet.getName(),
+          structureMode === 'enxuto' ? 'single' : 'abc'
+        );
+        populatedTopics = addRes && addRes.addedTopics ? addRes.addedTopics : 0;
+      }
+    }
   }
 
-  // 5) Limpa APENAS os lançamentos antigos das abas "Plano de Estudos" (preserva fórmulas Status)
+  // 5) Sincroniza "Controle por Bloco", atualiza títulos/nota neutra, reancora gráficos
+  //    e zera/revincula contadores em "Início" e "Análise p/ (Dashboard)"
+  syncControlePorBloco_(ss, {
+    structureMode: structureMode,
+    examTitle: examTitle,
+    studentName: studentName,
+    profileId: profileId,
+    isTrtRs: isTrtRs,
+    sheetName: DEFAULT_SHEET_NAME
+  });
+
+  // 6) Limpa lançamentos antigos das abas "Plano de Estudos" (preserva fórmulas Status)
   //    e preenche o novo cronograma caso spec.planWeeks tenha sido enviado
   var planWeeksByNum = {};
   if (Array.isArray(spec.planWeeks)) {
@@ -1126,6 +1240,9 @@ function createStudy_(payload) {
       sheetsMeta.dashboard = { name: rawName, gid: sh.getSheetId() };
     } else if (norm.indexOf('PLANO DE ESTUDOS') === 0) {
       clearAndFillPlanoSheet_(sh, planWeeksByNum);
+      if (!isTrtRs) {
+        scrubHeaderRows_(sh, 3, Math.min(20, sh.getLastColumn() || 12), examTitle, studentName);
+      }
       if (trimmed.indexOf('(1/3)') !== -1) sheetsMeta.plano1 = { name: rawName, gid: sh.getSheetId() };
       else if (trimmed.indexOf('(2/3)') !== -1) sheetsMeta.plano2 = { name: rawName, gid: sh.getSheetId() };
       else if (trimmed.indexOf('(3/3)') !== -1) sheetsMeta.plano3 = { name: rawName, gid: sh.getSheetId() };
@@ -1140,6 +1257,9 @@ function createStudy_(payload) {
     spreadsheetUrl: ss.getUrl(),
     spreadsheetTitle: ss.getName(),
     sharedPublicRead: sharedOk,
+    structureMode: structureMode,
+    blockMinutes: blockMinutes,
+    populatedTopics: populatedTopics,
     sheets: sheetsMeta
   };
 }
@@ -1153,7 +1273,26 @@ function normalizeSheetKey_(str) {
     .toUpperCase();
 }
 
-function updateInicioMeta_(sheet, studentName, examTitle, examDate) {
+function scrubHeaderRows_(sheet, maxRows, maxCols, examTitle, studentName) {
+  var rCount = Math.min(maxRows, Math.max(1, sheet.getLastRow() || maxRows));
+  var cCount = Math.min(maxCols, Math.max(1, sheet.getLastColumn() || maxCols));
+  var range = sheet.getRange(1, 1, rCount, cCount);
+  var vals = range.getDisplayValues();
+  var forms = range.getFormulas();
+  for (var r = 0; r < rCount; r++) {
+    for (var c = 0; c < cCount; c++) {
+      if (forms[r][c]) continue;
+      var txt = String(vals[r][c] || '');
+      if (!txt) continue;
+      var cleaned = scrubResidualTribunalText_(txt, examTitle, studentName);
+      if (cleaned !== txt) {
+        sheet.getRange(r + 1, c + 1).setValue(cleaned);
+      }
+    }
+  }
+}
+
+function updateInicioMeta_(sheet, studentName, examTitle, examDate, isTrtRs) {
   var maxR = Math.min(30, sheet.getLastRow() || 15);
   var maxC = Math.min(15, sheet.getLastColumn() || 8);
   var range = sheet.getRange(1, 1, maxR, maxC);
@@ -1169,7 +1308,7 @@ function updateInicioMeta_(sheet, studentName, examTitle, examDate) {
       if (labelCell.isPartOfMerge && labelCell.isPartOfMerge()) {
         var merges = labelCell.getMergedRanges();
         if (merges && merges.length > 0) {
-          startCol0 = Math.max(startCol0, merges[0].getLastColumn()); // getLastColumn() é 1-based -> próximo índice 0-based
+          startCol0 = Math.max(startCol0, merges[0].getLastColumn());
         }
       }
     } catch (_) {}
@@ -1198,16 +1337,55 @@ function updateInicioMeta_(sheet, studentName, examTitle, examDate) {
 
   for (var r = 0; r < maxR; r++) {
     for (var c = 0; c < maxC; c++) {
-      var norm = normalizeSheetKey_(values[r][c]);
+      if (formulas[r][c]) continue;
+      var rawVal = String(values[r][c] || '');
+      var norm = normalizeSheetKey_(rawVal);
       if (!norm) continue;
-      if (norm.indexOf('NOME DO MENTORANDO') === 0) {
+
+      if (norm.indexOf('NOME DO MENTORANDO') === 0 || norm.indexOf('MENTORANDO:') === 0) {
+        if (!isTrtRs && norm.indexOf('NOME DO MENTORANDO') === 0) {
+          sheet.getRange(r + 1, c + 1).setValue('ESTUDANTE:');
+        }
         writeNextEditable(r, c, studentName);
       } else if (norm.indexOf('CONCURSO:') === 0) {
         writeNextEditable(r, c, examTitle);
       } else if (examDate && norm.indexOf('DATA DA SUA PROVA') === 0) {
         writeNextEditable(r, c, examDate);
+      } else if (!isTrtRs && norm.indexOf('CONTROLE DE RESULTADOS') === 0) {
+        sheet.getRange(r + 1, c + 1).setValue('Controle de Resultados — ' + examTitle);
+      } else if (!isTrtRs) {
+        var scrubbed = scrubResidualTribunalText_(rawVal, examTitle, studentName);
+        if (scrubbed !== rawVal) {
+          sheet.getRange(r + 1, c + 1).setValue(scrubbed);
+        }
       }
     }
+  }
+}
+
+function resetRegistroForNewStudy_(regSheet, examTitle, studentName, isTrtRs) {
+  // Atualiza título da aba (B3) e limpa resíduos de tribunal no cabeçalho (A1:E4)
+  var headerTitle = 'Registro de Questões | ' + String(examTitle || 'ESTUDO').trim().toUpperCase();
+  regSheet.getRange(3, 2).setValue(headerTitle);
+
+  if (!isTrtRs) {
+    var a1 = String(regSheet.getRange(1, 1).getDisplayValue() || '').trim();
+    if (/^bom\s+daa$/i.test(a1)) {
+      regSheet.getRange(1, 1).clearContent();
+    }
+    scrubHeaderRows_(regSheet, 4, 5, examTitle, studentName);
+  }
+
+  // Limpa completamente matérias, tópicos, blocos (B5:D) e ciclos/fórmulas antigos (F5:BV)
+  // NUNCA chama deleteRow() e NUNCA toca na área protegida BX:CF (col >= 75)
+  var lastRow = regSheet.getLastRow();
+  if (lastRow < 5) return;
+
+  var numRows = lastRow - 4;
+  var maxCycleCol = Math.min(74, Math.max(4, regSheet.getLastColumn())); // estritamente <= BV (col 74)
+  regSheet.getRange(5, 2, numRows, 3).clearContent(); // B5:D{lastRow}
+  if (maxCycleCol >= 6) {
+    regSheet.getRange(5, 6, numRows, maxCycleCol - 5).clearContent(); // F5:BV{lastRow}
   }
 }
 
@@ -1215,11 +1393,12 @@ function clearRegistroEntries_(regSheet) {
   var lastRow = regSheet.getLastRow();
   if (lastRow < 5) return;
 
+  var cycleCols = detectCycleColumns_(regSheet);
   var ranges = [];
-  for (var i = 0; i < CYCLE_BLOCKS.length; i++) {
-    var sc = CYCLE_BLOCKS[i].startCol;
-    var startL = colIndexToLetter_(sc);
-    var endL = colIndexToLetter_(sc + 3); // Apenas Data, Seguros, Com dúvida e Erros
+  for (var i = 0; i < cycleCols.length; i++) {
+    var c = cycleCols[i];
+    var startL = colIndexToLetter_(c.dateCol);
+    var endL = colIndexToLetter_(c.errCol); // Apenas Data, Seguros, Com dúvida e Erros
     ranges.push(startL + '5:' + endL + lastRow);
   }
   if (ranges.length > 0) {
@@ -1657,15 +1836,24 @@ function formatSubjectCell_(materia, sigla) {
   return cleanSigla ? cleanName + ' [' + cleanSigla + ']' : cleanName;
 }
 
-function rowHasCycleHistory_(rowValues) {
-  for (var c = 0; c < CYCLE_BLOCKS.length; c++) {
-    var sc = CYCLE_BLOCKS[c].startCol;
-    if (sc >= rowValues.length) break;
+function rowHasCycleHistory_(rowValues, optCycleCols) {
+  var cycles = optCycleCols || CYCLE_BLOCKS;
+  for (var c = 0; c < cycles.length; c++) {
+    var cd = cycles[c];
+    var dCol = cd.dateCol != null ? cd.dateCol : cd.startCol;
+    var sCol = cd.segCol != null ? cd.segCol : cd.startCol + 1;
+    var uCol = cd.duvCol != null ? cd.duvCol : cd.startCol + 2;
+    var eCol = cd.errCol != null ? cd.errCol : cd.startCol + 3;
+    if (dCol >= rowValues.length) break;
+    var v0 = String(rowValues[dCol] || '').trim();
+    var v1 = String(rowValues[sCol] || '').trim();
+    var v2 = String(rowValues[uCol] || '').trim();
+    var v3 = String(rowValues[eCol] || '').trim();
     if (
-      String(rowValues[sc] || '').trim() ||
-      String(rowValues[sc + 1] || '').trim() ||
-      String(rowValues[sc + 2] || '').trim() ||
-      String(rowValues[sc + 3] || '').trim()
+      (v0 && !isSheetErrorToken_(v0)) ||
+      (v1 && !isSheetErrorToken_(v1)) ||
+      (v2 && !isSheetErrorToken_(v2)) ||
+      (v3 && !isSheetErrorToken_(v3))
     ) {
       return true;
     }
@@ -1677,6 +1865,7 @@ function scanRegistroRows_(sheet) {
   var lastRow = Math.max(4, sheet.getLastRow());
   var maxCols = Math.min(74, Math.max(4, sheet.getLastColumn())); // estritamente A..BV (nunca lê/altera BX:CF)
   var values = lastRow >= 5 ? sheet.getRange(5, 1, lastRow - 4, maxCols).getDisplayValues() : [];
+  var cycleCols = detectCycleColumns_(sheet);
 
   var rowsMeta = [];
   var existingTopicKeys = {};
@@ -1721,7 +1910,7 @@ function scanRegistroRows_(sheet) {
     var isSubjectHeaderOnly = Boolean(matCell && !fltCell && !blkCell);
     var isDataRow = Boolean(blkCell && currentSubjectKey && currentTopicKey);
     var blocoLetter = isDataRow ? normalizeBlocoLetter_(blkCell) : '';
-    var hasHistory = isDataRow ? rowHasCycleHistory_(r) : false;
+    var hasHistory = isDataRow ? rowHasCycleHistory_(r, cycleCols) : false;
 
     if (isDataRow) {
       var tk = currentSubjectKey + '::' + currentTopicKey;
@@ -1760,41 +1949,328 @@ function scanRegistroRows_(sheet) {
   };
 }
 
-function ensureCycleFormulasForRows_(sheet, startRow, numRows) {
-  if (numRows <= 0) return;
-  for (var c = 0; c < CYCLE_BLOCKS.length; c++) {
-    var sc = CYCLE_BLOCKS[c].startCol; // 0-based (ex.: 5 = F)
-    var segL = colIndexToLetter_(sc + 1);
-    var duvL = colIndexToLetter_(sc + 2);
-    var errL = colIndexToLetter_(sc + 3);
-    var totL = colIndexToLetter_(sc + 4);
-    var totCol1 = sc + 5; // 1-based (ex.: 10 = J), estritamente dentro de F:BV
+function isSheetErrorToken_(val) {
+  return SHEET_ERROR_TOKEN_RE.test(String(val || '').trim());
+}
 
-    var targetRange = sheet.getRange(startRow, totCol1, numRows, 2);
-    var existingFormulas = targetRange.getFormulas();
-    var needsWrite = false;
-    var nextFormulas = [];
+function getFormulaArgSep_(ss) {
+  var locale = '';
+  try {
+    locale = String((ss && ss.getSpreadsheetLocale ? ss.getSpreadsheetLocale() : '') || '').toLowerCase();
+  } catch (_) {}
+  // Locales com vírgula decimal (como pt_BR) exigem ';' entre argumentos de fórmula no Google Sheets
+  if (!locale || /^(pt|es|fr|de|it|nl|pl|ru|tr|sv|no|da|fi|cs|sk|hu|ro|bg|hr|sl|el|uk|vi|id|ca)/i.test(locale)) {
+    return ';';
+  }
+  return ',';
+}
 
-    for (var i = 0; i < numRows; i++) {
-      var rNum = startRow + i;
-      var fTot = existingFormulas[i][0];
-      var fApr = existingFormulas[i][1];
-      if (!fTot) {
-        // Apps Script setFormulas usa vírgula em sintaxe inglesa (independente do locale da planilha)
-        fTot = '=IF(COUNTA(' + segL + rNum + ':' + errL + rNum + ')=0,"",SUM(' + segL + rNum + ':' + errL + rNum + '))';
-        needsWrite = true;
+/**
+ * Detecta dinamicamente as colunas de cada ciclo a partir da linha 4 de "Registro de Questões"
+ * (estritamente dentro de A..BV, nunca lendo/alterando BX:CF).
+ */
+function detectCycleColumns_(sheet) {
+  var fallback = [];
+  for (var f = 0; f < CYCLE_BLOCKS.length; f++) {
+    var sc0 = CYCLE_BLOCKS[f].startCol;
+    fallback.push({
+      num: CYCLE_BLOCKS[f].num,
+      dateCol: sc0,
+      segCol: sc0 + 1,
+      duvCol: sc0 + 2,
+      errCol: sc0 + 3,
+      totCol: sc0 + 4,
+      aprCol: sc0 + 5
+    });
+  }
+  if (!sheet || !sheet.getRange) return fallback;
+
+  try {
+    var maxCol = Math.min(74, Math.max(11, sheet.getLastColumn() || 74)); // estritamente <= BV
+    var headerRow = sheet.getRange(4, 1, 1, maxCol).getDisplayValues()[0] || [];
+    var detected = [];
+
+    for (var col = 4; col <= maxCol - 6; col++) {
+      var h0 = normalizeSheetKey_(headerRow[col]);
+      if (h0 !== 'DATA') continue;
+
+      var segCol = -1;
+      var duvCol = -1;
+      var errCol = -1;
+      var totCol = -1;
+      var aprCol = -1;
+
+      for (var k = 1; k <= 6 && col + k < maxCol; k++) {
+        var hk = normalizeSheetKey_(headerRow[col + k]);
+        if (!hk) continue;
+        if (segCol === -1 && (hk.indexOf('SEGURO') !== -1 || (hk.indexOf('ACERTO') !== -1 && hk.indexOf('DUVIDA') === -1))) {
+          segCol = col + k;
+        } else if (duvCol === -1 && hk.indexOf('DUVIDA') !== -1) {
+          duvCol = col + k;
+        } else if (errCol === -1 && hk.indexOf('ERRO') !== -1) {
+          errCol = col + k;
+        } else if (totCol === -1 && hk.indexOf('TOTAL') !== -1) {
+          totCol = col + k;
+        } else if (aprCol === -1 && (hk.indexOf('APR') !== -1 || hk.indexOf('%') !== -1)) {
+          aprCol = col + k;
+        }
       }
-      if (!fApr) {
-        fApr = '=IF(' + totL + rNum + '="","",IF(' + totL + rNum + '=0,0,((' + segL + rNum + '+' + duvL + rNum + ')/' + totL + rNum + ')*100))';
-        needsWrite = true;
+
+      if (segCol !== -1 && duvCol !== -1 && errCol !== -1 && totCol !== -1 && aprCol !== -1) {
+        detected.push({
+          num: detected.length + 1,
+          dateCol: col,
+          segCol: segCol,
+          duvCol: duvCol,
+          errCol: errCol,
+          totCol: totCol,
+          aprCol: aprCol
+        });
+        col = aprCol;
       }
-      nextFormulas.push([fTot, fApr]);
     }
 
-    if (needsWrite) {
-      targetRange.setFormulas(nextFormulas);
+    return detected.length > 0 ? detected : fallback;
+  } catch (_) {
+    return fallback;
+  }
+}
+
+function buildCycleTotalFormula_(cycleDef, rowNum, sep) {
+  var segL = colIndexToLetter_(cycleDef.segCol);
+  var errL = colIndexToLetter_(cycleDef.errCol);
+  return (
+    '=IFERROR(IF(COUNTA(' +
+    segL +
+    rowNum +
+    ':' +
+    errL +
+    rowNum +
+    ')=0' +
+    sep +
+    '""' +
+    sep +
+    'SUM(' +
+    segL +
+    rowNum +
+    ':' +
+    errL +
+    rowNum +
+    '))' +
+    sep +
+    '"")'
+  );
+}
+
+function buildCycleAprFormula_(cycleDef, rowNum, sep) {
+  var segL = colIndexToLetter_(cycleDef.segCol);
+  var duvL = colIndexToLetter_(cycleDef.duvCol);
+  var totL = colIndexToLetter_(cycleDef.totCol);
+  return (
+    '=IFERROR(IF(' +
+    totL +
+    rowNum +
+    '=""' +
+    sep +
+    '""' +
+    sep +
+    'IF(' +
+    totL +
+    rowNum +
+    '=0' +
+    sep +
+    '0' +
+    sep +
+    '((' +
+    segL +
+    rowNum +
+    '+' +
+    duvL +
+    rowNum +
+    ')/' +
+    totL +
+    rowNum +
+    ')*100))' +
+    sep +
+    '"")'
+  );
+}
+
+function ensureCycleFormulasForRows_(sheet, startRow, numRows, optCycleCols) {
+  if (numRows <= 0) return { repairedCells: 0, clearedStrayCells: 0 };
+  var ss = sheet.getParent ? sheet.getParent() : null;
+  var sep = getFormulaArgSep_(ss);
+  var cycles = optCycleCols || detectCycleColumns_(sheet);
+
+  // Lê colunas B:D para aplicar fórmulas SOMENTE em linhas de dados (Bloco preenchido)
+  var metaVals = sheet.getRange(startRow, 2, numRows, 3).getDisplayValues();
+  var isDataFlags = [];
+  for (var m = 0; m < numRows; m++) {
+    isDataFlags.push(Boolean(String(metaVals[m][2] || '').trim()));
+  }
+
+  var repairedCells = 0;
+  var clearedStrayCells = 0;
+
+  for (var c = 0; c < cycles.length; c++) {
+    var cd = cycles[c];
+    if (cd.aprCol >= 74) continue; // garantia estrita contra invasão de BX:CF
+
+    var totCol1 = cd.totCol + 1;
+    var aprCol1 = cd.aprCol + 1;
+    var isAdjacent = aprCol1 === totCol1 + 1;
+
+    if (isAdjacent) {
+      var targetRange = sheet.getRange(startRow, totCol1, numRows, 2);
+      var existingFormulas = targetRange.getFormulas();
+      var existingDisplays = targetRange.getDisplayValues();
+      var needsWrite = false;
+      var nextFormulas = [];
+
+      for (var i = 0; i < numRows; i++) {
+        var rNum = startRow + i;
+        var curTotF = existingFormulas[i][0] || '';
+        var curAprF = existingFormulas[i][1] || '';
+        var curTotD = existingDisplays[i][0] || '';
+        var curAprD = existingDisplays[i][1] || '';
+
+        if (!isDataFlags[i]) {
+          // Em linhas separadoras/cabeçalhos, remove fórmulas quebradas ou soltas para evitar #ERROR!
+          if (curTotF || isSheetErrorToken_(curTotD)) {
+            curTotF = '';
+            needsWrite = true;
+            clearedStrayCells++;
+          }
+          if (curAprF || isSheetErrorToken_(curAprD)) {
+            curAprF = '';
+            needsWrite = true;
+            clearedStrayCells++;
+          }
+          nextFormulas.push([curTotF, curAprF]);
+          continue;
+        }
+
+        var expectedTot = buildCycleTotalFormula_(cd, rNum, sep);
+        var expectedApr = buildCycleAprFormula_(cd, rNum, sep);
+
+        var totBroken = !curTotF || isSheetErrorToken_(curTotD) || (sep === ';' && curTotF.indexOf(',') !== -1);
+        var aprBroken = !curAprF || isSheetErrorToken_(curAprD) || (sep === ';' && curAprF.indexOf(',') !== -1);
+
+        if (totBroken) {
+          curTotF = expectedTot;
+          needsWrite = true;
+          repairedCells++;
+        }
+        if (aprBroken) {
+          curAprF = expectedApr;
+          needsWrite = true;
+          repairedCells++;
+        }
+        nextFormulas.push([curTotF, curAprF]);
+      }
+
+      if (needsWrite) {
+        targetRange.setFormulas(nextFormulas);
+      }
+    } else {
+      // Fallback caso Total e Apr.(%) não sejam colunas adjacentes
+      var totR = sheet.getRange(startRow, totCol1, numRows, 1);
+      var aprR = sheet.getRange(startRow, aprCol1, numRows, 1);
+      var totF = totR.getFormulas();
+      var totD = totR.getDisplayValues();
+      var aprF = aprR.getFormulas();
+      var aprD = aprR.getDisplayValues();
+      var writeTot = false;
+      var writeApr = false;
+      for (var j = 0; j < numRows; j++) {
+        var rn = startRow + j;
+        if (!isDataFlags[j]) {
+          if (totF[j][0] || isSheetErrorToken_(totD[j][0])) {
+            totF[j][0] = '';
+            writeTot = true;
+            clearedStrayCells++;
+          }
+          if (aprF[j][0] || isSheetErrorToken_(aprD[j][0])) {
+            aprF[j][0] = '';
+            writeApr = true;
+            clearedStrayCells++;
+          }
+        } else {
+          if (!totF[j][0] || isSheetErrorToken_(totD[j][0]) || (sep === ';' && totF[j][0].indexOf(',') !== -1)) {
+            totF[j][0] = buildCycleTotalFormula_(cd, rn, sep);
+            writeTot = true;
+            repairedCells++;
+          }
+          if (!aprF[j][0] || isSheetErrorToken_(aprD[j][0]) || (sep === ';' && aprF[j][0].indexOf(',') !== -1)) {
+            aprF[j][0] = buildCycleAprFormula_(cd, rn, sep);
+            writeApr = true;
+            repairedCells++;
+          }
+        }
+      }
+      if (writeTot) totR.setFormulas(totF);
+      if (writeApr) aprR.setFormulas(aprF);
+    }
+
+    // Limpa eventuais fórmulas soltas/quebradas na coluna Data (ex.: linha separadora do template)
+    var dateRange = sheet.getRange(startRow, cd.dateCol + 1, numRows, 1);
+    var dateForms = dateRange.getFormulas();
+    var dateDisps = dateRange.getDisplayValues();
+    for (var dIdx = 0; dIdx < numRows; dIdx++) {
+      if (
+        (!isDataFlags[dIdx] && dateForms[dIdx][0]) ||
+        isSheetErrorToken_(dateDisps[dIdx][0])
+      ) {
+        sheet.getRange(startRow + dIdx, cd.dateCol + 1).clearContent();
+        clearedStrayCells++;
+      }
     }
   }
+
+  return { repairedCells: repairedCells, clearedStrayCells: clearedStrayCells };
+}
+
+/**
+ * Remove cabeçalhos órfãos de matéria sem tópicos e repara fórmulas quebradas em A:BV
+ * (NUNCA altera BX:CF nem apaga lançamentos válidos).
+ */
+function cleanRegistroBrokenAndOrphanRows_(sheet) {
+  var lastRow = sheet.getLastRow();
+  if (lastRow < 5) {
+    return { orphanHeadersCleared: 0, repairedCells: 0, clearedStrayCells: 0 };
+  }
+
+  var scan = scanRegistroRows_(sheet);
+  var orphanHeadersCleared = 0;
+
+  // Identifica cabeçalhos de matéria sem nenhuma linha de dados abaixo antes da próxima matéria
+  for (var i = 0; i < scan.rowsMeta.length; i++) {
+    var rm = scan.rowsMeta[i];
+    if (!rm.isSubjectHeaderOnly) continue;
+    var hasChildData = false;
+    for (var j = i + 1; j < scan.rowsMeta.length; j++) {
+      var next = scan.rowsMeta[j];
+      if (next.matCell) break;
+      if (next.isDataRow) {
+        hasChildData = true;
+        break;
+      }
+    }
+    if (!hasChildData) {
+      sheet.getRange(rm.rowNumber, 2, 1, 3).clearContent();
+      orphanHeadersCleared++;
+    }
+  }
+
+  // Repara fórmulas quebradas em todas as linhas de F5:BV{lastRow}
+  var cycleCols = detectCycleColumns_(sheet);
+  var fixRes = ensureCycleFormulasForRows_(sheet, 5, lastRow - 4, cycleCols);
+
+  return {
+    orphanHeadersCleared: orphanHeadersCleared,
+    repairedCells: fixRes.repairedCells,
+    clearedStrayCells: fixRes.clearedStrayCells
+  };
 }
 
 function addSyllabusItemsLocked_(ss, items, sheetName, fallbackBlocksMode) {
@@ -1916,12 +2392,22 @@ function addSyllabusItems_(ss, payload) {
   var lock = LockService.getScriptLock();
   lock.waitLock(15000);
   try {
-    return addSyllabusItemsLocked_(
+    var sheetName = payload.sheetName || DEFAULT_SHEET_NAME;
+    var res = addSyllabusItemsLocked_(
       ss,
       payload.items,
-      payload.sheetName || DEFAULT_SHEET_NAME,
-      payload.blocksMode
+      sheetName,
+      payload.blocksMode || payload.structureMode
     );
+    if (res && res.ok && res.addedTopics > 0) {
+      res.controleSync = syncControlePorBloco_(ss, {
+        structureMode: payload.structureMode || payload.blocksMode || '',
+        profileId: payload.profileId || '',
+        sheetName: sheetName
+      });
+      SpreadsheetApp.flush();
+    }
+    return res;
   } finally {
     lock.releaseLock();
   }
@@ -2023,11 +2509,18 @@ function renameSyllabusItem_(ss, payload) {
       };
     }
 
+    var controleSync = syncControlePorBloco_(ss, {
+      structureMode: payload.structureMode || '',
+      profileId: payload.profileId || '',
+      sheetName: sheetName
+    });
+
     SpreadsheetApp.flush();
     return {
       ok: true,
       targetType: targetType,
       updatedRows: updatedRows,
+      controleSync: controleSync,
       message: 'Renomeado com sucesso (' + updatedRows + ' linha(s) atualizada(s)).'
     };
   } finally {
@@ -2035,11 +2528,14 @@ function renameSyllabusItem_(ss, payload) {
   }
 }
 
-function clearCycleInputsForRow_(sheet, rowNumber) {
+function clearCycleInputsForRow_(sheet, rowNumber, clearFormulasToo, optCycleCols) {
+  var cycles = optCycleCols || detectCycleColumns_(sheet);
   var ranges = [];
-  for (var c = 0; c < CYCLE_BLOCKS.length; c++) {
-    var sc = CYCLE_BLOCKS[c].startCol;
-    ranges.push(colIndexToLetter_(sc) + rowNumber + ':' + colIndexToLetter_(sc + 3) + rowNumber);
+  for (var c = 0; c < cycles.length; c++) {
+    var cd = cycles[c];
+    var endCol = clearFormulasToo ? cd.aprCol : cd.errCol;
+    if (endCol >= 74) endCol = 73; // estritamente <= BV
+    ranges.push(colIndexToLetter_(cd.dateCol) + rowNumber + ':' + colIndexToLetter_(endCol) + rowNumber);
   }
   if (ranges.length > 0) {
     sheet.getRangeList(ranges).clearContent();
@@ -2176,7 +2672,8 @@ function deleteSyllabusItem_(ss, payload) {
       }
     }
 
-    // Limpa SOMENTE B:D (e entradas de ciclos F:BV se force=true) — NUNCA chama deleteRow() e NUNCA altera BX:CF
+    // Limpa SOMENTE B:D (e fórmulas/entradas de ciclos F:BV) — NUNCA chama deleteRow() e NUNCA altera BX:CF
+    var cycleCols = detectCycleColumns_(sheet);
     var removedCount = 0;
     var clearedHistory = 0;
     var rowNums = Object.keys(toRemoveSet);
@@ -2184,11 +2681,19 @@ function deleteSyllabusItem_(ss, payload) {
       var rObj = toRemoveSet[rowNums[d]];
       sheet.getRange(rObj.rowNumber, 2, 1, 3).clearContent();
       if (force && rObj.hasHistory) {
-        clearCycleInputsForRow_(sheet, rObj.rowNumber);
+        clearCycleInputsForRow_(sheet, rObj.rowNumber, true, cycleCols);
         clearedHistory++;
+      } else if (!rObj.hasHistory) {
+        clearCycleInputsForRow_(sheet, rObj.rowNumber, true, cycleCols);
       }
       removedCount++;
     }
+
+    var controleSync = syncControlePorBloco_(ss, {
+      structureMode: payload.structureMode || '',
+      profileId: payload.profileId || '',
+      sheetName: sheetName
+    });
 
     SpreadsheetApp.flush();
     return {
@@ -2197,6 +2702,7 @@ function deleteSyllabusItem_(ss, payload) {
       removedRows: removedCount,
       keptWithHistory: keptRows.filter(function (x) { return x.isDataRow; }).length,
       clearedHistory: clearedHistory,
+      controleSync: controleSync,
       message:
         removedCount > 0
           ? removedCount + ' linha(s) removida(s) da estrutura' +
@@ -2266,14 +2772,25 @@ function syncSyllabus_(ss, payload) {
   var lock = LockService.getScriptLock();
   lock.waitLock(15000);
   try {
+    var sheetName = payload.sheetName || DEFAULT_SHEET_NAME;
     var result = addSyllabusItemsLocked_(
       ss,
       parsed.items,
-      payload.sheetName || DEFAULT_SHEET_NAME,
-      payload.blocksMode
+      sheetName,
+      payload.blocksMode || payload.structureMode
     );
+    var regSheet = ss.getSheetByName(sheetName);
+    if (regSheet) {
+      result.cleanup = cleanRegistroBrokenAndOrphanRows_(regSheet);
+    }
+    result.controleSync = syncControlePorBloco_(ss, {
+      structureMode: payload.structureMode || payload.blocksMode || '',
+      profileId: payload.profileId || '',
+      sheetName: sheetName
+    });
     result.parsedSubjects = parsed.subjectsCount;
     result.parsedTopics = parsed.items.length;
+    SpreadsheetApp.flush();
     return result;
   } finally {
     lock.releaseLock();
@@ -2305,6 +2822,7 @@ function setSheetStructure_(ss, payload) {
     }
 
     var scan = scanRegistroRows_(sheet);
+    var cycleCols = detectCycleColumns_(sheet);
     var clearedEmptyBC = 0;
     var preservedWithHistory = 0;
     var addedBlocks = 0;
@@ -2343,7 +2861,7 @@ function setSheetStructure_(ss, payload) {
 
       preservedWithHistory = bcWithHistory.length;
 
-      // Limpa SOMENTE B:D das linhas B/C sem lançamentos — NUNCA chama deleteRow() e NUNCA toca BX:CF
+      // Limpa SOMENTE B:D e fórmulas vazias das linhas B/C sem lançamentos — NUNCA chama deleteRow() nem toca BX:CF
       var emptyRowSet = {};
       for (var eIdx = 0; eIdx < bcEmpty.length; eIdx++) {
         emptyRowSet[bcEmpty[eIdx].rowNumber] = bcEmpty[eIdx];
@@ -2375,6 +2893,7 @@ function setSheetStructure_(ss, payload) {
           }
         }
         sheet.getRange(er.rowNumber, 2, 1, 3).clearContent();
+        clearCycleInputsForRow_(sheet, er.rowNumber, true, cycleCols);
         clearedEmptyBC++;
       }
     } else if (structureMode === 'completo' && applyToSheet) {
@@ -2406,7 +2925,7 @@ function setSheetStructure_(ss, payload) {
           rowsToAppend.push([
             mi === 0 ? info.subjectRaw : '',
             mi === 0 ? info.topicRaw : '',
-            'Bloco ' + missing[mi]
+            'Bloco - ' + missing[mi]
           ]);
           addedBlocks++;
         }
@@ -2419,19 +2938,32 @@ function setSheetStructure_(ss, payload) {
           sheet.insertRowsAfter(sheet.getMaxRows(), neededRows - sheet.getMaxRows());
         }
         sheet.getRange(startRow, 2, rowsToAppend.length, 3).setValues(rowsToAppend);
-        ensureCycleFormulasForRows_(sheet, startRow, rowsToAppend.length);
+        ensureCycleFormulasForRows_(sheet, startRow, rowsToAppend.length, cycleCols);
       }
     }
 
     var props = PropertiesService.getScriptProperties();
+    var prevMeta = {};
+    try {
+      prevMeta = JSON.parse(props.getProperty('SHEET_STRUCTURE_' + ss.getId()) || '{}') || {};
+    } catch (_) {}
     props.setProperty(
       'SHEET_STRUCTURE_' + ss.getId(),
-      JSON.stringify({
-        structureMode: structureMode,
-        blockMinutes: blockMinutes,
-        updatedAt: new Date().toISOString()
-      })
+      JSON.stringify(
+        Object.assign({}, prevMeta, {
+          structureMode: structureMode,
+          blockMinutes: blockMinutes,
+          profileId: payload.profileId || prevMeta.profileId || '',
+          updatedAt: new Date().toISOString()
+        })
+      )
     );
+
+    var controleSync = syncControlePorBloco_(ss, {
+      structureMode: structureMode,
+      profileId: payload.profileId || prevMeta.profileId || '',
+      sheetName: sheetName
+    });
 
     SpreadsheetApp.flush();
     return {
@@ -2441,6 +2973,7 @@ function setSheetStructure_(ss, payload) {
       clearedEmptyBC: clearedEmptyBC,
       preservedWithHistory: preservedWithHistory,
       addedBlocks: addedBlocks,
+      controleSync: controleSync,
       message:
         structureMode === 'enxuto'
           ? 'Estrutura Enxuto salva (' +
@@ -2605,6 +3138,550 @@ function createBlocksLegendSheet_(ss, payload) {
         (created ? 'Aba "Legenda_Blocos" criada com sucesso!' : 'Aba "Legenda_Blocos" atualizada com sucesso!') +
         (inicioNoteAdded ? ' Referência curta adicionada na aba "Início".' : '')
     };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/* ============================================================================
+   Sincronização automática de "Controle por Bloco", gráficos e totais
+   - Lê dinamicamente as matérias e intervalos de linhas de "Registro de Questões" (A:BV)
+   - Gera fórmulas dinâmicas protegidas por IFERROR(...) e compatíveis com o locale da planilha
+   - NUNCA toca na área protegida BX:CF de "Registro de Questões"
+   ============================================================================ */
+
+function buildDefaultSigla_(name) {
+  var norm = normalizeSheetKey_(name).replace(/[^A-Z0-9 ]/g, ' ');
+  var stop = { DE: 1, DA: 1, DO: 1, DAS: 1, DOS: 1, E: 1, EM: 1, A: 1, O: 1, AS: 1, OS: 1, NO: 1, NA: 1 };
+  var words = norm.split(/\s+/).filter(function (w) { return w && !stop[w]; });
+  if (words.length >= 2) {
+    return (words[0].charAt(0) + words.slice(1).map(function (w) { return w.slice(0, 2); }).join('')).slice(0, 5);
+  }
+  if (words.length === 1) return words[0].slice(0, 4);
+  return 'MAT';
+}
+
+function cleanSubjectDisplayName_(raw) {
+  return String(raw || '')
+    .replace(/\s*[\[\(]\s*[A-Za-z0-9/]{1,8}\s*[\]\)]\s*$/, '')
+    .replace(/^[A-Z0-9/]{2,8}\s*[-–—:]\s+/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function inferStructureModeForSheet_(ss, scan, explicitMode) {
+  var raw = String(explicitMode || '').trim().toLowerCase();
+  if (raw === 'enxuto' || raw === 'single' || raw === '1') return 'enxuto';
+  if (raw === 'completo' || raw === 'abc' || raw === '3') return 'completo';
+
+  try {
+    var saved = PropertiesService.getScriptProperties().getProperty('SHEET_STRUCTURE_' + ss.getId());
+    if (saved) {
+      var parsed = JSON.parse(saved);
+      if (parsed && (parsed.structureMode === 'enxuto' || parsed.structureMode === 'completo')) {
+        return parsed.structureMode;
+      }
+    }
+  } catch (_) {}
+
+  var hasData = false;
+  var hasBC = false;
+  for (var i = 0; i < scan.rowsMeta.length; i++) {
+    var rm = scan.rowsMeta[i];
+    if (!rm.isDataRow) continue;
+    hasData = true;
+    if (rm.bloco === 'B' || rm.bloco === 'C') {
+      hasBC = true;
+      break;
+    }
+  }
+  return hasData && !hasBC ? 'enxuto' : 'completo';
+}
+
+function extractSubjectsSpansFromScan_(scan) {
+  var subjectsOrder = [];
+  var byKey = {};
+  var usedSiglas = {};
+
+  for (var i = 0; i < scan.rowsMeta.length; i++) {
+    var rm = scan.rowsMeta[i];
+    if (!rm.isDataRow || !rm.subjectKey) continue;
+
+    var subj = byKey[rm.subjectKey];
+    if (!subj) {
+      var dispName = cleanSubjectDisplayName_(rm.subjectRaw) || rm.subjectRaw;
+      var sigla = rm.subjectSigla || buildDefaultSigla_(dispName);
+      var baseSigla = sigla;
+      var seq = 2;
+      while (usedSiglas[sigla]) {
+        sigla = baseSigla.slice(0, 4) + seq++;
+      }
+      usedSiglas[sigla] = true;
+
+      subj = {
+        key: rm.subjectKey,
+        sigla: sigla,
+        materia: dispName,
+        blocks: { A: false, B: false, C: false },
+        spans: []
+      };
+      byKey[rm.subjectKey] = subj;
+      subjectsOrder.push(subj);
+    }
+
+    if (rm.bloco === 'A' || rm.bloco === 'B' || rm.bloco === 'C') {
+      subj.blocks[rm.bloco] = true;
+    } else {
+      subj.blocks.A = true;
+    }
+
+    var lastSpan = subj.spans.length > 0 ? subj.spans[subj.spans.length - 1] : null;
+    if (lastSpan && rm.rowNumber <= lastSpan.endRow + 2) {
+      lastSpan.endRow = rm.rowNumber;
+    } else {
+      subj.spans.push({ startRow: rm.rowNumber, endRow: rm.rowNumber });
+    }
+  }
+
+  return subjectsOrder;
+}
+
+function buildControleMetricFormula_(regSheetName, spans, cycleCols, fieldKey, blockLetter, enxuto, sep) {
+  var quotedSheet = "'" + String(regSheetName).replace(/'/g, "''") + "'";
+  if (!spans || spans.length === 0 || !cycleCols || cycleCols.length === 0) {
+    return '0';
+  }
+
+  if (enxuto) {
+    var sumArgs = [];
+    for (var s = 0; s < spans.length; s++) {
+      var sp = spans[s];
+      for (var c = 0; c < cycleCols.length; c++) {
+        var colL = colIndexToLetter_(cycleCols[c][fieldKey]);
+        sumArgs.push(quotedSheet + '!' + colL + sp.startRow + ':' + colL + sp.endRow);
+      }
+    }
+    return '=IFERROR(SUM(' + sumArgs.join(sep) + ')' + sep + '0)';
+  }
+
+  var terms = [];
+  for (var s2 = 0; s2 < spans.length; s2++) {
+    var sp2 = spans[s2];
+    var critRange = quotedSheet + '!$D$' + sp2.startRow + ':$D$' + sp2.endRow;
+    for (var c2 = 0; c2 < cycleCols.length; c2++) {
+      var colL2 = colIndexToLetter_(cycleCols[c2][fieldKey]);
+      var valRange = quotedSheet + '!' + colL2 + '$' + sp2.startRow + ':' + colL2 + '$' + sp2.endRow;
+      terms.push('SUMIF(' + critRange + sep + '"*' + blockLetter + '"' + sep + valRange + ')');
+    }
+  }
+  return '=IFERROR(' + terms.join('+') + sep + '0)';
+}
+
+function syncControlePorBloco_(ss, opts) {
+  opts = opts || {};
+  var regSheetName = String(opts.sheetName || DEFAULT_SHEET_NAME).trim();
+  var regSheet = ss.getSheetByName(regSheetName);
+  var ctrlSheet = ss.getSheetByName(CONTROLE_SHEET_NAME);
+  if (!regSheet || !ctrlSheet) {
+    return { synced: false, reason: 'Aba Registro de Questões ou Controle por Bloco ausente.' };
+  }
+
+  var propsMeta = {};
+  try {
+    propsMeta = JSON.parse(PropertiesService.getScriptProperties().getProperty('SHEET_STRUCTURE_' + ss.getId()) || '{}') || {};
+  } catch (_) {}
+
+  var profileId = String(opts.profileId || propsMeta.profileId || '').trim().toLowerCase();
+  var isTrtRs = opts.isTrtRs != null ? Boolean(opts.isTrtRs) : (profileId ? profileId === 'trt-rs' : ss.getId() === DEFAULT_SPREADSHEET_ID);
+
+  var examTitle = String(opts.examTitle || propsMeta.examTitle || '').trim();
+  if (!examTitle) {
+    var b3 = String(regSheet.getRange(3, 2).getDisplayValue() || '').trim();
+    var mPipe = b3.match(/\|\s*(.+)$/);
+    examTitle = mPipe ? mPipe[1].trim() : ss.getName().replace(/\s*-\s*Controle de Resultados.*$/i, '').trim();
+  }
+  var studentName = String(opts.studentName || '').trim();
+
+  var scan = scanRegistroRows_(regSheet);
+  var structureMode = inferStructureModeForSheet_(ss, scan, opts.structureMode);
+  var isEnxuto = structureMode === 'enxuto';
+  var cycleCols = detectCycleColumns_(regSheet);
+  var sep = getFormulaArgSep_(ss);
+  var subjects = extractSubjectsSpansFromScan_(scan);
+
+  // 1) Atualiza cabeçalhos da aba "Controle por Bloco" (linhas 1..7)
+  if (!isTrtRs) {
+    if (examTitle) {
+      ctrlSheet.getRange(2, 2).setValue(examTitle.toUpperCase());
+    }
+    var b4Val = String(ctrlSheet.getRange(4, 2).getDisplayValue() || '');
+    if (/tecnico\s+judiciario|analista\s+judiciario|trteiros|ajaj|tjaa/i.test(normalizeSheetKey_(b4Val))) {
+      ctrlSheet.getRange(4, 2).clearContent();
+    }
+    scrubHeaderRows_(ctrlSheet, 6, 27, examTitle, studentName);
+  }
+
+  ctrlSheet.getRange(5, 2).setValue(isEnxuto ? 'CONTROLE CONSOLIDADO — MODO ENXUTO' : 'CONTROLE POR BLOCO');
+  ctrlSheet.getRange(7, 2).setValue(isEnxuto ? 'BLOCO ÚNICO (ENXUTO)' : 'BLOCO A');
+  ctrlSheet.getRange(7, 11).setValue(isEnxuto ? 'BLOCO B (INATIVO NO MODO ENXUTO)' : 'BLOCO B');
+  ctrlSheet.getRange(7, 20).setValue(isEnxuto ? 'BLOCO C (INATIVO NO MODO ENXUTO)' : 'BLOCO C');
+
+  // 2) Descobre extensão atual de linhas usadas a partir da linha 9 para limpeza segura
+  var existingLastRow = Math.max(23, ctrlSheet.getLastRow());
+  var scanCtrlRows = Math.min(existingLastRow, 200);
+  var clearCount = Math.max(15, scanCtrlRows - 8, subjects.length + 4);
+  if (ctrlSheet.getMaxRows() < 9 + clearCount + 2) {
+    ctrlSheet.insertRowsAfter(ctrlSheet.getMaxRows(), 9 + clearCount + 2 - ctrlSheet.getMaxRows());
+  }
+
+  // Quebra mesclas residuais da área de tabela (B9:AA{...}) antes de reescrever
+  var tableArea = ctrlSheet.getRange(9, 2, clearCount, 26);
+  tableArea.breakApart();
+  tableArea.clearContent();
+
+  // 3) Monta matriz limpa de matérias (linhas 9 .. 9 + subjects.length - 1)
+  var startRow = 9;
+  var grid = [];
+  for (var idx = 0; idx < subjects.length; idx++) {
+    var subj = subjects[idx];
+    var rNum = startRow + idx;
+    var rowArr = [];
+    for (var z = 0; z < 26; z++) rowArr.push('');
+
+    // Bloco A (cols B..I -> offsets 0..7)
+    rowArr[0] = idx === 0 ? (isEnxuto ? 'Matérias (Enxuto)' : 'Matérias do Edital') : '';
+    rowArr[1] = subj.sigla;
+    rowArr[2] = subj.materia;
+    if (isEnxuto || subj.blocks.A) {
+      rowArr[3] = buildControleMetricFormula_(regSheetName, subj.spans, cycleCols, 'segCol', 'A', isEnxuto, sep);
+      rowArr[4] = buildControleMetricFormula_(regSheetName, subj.spans, cycleCols, 'duvCol', 'A', isEnxuto, sep);
+      rowArr[5] = buildControleMetricFormula_(regSheetName, subj.spans, cycleCols, 'errCol', 'A', isEnxuto, sep);
+      rowArr[6] = '=IFERROR(SUM(E' + rNum + ':G' + rNum + ')' + sep + '0)';
+      rowArr[7] = '=IFERROR(IF(H' + rNum + '>0' + sep + '((E' + rNum + '+F' + rNum + ')/H' + rNum + ')*100' + sep + '"")' + sep + '"")';
+    } else {
+      rowArr[3] = 'SEM FILTRO';
+      rowArr[7] = '';
+    }
+
+    // Blocos B (cols K..R -> offsets 9..16) e C (cols T..AA -> offsets 18..25) apenas no modo completo
+    if (!isEnxuto) {
+      rowArr[9] = idx === 0 ? 'Matérias do Edital' : '';
+      rowArr[10] = subj.sigla;
+      rowArr[11] = subj.materia;
+      if (subj.blocks.B) {
+        rowArr[12] = buildControleMetricFormula_(regSheetName, subj.spans, cycleCols, 'segCol', 'B', false, sep);
+        rowArr[13] = buildControleMetricFormula_(regSheetName, subj.spans, cycleCols, 'duvCol', 'B', false, sep);
+        rowArr[14] = buildControleMetricFormula_(regSheetName, subj.spans, cycleCols, 'errCol', 'B', false, sep);
+        rowArr[15] = '=IFERROR(SUM(N' + rNum + ':P' + rNum + ')' + sep + '0)';
+        rowArr[16] = '=IFERROR(IF(Q' + rNum + '>0' + sep + '((N' + rNum + '+O' + rNum + ')/Q' + rNum + ')*100' + sep + '"")' + sep + '"")';
+      } else {
+        rowArr[12] = 'SEM FILTRO';
+      }
+
+      rowArr[18] = idx === 0 ? 'Matérias do Edital' : '';
+      rowArr[19] = subj.sigla;
+      rowArr[20] = subj.materia;
+      if (subj.blocks.C) {
+        rowArr[21] = buildControleMetricFormula_(regSheetName, subj.spans, cycleCols, 'segCol', 'C', false, sep);
+        rowArr[22] = buildControleMetricFormula_(regSheetName, subj.spans, cycleCols, 'duvCol', 'C', false, sep);
+        rowArr[23] = buildControleMetricFormula_(regSheetName, subj.spans, cycleCols, 'errCol', 'C', false, sep);
+        rowArr[24] = '=IFERROR(SUM(W' + rNum + ':Y' + rNum + ')' + sep + '0)';
+        rowArr[25] = '=IFERROR(IF(Z' + rNum + '>0' + sep + '((W' + rNum + '+X' + rNum + ')/Z' + rNum + ')*100' + sep + '"")' + sep + '"")';
+      } else {
+        rowArr[21] = 'SEM FILTRO';
+      }
+    }
+
+    grid.push(rowArr);
+  }
+
+  if (grid.length > 0) {
+    ctrlSheet.getRange(startRow, 2, grid.length, 26).setValues(grid);
+  }
+
+  // 4) Nota / legenda neutra abaixo da tabela (substitui nota fixa de tribunal fora de trt-rs)
+  var lastSubjRow = subjects.length > 0 ? startRow + subjects.length - 1 : startRow;
+  var noteRow = Math.max(21, lastSubjRow + 2);
+  var noteText = isTrtRs
+    ? 'Legislação Correlata (LC): abrange os seguintes normativos — Lei de Acesso à Informação (Lei nº 12.527/2011 – LAI); Lei de Abuso de Autoridade (Lei nº 13.869/2019 – LAA); Lei Geral de Proteção de Dados (Lei nº 13.709/2018 – LGPD); Lei das OSCs (Lei nº 13.019/2014); Lei das Pessoas com Deficiência (Lei nº 13.146/2015 – PCD); e o Regimento Interno do órgão (RI).'
+    : isEnxuto
+      ? 'Estrutura Enxuto (' + (examTitle || 'Perfil Ativo') + '): 1 bloco único consolidado por tópico. Totais calculados automaticamente a partir de "Registro de Questões".'
+      : 'Legenda dos Blocos (' + (examTitle || 'Perfil Ativo') + '): Bloco A = Núcleo/Lei Seca · Bloco B = Complemento/Jurisprudência · Bloco C = Ajuste Fino/Questões Mistas. Totais sincronizados automaticamente com "Registro de Questões".';
+
+  ctrlSheet.getRange(noteRow, 2, 1, 8).merge().setValue(noteText).setWrap(true);
+  if (!isEnxuto) {
+    ctrlSheet.getRange(noteRow, 11, 1, 8).merge().setValue(noteText).setWrap(true);
+    ctrlSheet.getRange(noteRow, 20, 1, 8).merge().setValue(noteText).setWrap(true);
+  }
+
+  // 5) Reancora gráficos embutidos de "Controle por Bloco" para o intervalo ativo de matérias
+  var chartsUpdated = reanchorControleCharts_(ctrlSheet, lastSubjRow, structureMode);
+
+  // 6) Atualiza/zera contadores em "Início" e "Análise p/ (Dashboard)"
+  syncInicioAndDashboardTotals_(ss, ctrlSheet, lastSubjRow, structureMode, sep);
+
+  return {
+    synced: true,
+    structureMode: structureMode,
+    subjectsCount: subjects.length,
+    lastSubjRow: lastSubjRow,
+    chartsUpdated: chartsUpdated
+  };
+}
+
+function reanchorControleCharts_(ctrlSheet, lastSubjRow, structureMode) {
+  var updated = 0;
+  try {
+    var charts = ctrlSheet.getCharts ? ctrlSheet.getCharts() : [];
+    var endRow = Math.max(9, lastSubjRow);
+    var numRows = endRow - 7; // inclui linha 8 (cabeçalho) até endRow
+
+    for (var i = 0; i < charts.length; i++) {
+      var chart = charts[i];
+      var opts = chart.getOptions ? chart.getOptions() : null;
+      var title = String((opts && opts.get ? opts.get('title') : '') || '');
+      var normTitle = normalizeSheetKey_(title);
+
+      var blockKey = 'A';
+      if (normTitle.indexOf('BLOCO B') !== -1) blockKey = 'B';
+      else if (normTitle.indexOf('BLOCO C') !== -1) blockKey = 'C';
+
+      var isDist = normTitle.indexOf('DISTRIBUI') !== -1 || normTitle.indexOf('ACERTOS E ERROS') !== -1;
+
+      var siglaCol = blockKey === 'A' ? 3 : blockKey === 'B' ? 12 : 21; // C, L, U
+      var pctCol = blockKey === 'A' ? 9 : blockKey === 'B' ? 18 : 27;   // I, R, AA
+      var segCol = blockKey === 'A' ? 5 : blockKey === 'B' ? 14 : 23;   // E, N, W
+
+      try {
+        var builder = chart.modify().clearRanges();
+        if (isDist) {
+          builder.addRange(ctrlSheet.getRange(8, siglaCol, numRows, 1));
+          builder.addRange(ctrlSheet.getRange(8, segCol, numRows, 3));
+        } else {
+          builder.addRange(ctrlSheet.getRange(8, siglaCol, numRows, 1));
+          builder.addRange(ctrlSheet.getRange(8, pctCol, numRows, 1));
+        }
+        if (structureMode === 'enxuto' && blockKey === 'A') {
+          builder.setOption(
+            'title',
+            isDist ? 'Distribuição de Acertos e Erros - Bloco Único' : 'Evolução de Aproveitamento (%) - Bloco Único'
+          );
+        }
+        ctrlSheet.updateChart(builder.build());
+        updated++;
+      } catch (_) {}
+    }
+  } catch (_) {}
+  return updated;
+}
+
+function syncInicioAndDashboardTotals_(ss, ctrlSheet, lastSubjRow, structureMode, sep) {
+  var endRow = Math.max(9, lastSubjRow);
+  var ctrlName = "'" + String(ctrlSheet.getName()).replace(/'/g, "''") + "'";
+  var isEnxuto = structureMode === 'enxuto';
+
+  var acertosFormula = isEnxuto
+    ? '=IFERROR(SUM(' + ctrlName + '!E9:F' + endRow + ')' + sep + '0)'
+    : '=IFERROR(SUM(' +
+      ctrlName + '!E9:F' + endRow + sep +
+      ctrlName + '!N9:O' + endRow + sep +
+      ctrlName + '!W9:X' + endRow + ')' + sep + '0)';
+
+  var errosFormula = isEnxuto
+    ? '=IFERROR(SUM(' + ctrlName + '!G9:G' + endRow + ')' + sep + '0)'
+    : '=IFERROR(SUM(' +
+      ctrlName + '!G9:G' + endRow + sep +
+      ctrlName + '!P9:P' + endRow + sep +
+      ctrlName + '!Y9:Y' + endRow + ')' + sep + '0)';
+
+  // Atualiza células de total geral na aba "Análise p/ (Dashboard)" (AC20=Acertos, AC21=Erros, AC22=Total)
+  var dashSheet = null;
+  var sheets = ss.getSheets();
+  for (var s = 0; s < sheets.length; s++) {
+    if (normalizeSheetKey_(sheets[s].getName()).indexOf('DASHBOARD') !== -1) {
+      dashSheet = sheets[s];
+      break;
+    }
+  }
+
+  if (dashSheet) {
+    try {
+      dashSheet.getRange('AC20').setFormula(acertosFormula);
+      dashSheet.getRange('AC21').setFormula(errosFormula);
+      dashSheet.getRange('AC22').setFormula('=IFERROR(SUM(AC20:AC21)' + sep + '0)');
+    } catch (_) {}
+  }
+
+  // Garante que "Início" também aponte de forma protegida com IFERROR para os totais reais
+  var inicioSheet = ss.getSheetByName('Início');
+  if (inicioSheet) {
+    try {
+      var maxR = Math.min(35, inicioSheet.getLastRow() || 30);
+      var maxC = Math.min(12, inicioSheet.getLastColumn() || 10);
+      var vals = inicioSheet.getRange(1, 1, maxR, maxC).getDisplayValues();
+      for (var r = 0; r < maxR; r++) {
+        for (var c = 0; c < maxC; c++) {
+          if (normalizeSheetKey_(vals[r][c]) === 'QUESTOES RESOLVIDAS') {
+            var totalFormula = isEnxuto
+              ? '=IFERROR(SUM(' + ctrlName + '!H9:H' + endRow + ')' + sep + '0)'
+              : '=IFERROR(SUM(' +
+                ctrlName + '!H9:H' + endRow + sep +
+                ctrlName + '!Q9:Q' + endRow + sep +
+                ctrlName + '!Z9:Z' + endRow + ')' + sep + '0)';
+            inicioSheet.getRange(r + 1, c + 2).setFormula(totalFormula);
+            if (c + 4 <= maxC) inicioSheet.getRange(r + 1, c + 4).setFormula(acertosFormula);
+            if (c + 6 <= maxC) inicioSheet.getRange(r + 1, c + 6).setFormula(errosFormula);
+            return;
+          }
+        }
+      }
+    } catch (_) {}
+  }
+}
+
+/* ============================================================================
+   Diagnóstico e Reparo de Saúde da Planilha (checkSheetHealth / repairSheetHealth)
+   - Lista todas as abas e células com erro de fórmula (#ERROR!, #REF!, #DIV/0!, #VALUE!, #N/A)
+   - repairSheetHealth corrige fórmulas de ciclos em F:BV, remove órfãos e ressincroniza
+     "Controle por Bloco" + gráficos + "Início" sem tocar em BX:CF nem apagar histórico
+   ============================================================================ */
+
+function checkSheetHealth_(ss, opts) {
+  opts = opts || {};
+  var sheets = ss.getSheets();
+  var locale = '';
+  try {
+    locale = ss.getSpreadsheetLocale();
+  } catch (_) {}
+
+  var totalErrors = 0;
+  var sheetsWithErrors = [];
+  var orphanHeaders = 0;
+  var maxSamplePerSheet = 25;
+
+  for (var s = 0; s < sheets.length; s++) {
+    var sh = sheets[s];
+    var name = sh.getName();
+    var lastRow = sh.getLastRow();
+    var lastCol = sh.getLastColumn();
+    if (lastRow === 0 || lastCol === 0) continue;
+
+    var scanRows = Math.min(lastRow, 1500);
+    var scanCols = Math.min(lastCol, 90);
+    var range = sh.getRange(1, 1, scanRows, scanCols);
+    var displays = range.getDisplayValues();
+    var formulas = range.getFormulas();
+
+    var errCount = 0;
+    var errorsByType = {};
+    var sampleCells = [];
+
+    for (var r = 0; r < displays.length; r++) {
+      var rowD = displays[r];
+      var rowF = formulas[r];
+      for (var c = 0; c < rowD.length; c++) {
+        var val = String(rowD[c] || '').trim();
+        if (!val || val.charAt(0) !== '#') continue;
+        if (!isSheetErrorToken_(val)) continue;
+
+        errCount++;
+        totalErrors++;
+        var tok = val.toUpperCase();
+        errorsByType[tok] = (errorsByType[tok] || 0) + 1;
+        if (sampleCells.length < maxSamplePerSheet) {
+          sampleCells.push({
+            a1: colIndexToLetter_(c) + (r + 1),
+            value: tok,
+            formula: String(rowF[c] || '').slice(0, 120)
+          });
+        }
+      }
+    }
+
+    if (normalizeSheetKey_(name) === normalizeSheetKey_(DEFAULT_SHEET_NAME)) {
+      var regScan = scanRegistroRows_(sh);
+      for (var i = 0; i < regScan.rowsMeta.length; i++) {
+        var rm = regScan.rowsMeta[i];
+        if (!rm.isSubjectHeaderOnly) continue;
+        var hasChild = false;
+        for (var j = i + 1; j < regScan.rowsMeta.length; j++) {
+          if (regScan.rowsMeta[j].matCell) break;
+          if (regScan.rowsMeta[j].isDataRow) {
+            hasChild = true;
+            break;
+          }
+        }
+        if (!hasChild) orphanHeaders++;
+      }
+    }
+
+    if (errCount > 0) {
+      sheetsWithErrors.push({
+        sheetName: name,
+        errorCount: errCount,
+        errorsByType: errorsByType,
+        sampleCells: sampleCells
+      });
+    }
+  }
+
+  var healthy = totalErrors === 0 && orphanHeaders === 0;
+  return {
+    ok: true,
+    healthy: healthy,
+    spreadsheetId: ss.getId(),
+    spreadsheetTitle: ss.getName(),
+    locale: locale,
+    sheetsScanned: sheets.length,
+    totalErrors: totalErrors,
+    orphanHeaders: orphanHeaders,
+    sheetsWithErrors: sheetsWithErrors,
+    summary: healthy
+      ? 'Planilha saudável! Nenhum erro de fórmula encontrado nas ' + sheets.length + ' abas.'
+      : 'Encontrados ' +
+        totalErrors +
+        ' erro(s) de fórmula em ' +
+        sheetsWithErrors.length +
+        ' aba(s)' +
+        (orphanHeaders > 0 ? ' e ' + orphanHeaders + ' cabeçalho(s) órfão(s).' : '.'),
+    checkedAt: new Date().toISOString()
+  };
+}
+
+function repairSheetHealth_(ss, payload) {
+  payload = payload || {};
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    var sheetName = String(payload.sheetName || DEFAULT_SHEET_NAME).trim();
+    var regSheet = ss.getSheetByName(sheetName);
+    var cleanup = { orphanHeadersCleared: 0, repairedCells: 0, clearedStrayCells: 0 };
+    if (regSheet) {
+      cleanup = cleanRegistroBrokenAndOrphanRows_(regSheet);
+    }
+
+    var controleSync = syncControlePorBloco_(ss, {
+      structureMode: payload.structureMode || '',
+      profileId: payload.profileId || '',
+      examTitle: payload.examTitle || '',
+      studentName: payload.studentName || '',
+      sheetName: sheetName
+    });
+
+    SpreadsheetApp.flush();
+    var afterHealth = checkSheetHealth_(ss, payload);
+    afterHealth.repaired = true;
+    afterHealth.cleanup = cleanup;
+    afterHealth.controleSync = controleSync;
+    afterHealth.message =
+      'Reparo concluído: ' +
+      cleanup.repairedCells +
+      ' fórmula(s) corrigida(s), ' +
+      cleanup.clearedStrayCells +
+      ' célula(s) solta(s) limpa(s), ' +
+      cleanup.orphanHeadersCleared +
+      ' cabeçalho(s) órfão(s) removido(s) e Controle por Bloco ressincronizado.';
+    return afterHealth;
   } finally {
     lock.releaseLock();
   }

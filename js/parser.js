@@ -157,11 +157,26 @@ export function parseCsv(text) {
   return rows;
 }
 
+export const SHEET_ERROR_TOKEN_RE = /^#(ERROR!|REF!|DIV\/0!|VALUE!|N\/A|NAME\?|NUM!|NULL!|LOADING\.\.\.)$/i;
+
+export function isSheetErrorToken(val) {
+  if (val === null || val === undefined) return false;
+  return SHEET_ERROR_TOKEN_RE.test(String(val).trim());
+}
+
+export function sanitizeCellText(val) {
+  if (val === null || val === undefined) return '';
+  const s = String(val).trim();
+  if (!s || isSheetErrorToken(s)) return '';
+  return s;
+}
+
 export function parseNumberBR(val) {
   if (val === null || val === undefined) return null;
   const s = String(val).trim();
-  if (!s) return null;
+  if (!s || isSheetErrorToken(s)) return null;
   const cleaned = s.replace(/\./g, '').replace(',', '.').replace('%', '').trim();
+  if (!cleaned) return null;
   const n = Number(cleaned);
   return Number.isFinite(n) ? n : null;
 }
@@ -176,7 +191,7 @@ export function parseIntBR(val) {
  */
 export function parseDateBR(raw, fallbackYear = 2026) {
   if (!raw) return null;
-  const s = String(raw).trim();
+  const s = sanitizeCellText(raw);
   if (!s) return null;
 
   // 1) Datas completas DD/MM/AAAA (pega a mais recente se houver várias)
@@ -224,7 +239,7 @@ export function formatDateBR(date) {
 }
 
 export function normalizeBloco(raw) {
-  const s = String(raw || '').trim();
+  const s = sanitizeCellText(raw);
   const m = s.match(/bloco[\s\-–]*([A-C])/i);
   if (m) return m[1].toUpperCase();
   if (/^[ABC]$/i.test(s)) return s.toUpperCase();
@@ -253,26 +268,33 @@ export function parseInicio(csvText) {
 
   for (const r of rows) {
     for (let c = 0; c < r.length; c++) {
-      const cell = (r[c] || '').trim();
+      const cell = sanitizeCellText(r[c]);
       const norm = normalizeText(cell);
-      if (norm.startsWith('NOME DO MENTORANDO')) {
+      if (
+        norm.startsWith('NOME DO MENTORANDO') ||
+        norm.startsWith('MENTORANDO:') ||
+        norm.startsWith('ESTUDANTE:')
+      ) {
         for (let k = c + 1; k < r.length; k++) {
-          if (r[k] && r[k].trim()) {
-            info.studentName = r[k].trim();
+          const val = sanitizeCellText(r[k]);
+          if (val) {
+            info.studentName = val;
             break;
           }
         }
       } else if (norm.startsWith('CONCURSO:')) {
         for (let k = c + 1; k < Math.min(r.length, c + 6); k++) {
-          if (r[k] && r[k].trim() && !normalizeText(r[k]).includes('DATA')) {
-            info.examTitle = r[k].trim();
+          const val = sanitizeCellText(r[k]);
+          if (val && !normalizeText(val).includes('DATA')) {
+            info.examTitle = val;
             break;
           }
         }
       } else if (norm.startsWith('DATA DA SUA PROVA')) {
         for (let k = c + 1; k < Math.min(r.length, c + 4); k++) {
-          if (r[k] && r[k].trim() && !normalizeText(r[k]).includes('FALTAM')) {
-            info.examDate = r[k].trim();
+          const val = sanitizeCellText(r[k]);
+          if (val && !normalizeText(val).includes('FALTAM')) {
+            info.examDate = val;
             break;
           }
         }
@@ -312,9 +334,9 @@ export function parseRegistro(csvText, config) {
     if (rowNumber < 5) continue;
 
     const r = rows[i];
-    const matCell = (r[colMat] || '').trim();
-    const fltCell = (r[colFlt] || '').trim();
-    const blkCell = (r[colBlk] || '').trim();
+    const matCell = sanitizeCellText(r[colMat]);
+    const fltCell = sanitizeCellText(r[colFlt]);
+    const blkCell = sanitizeCellText(r[colBlk]);
 
     if (matCell) {
       currentSubjectRaw = matCell.replace(/\s+/g, ' ').trim();
@@ -333,10 +355,10 @@ export function parseRegistro(csvText, config) {
 
     for (const cDef of cyclesCfg) {
       const sc = cDef.startCol;
-      const dateRaw = (r[sc] || '').trim();
-      const segRaw = (r[sc + 1] || '').trim();
-      const duvRaw = (r[sc + 2] || '').trim();
-      const errRaw = (r[sc + 3] || '').trim();
+      const dateRaw = sanitizeCellText(r[sc]);
+      const segRaw = sanitizeCellText(r[sc + 1]);
+      const duvRaw = sanitizeCellText(r[sc + 2]);
+      const errRaw = sanitizeCellText(r[sc + 3]);
 
       const hasInput = Boolean(dateRaw || segRaw || duvRaw || errRaw);
       if (!hasInput) continue;
@@ -401,18 +423,20 @@ export function parseControlePorBloco(csvText) {
 
   for (let i = 0; i < rows.length; i++) {
     const r = rows[i];
-    const col1 = (r[1] || '').trim();
+    const col1 = sanitizeCellText(r[1]);
     if (col1.startsWith('Legislação Correlata')) {
       lcNote = col1;
       continue;
     }
 
-    const siglaA = (r[2] || '').trim().replace(/\s+/g, '');
+    const siglaA = sanitizeCellText(r[2]).replace(/\s+/g, '');
     if (!siglaA || normalizeText(siglaA) === 'SIGLAS') continue;
 
+    const matNameA = sanitizeCellText(r[3]);
     const meta = SUBJECT_META.find(
       (m) => m.sigla.replace(/\s+/g, '') === siglaA
-    ) || matchSubjectMeta(r[3] || siglaA);
+    ) || matchSubjectMeta(matNameA || siglaA);
+    if (!meta) continue;
 
     const entry = {
       sigla: meta.sigla,
@@ -422,7 +446,7 @@ export function parseControlePorBloco(csvText) {
     };
 
     for (const bc of blockCols) {
-      const segRaw = (r[bc.segCol] || '').trim();
+      const segRaw = sanitizeCellText(r[bc.segCol]);
       const isSemFiltro = normalizeText(segRaw) === 'SEM FILTRO';
       if (isSemFiltro) {
         semFiltroMap[`${meta.sigla}:${bc.bloco}`] = true;
@@ -449,7 +473,8 @@ export function parseControlePorBloco(csvText) {
 
 export function parseDurationMinutes(raw) {
   if (!raw) return 0;
-  const s = String(raw).trim();
+  const s = sanitizeCellText(raw);
+  if (!s) return 0;
   const m = s.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
   if (m) {
     return Number(m[1]) * 60 + Number(m[2]);
@@ -488,7 +513,7 @@ export function parsePlanoDeEstudos(tabsMap, sheetsConfig) {
     for (let rIdx = 0; rIdx < rows.length; rIdx++) {
       const row = rows[rIdx];
       for (let cIdx = 0; cIdx < row.length; cIdx++) {
-        const cell = (row[cIdx] || '').trim();
+        const cell = sanitizeCellText(row[cIdx]);
         const weekMatch = cell.match(/^SEMANA\s+N[º°o]\s*0*(\d+)$/i);
         if (!weekMatch) continue;
 
@@ -500,7 +525,7 @@ export function parsePlanoDeEstudos(tabsMap, sheetsConfig) {
         // Localiza dinamicamente a coluna de "SEGUNDA" na mesma linha (trata deslocamento da Semana 12)
         let mondayCol = -1;
         for (let k = cIdx + 1; k < Math.min(row.length, cIdx + 6); k++) {
-          if (normalizeText(row[k]) === 'SEGUNDA') {
+          if (normalizeText(sanitizeCellText(row[k])) === 'SEGUNDA') {
             mondayCol = k;
             break;
           }
@@ -513,7 +538,7 @@ export function parsePlanoDeEstudos(tabsMap, sheetsConfig) {
 
         const days = dayNames.map((dayName, dOffset) => {
           const colIndex = mondayCol + dOffset;
-          const dateStr = (dateRow[colIndex] || '').trim();
+          const dateStr = sanitizeCellText(dateRow[colIndex]);
           const sessions = [];
 
           // 6 sessões por dia; cada sessão ocupa 5 linhas: Status, Atividades, Questões, Tempo, Check
@@ -526,11 +551,11 @@ export function parsePlanoDeEstudos(tabsMap, sheetsConfig) {
 
             if (checkIdx >= rows.length) break;
 
-            const status = ((rows[statusIdx] || [])[colIndex] || '').trim();
-            const activity = ((rows[actIdx] || [])[colIndex] || '').trim();
-            const questions = ((rows[qIdx] || [])[colIndex] || '').trim();
-            const time = ((rows[timeIdx] || [])[colIndex] || '').trim();
-            const checkRaw = ((rows[checkIdx] || [])[colIndex] || '').trim().toUpperCase();
+            const status = sanitizeCellText((rows[statusIdx] || [])[colIndex]);
+            const activity = sanitizeCellText((rows[actIdx] || [])[colIndex]);
+            const questions = sanitizeCellText((rows[qIdx] || [])[colIndex]);
+            const time = sanitizeCellText((rows[timeIdx] || [])[colIndex]);
+            const checkRaw = sanitizeCellText((rows[checkIdx] || [])[colIndex]).toUpperCase();
             const checked = checkRaw === 'TRUE' || checkRaw === 'VERDADEIRO';
 
             sessions.push({
@@ -579,4 +604,66 @@ export function parsePlanoDeEstudos(tabsMap, sheetsConfig) {
 
   weeks.sort((a, b) => a.weekNum - b.weekNum);
   return weeks;
+}
+
+/**
+ * Varredura local (fallback CSV) de erros de fórmula em todas as abas carregadas no navegador.
+ */
+export function scanCsvTabsForErrors(tabsMap = {}, sheetsConfig = {}) {
+  const entries = Object.entries(tabsMap || {}).filter(([, csv]) => typeof csv === 'string' && csv.length > 0);
+  let totalErrors = 0;
+  const sheetsWithErrors = [];
+  const maxSamplePerSheet = 25;
+
+  for (const [key, csv] of entries) {
+    const sheetName = (sheetsConfig?.[key]?.name || key).trim();
+    const rows = parseCsv(csv);
+    let errCount = 0;
+    const errorsByType = {};
+    const sampleCells = [];
+
+    for (let r = 0; r < rows.length; r++) {
+      const row = rows[r];
+      for (let c = 0; c < row.length; c++) {
+        const val = String(row[c] || '').trim();
+        if (!val || val.charAt(0) !== '#') continue;
+        if (!isSheetErrorToken(val)) continue;
+        errCount += 1;
+        totalErrors += 1;
+        const tok = val.toUpperCase();
+        errorsByType[tok] = (errorsByType[tok] || 0) + 1;
+        if (sampleCells.length < maxSamplePerSheet) {
+          sampleCells.push({
+            a1: `${colIndexToLetter(c)}${r + 1}`,
+            value: tok,
+            formula: ''
+          });
+        }
+      }
+    }
+
+    if (errCount > 0) {
+      sheetsWithErrors.push({
+        sheetName,
+        errorCount: errCount,
+        errorsByType,
+        sampleCells
+      });
+    }
+  }
+
+  const healthy = totalErrors === 0;
+  return {
+    ok: true,
+    source: 'csv',
+    healthy,
+    sheetsScanned: entries.length,
+    totalErrors,
+    orphanHeaders: 0,
+    sheetsWithErrors,
+    summary: healthy
+      ? `Leitura CSV saudável! Nenhum erro de fórmula encontrado nas ${entries.length} aba(s) carregadas.`
+      : `Encontrados ${totalErrors} erro(s) de fórmula em ${sheetsWithErrors.length} aba(s) (leitura CSV).`,
+    checkedAt: new Date().toISOString()
+  };
 }

@@ -647,6 +647,22 @@
 
         <hr class="divider">
 
+        <div class="sheet-health-section">
+          <div class="guide-header">
+            <div>
+              <h3>Saúde da Planilha &amp; Fórmulas</h3>
+              <p class="guide-steps">Verifica todas as abas em busca de erros de fórmula (<code>#ERROR!</code>, <code>#REF!</code>, <code>#DIV/0!</code>, <code>#VALUE!</code>, <code>#N/A</code>) e cabeçalhos órfãos, sem tocar na área <code>BX:CF</code>.</p>
+            </div>
+            <div class="sheet-health-actions">
+              <button id="btn-check-sheet-health" class="btn btn-secondary btn-sm" type="button">Verificar saúde da planilha</button>
+              <button id="btn-repair-sheet-health" class="btn btn-primary btn-sm hidden" type="button">Corrigir fórmulas e sincronizar abas</button>
+            </div>
+          </div>
+          <div id="sheet-health-result" class="sheet-health-result hidden" role="status" aria-live="polite"></div>
+        </div>
+
+        <hr class="divider">
+
         <div class="student-mode-section">
           <div class="guide-header">
             <div>

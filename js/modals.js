@@ -617,6 +617,109 @@ export function setupModals(getState, actions) {
     }
   });
 
+  function renderSheetHealthReport(report) {
+    const box = document.getElementById('sheet-health-result');
+    const btnRepair = document.getElementById('btn-repair-sheet-health');
+    if (!box) return;
+    if (!report) {
+      box.classList.add('hidden');
+      box.innerHTML = '';
+      btnRepair?.classList.add('hidden');
+      return;
+    }
+
+    const healthy = Boolean(report.healthy);
+    box.classList.remove('hidden', 'is-ok', 'is-warn');
+    box.classList.add(healthy ? 'is-ok' : 'is-warn');
+
+    const sheetsWithErrors = Array.isArray(report.sheetsWithErrors) ? report.sheetsWithErrors : [];
+    const sourceLabel = report.source === 'apps_script' ? 'Apps Script (planilha completa)' : 'Leitura CSV local';
+    const localeBadge = report.locale ? `<span class="badge badge-neutral">${escapeHtml(report.locale)}</span>` : '';
+    const orphanBadge =
+      Number(report.orphanHeaders || 0) > 0
+        ? `<span class="badge badge-warning">${report.orphanHeaders} cabeçalho(s) órfão(s)</span>`
+        : '';
+
+    const sheetsHtml = sheetsWithErrors
+      .map((sh) => {
+        const tokensHtml = Object.entries(sh.errorsByType || {})
+          .map(([tok, cnt]) => `<span class="badge badge-danger">${escapeHtml(tok)}: ${cnt}</span>`)
+          .join('');
+        const cellsHtml = (sh.sampleCells || [])
+          .slice(0, 15)
+          .map(
+            (c) =>
+              `<span class="sheet-health-cell-chip" title="${escapeHtml(c.formula || c.value)}">${escapeHtml(c.a1)} (${escapeHtml(c.value)})</span>`
+          )
+          .join('');
+        const extraCount = Math.max(0, (sh.errorCount || 0) - Math.min(15, (sh.sampleCells || []).length));
+        return `
+          <div class="sheet-health-sheet-card">
+            <div class="sheet-health-sheet-head">
+              <strong>${escapeHtml(sh.sheetName)}</strong>
+              <div class="sheet-health-tokens">${tokensHtml}</div>
+            </div>
+            <div class="sheet-health-cells">
+              ${cellsHtml}
+              ${extraCount > 0 ? `<span class="field-hint">+${extraCount} célula(s)</span>` : ''}
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+
+    const noticeHtml = report.remoteNotice
+      ? `<p class="field-hint" style="margin:0;">Aviso Apps Script: ${escapeHtml(report.remoteNotice)}</p>`
+      : '';
+
+    box.innerHTML = `
+      <div class="sheet-health-head">
+        <div>
+          <strong>${healthy ? '✓ Planilha saudável' : `⚠ ${report.totalErrors} erro(s) de fórmula`}</strong>
+          <span class="field-hint"> · ${report.sheetsScanned || 0} aba(s) verificada(s) · ${escapeHtml(sourceLabel)}</span>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          ${localeBadge}
+          ${orphanBadge}
+        </div>
+      </div>
+      <p style="margin:0;">${escapeHtml(report.summary || '')}</p>
+      ${noticeHtml}
+      ${sheetsHtml ? `<div class="sheet-health-list">${sheetsHtml}</div>` : ''}
+    `;
+
+    if (btnRepair) {
+      const showRepair = Boolean(report.canRepair && (!healthy || report.repaired === false));
+      btnRepair.classList.toggle('hidden', !showRepair);
+    }
+  }
+
+  document.getElementById('btn-check-sheet-health')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.textContent = 'Verificando…';
+    try {
+      const report = await actions.checkSheetHealth();
+      renderSheetHealthReport(report);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Verificar saúde da planilha';
+    }
+  });
+
+  document.getElementById('btn-repair-sheet-health')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.textContent = 'Corrigindo…';
+    try {
+      const report = await actions.repairSheetHealth();
+      if (report) renderSheetHealthReport(report);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Corrigir fórmulas e sincronizar abas';
+    }
+  });
+
   function renderStudentModeSection() {
     const state = getState();
     const session = window.ESTUDO_STUDENT_SESSION || null;
@@ -1698,6 +1801,7 @@ export function setupModals(getState, actions) {
           })
         : [];
 
+      const wizardStructureMode = selWizBlocksMode.value === 'single' ? 'enxuto' : 'completo';
       const spec = {
         studentName: inpWizStudent.value.trim(),
         examTitle: inpWizExam.value.trim(),
@@ -1705,6 +1809,8 @@ export function setupModals(getState, actions) {
         templateSpreadsheetId: window.ESTUDO_CONFIG.spreadsheetId,
         spreadsheetTitle: `${inpWizStudent.value.trim()} - ${inpWizExam.value.trim()} - Controle de Resultados`,
         blocksMode: selWizBlocksMode.value,
+        structureMode: wizardStructureMode,
+        blockMinutes: est.minutesPerBlock,
         sharePublicRead: Boolean(chkWizShare?.checked),
         endDateBR: est.endDateBR,
         studyGoal: {
@@ -1712,7 +1818,9 @@ export function setupModals(getState, actions) {
           targetWeeks,
           daysPerWeek: est.daysPerWeek,
           hoursPerDay: est.hoursPerDay,
-          minutesPerQuestion: 3
+          minutesPerQuestion: 3,
+          structureMode: wizardStructureMode,
+          blockMinutes: est.minutesPerBlock
         },
         subjects,
         planWeeks

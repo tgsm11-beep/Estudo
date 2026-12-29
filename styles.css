@@ -2762,6 +2762,93 @@ body {
 }
 
 /* ==========================================================================
+   Modal Sincronização: Saúde da Planilha & Diagnóstico de Fórmulas
+   ========================================================================== */
+
+.sheet-health-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.sheet-health-result {
+  margin-top: 10px;
+  padding: 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-soft, #f8fafc);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 0.85rem;
+}
+
+.sheet-health-result.is-ok {
+  border-color: rgba(27, 127, 86, 0.35);
+  background: rgba(27, 127, 86, 0.06);
+}
+
+.sheet-health-result.is-warn {
+  border-color: rgba(196, 61, 61, 0.35);
+  background: rgba(196, 61, 61, 0.06);
+}
+
+.sheet-health-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.sheet-health-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sheet-health-sheet-card {
+  padding: 9px 11px;
+  border-radius: var(--radius-sm);
+  background: var(--surface, #fff);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sheet-health-sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.sheet-health-tokens {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.sheet-health-cells {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+  font-family: var(--font-mono, monospace);
+  font-size: 0.76rem;
+  color: var(--ink-muted);
+}
+
+.sheet-health-cell-chip {
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(15, 23, 42, 0.06);
+  color: var(--ink);
+}
+
+/* ==========================================================================
    Modal Ajustar Meta: Estrutura da Planilha, Legenda dos Blocos & Prévia
    ========================================================================== */
 

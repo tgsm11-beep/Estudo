@@ -1155,6 +1155,96 @@ export async function postCreateBlocksLegend(config, settings) {
   return data;
 }
 
+/**
+ * Executa diagnóstico de saúde da planilha via Apps Script v7 (ação checkSheetHealth),
+ * listando todas as abas e células com erros de fórmula (#ERROR!, #REF!, #DIV/0!, #VALUE!, #N/A).
+ */
+export async function checkRemoteSheetHealth(config, settings) {
+  const payload = {
+    action: 'checkSheetHealth',
+    profileId: config.id || '',
+    studentToken: config.studentToken || '',
+    spreadsheetId: config.spreadsheetId,
+    sheetName: config.sheetName || 'Registro de Questões',
+    secret: settings?.secret || ''
+  };
+
+  const scriptUrl = (settings?.appsScriptUrl || '').trim();
+  const targetUrl = scriptUrl || `${config.apiBase || '/api'}/write`;
+
+  const res = await fetch(targetUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    redirect: 'follow',
+    body: JSON.stringify(payload)
+  });
+
+  const rawText = await res.text();
+  let data = {};
+  try {
+    data = JSON.parse(rawText);
+  } catch {
+    throw new Error(
+      res.ok
+        ? 'O Apps Script não retornou JSON válido. Atualize o Code.gs para a versão v7.'
+        : `Erro HTTP ${res.status} ao verificar saúde da planilha.`
+    );
+  }
+
+  if (!res.ok || data.ok === false || typeof data.sheetsScanned !== 'number') {
+    const err = new Error(
+      data.error ||
+        'A implantação atual do Apps Script ainda não suporta checkSheetHealth (atualize para a versão v7).'
+    );
+    err.unsupportedAction = typeof data.sheetsScanned !== 'number' && !data.error;
+    throw err;
+  }
+  return data;
+}
+
+/**
+ * Executa reparo seguro de fórmulas em F:BV, limpeza de cabeçalhos órfãos e ressincronização
+ * de "Controle por Bloco", gráficos e totais via Apps Script v7 (ação repairSheetHealth).
+ */
+export async function repairRemoteSheetHealth(config, settings, extraPayload = {}) {
+  const payload = {
+    action: 'repairSheetHealth',
+    profileId: config.id || '',
+    studentToken: config.studentToken || '',
+    spreadsheetId: config.spreadsheetId,
+    sheetName: config.sheetName || 'Registro de Questões',
+    secret: settings?.secret || '',
+    ...extraPayload
+  };
+
+  const scriptUrl = (settings?.appsScriptUrl || '').trim();
+  const targetUrl = scriptUrl || `${config.apiBase || '/api'}/write`;
+
+  const res = await fetch(targetUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    redirect: 'follow',
+    body: JSON.stringify(payload)
+  });
+
+  const rawText = await res.text();
+  let data = {};
+  try {
+    data = JSON.parse(rawText);
+  } catch {
+    throw new Error(
+      res.ok
+        ? 'O Apps Script não retornou JSON válido. Atualize o Code.gs para a versão v7.'
+        : `Erro HTTP ${res.status} ao reparar fórmulas da planilha.`
+    );
+  }
+
+  if (!res.ok || data.ok === false) {
+    throw new Error(data.error || `Erro HTTP ${res.status} ao reparar fórmulas da planilha.`);
+  }
+  return data;
+}
+
 export function downloadFile(filename, content, mimeType) {
   const blob = new Blob([content], { type: mimeType });
   const url = URL.createObjectURL(blob);
