@@ -1,5 +1,6 @@
 import { formatInt } from './charts.js';
-import { formatMinutesHM } from './parser.js';
+import { formatMinutesHM, normalizeText } from './parser.js';
+import { computePdfCheckProgress, findPdfCheckRecord } from './pdf-checklist.js';
 
 function escapeHtml(str) {
   return String(str ?? '')
@@ -13,10 +14,49 @@ function padWeek(n) {
   return String(n).padStart(2, '0');
 }
 
+function matchSessionToRegistroItem(activityText, rawItems = []) {
+  const clean = String(activityText || '').trim();
+  if (!clean || !Array.isArray(rawItems) || rawItems.length === 0) return null;
+
+  const blkMatch = clean.match(/\(Bloco\s+([A-Z])\)/i);
+  const desiredBloco = blkMatch ? blkMatch[1].toUpperCase() : '';
+  const withoutBlk = clean.replace(/\s*\(Bloco\s+[A-Z]\)\s*/i, '').trim();
+
+  const siglaMatch = withoutBlk.match(/^([A-Z0-9]{2,6})\s*[-—–:|]\s*(.+)$/i);
+  const desiredSigla = siglaMatch ? siglaMatch[1].toUpperCase() : '';
+  const topicPart = normalizeText(siglaMatch ? siglaMatch[2] : withoutBlk);
+
+  const candidates = desiredSigla
+    ? rawItems.filter((it) => String(it.sigla || '').toUpperCase() === desiredSigla)
+    : rawItems;
+
+  const byTopic = candidates.filter((it) => {
+    const fNorm = normalizeText(it.filtro);
+    return fNorm === topicPart || (topicPart.length >= 5 && (fNorm.includes(topicPart) || topicPart.includes(fNorm)));
+  });
+
+  if (byTopic.length > 0) {
+    if (desiredBloco) {
+      const exactBlk = byTopic.find((it) => it.bloco === desiredBloco);
+      if (exactBlk) return exactBlk;
+    }
+    return byTopic[0];
+  }
+
+  if (desiredSigla && candidates.length > 0) {
+    return candidates[0];
+  }
+  return null;
+}
+
 export function renderPlano(container, state, actions) {
   const weeks = state.weeks || [];
   const { planSummary } = state.analytics;
   const activeGoal = state.goal?.goal || null;
+  const structureMode = state.analytics?.structureMode || activeGoal?.structureMode || 'completo';
+  const isEnxuto = structureMode === 'enxuto';
+  const rawItems = state.analytics?.rawEnrichedItems || [];
+  const pdfMap = state.pdfChecklist || {};
 
   if (weeks.length === 0) {
     container.innerHTML = `
@@ -24,10 +64,14 @@ export function renderPlano(container, state, actions) {
         <h3>Plano de Estudos ainda não configurado</h3>
         <p>Este perfil ainda não possui abas de Plano de Estudos. Você pode ajustar sua meta de semanas ou criar um cronograma do zero a partir do edital em PDF.</p>
         <div style="margin-top:14px;display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-open-ai-plano-empty">✨ IA Cronograma</button>
           <button type="button" class="btn btn-secondary btn-sm" id="btn-open-goal-plano-empty">Ajustar meta</button>
           <button type="button" class="btn btn-primary btn-sm" id="btn-open-wizard-plano-empty">+ Criar Cronograma do Zero</button>
         </div>
       </div>`;
+    container.querySelector('#btn-open-ai-plano-empty')?.addEventListener('click', () => {
+      actions.openAiScheduleModal();
+    });
     container.querySelector('#btn-open-goal-plano-empty')?.addEventListener('click', () => {
       actions.openGoalModal();
     });
@@ -160,6 +204,43 @@ export function renderPlano(container, state, actions) {
                 ? '<span class="badge badge-warning">Pendente</span>'
                 : '';
 
+          const matched = !isEmpty && s.activity ? matchSessionToRegistroItem(s.activity, rawItems) : null;
+          const pdfRec = matched
+            ? findPdfCheckRecord(pdfMap, {
+                sigla: matched.sigla,
+                filtro: matched.filtro,
+                bloco: matched.bloco,
+                structureMode
+              })
+            : null;
+          const pdfProg = computePdfCheckProgress(pdfRec);
+
+          const quickActionsHtml = !isEmpty && s.activity
+            ? `
+              <div class="plan-session-quick">
+                ${
+                  matched
+                    ? `<button type="button" class="plan-quick-btn" data-plan-quick-cycle="${matched.rowNumber}" data-plan-quick-cyclenum="${matched.nextCycleNum || 1}" title="Lançar questões pré-preenchidas">+ C${matched.nextCycleNum || 1}</button>`
+                    : ''
+                }
+                <button type="button" class="plan-quick-btn"
+                  data-plan-quick-hours-materia="${escapeHtml(matched?.materia || '')}"
+                  data-plan-quick-hours-topic="${escapeHtml(matched?.filtro || s.activity)}"
+                  title="Lançar horas desta sessão">+ h</button>
+                ${
+                  matched
+                    ? `<button type="button" class="plan-quick-btn is-${pdfProg.tone}"
+                         data-plan-quick-pdf-sigla="${escapeHtml(matched.sigla)}"
+                         data-plan-quick-pdf-materia="${escapeHtml(matched.materia)}"
+                         data-plan-quick-pdf-filtro="${escapeHtml(matched.filtro)}"
+                         data-plan-quick-pdf-bloco="${escapeHtml(isEnxuto ? 'Único' : matched.bloco)}"
+                         title="Conferência de PDF (${pdfProg.checksDone}/3)">📄 ${escapeHtml(pdfProg.badgeLabel)}</button>`
+                    : ''
+                }
+              </div>
+            `
+            : '';
+
           return `
             <div class="plan-session-card ${s.checked ? 'is-done' : ''} ${s.isSuggested && !s.checked ? 'is-suggested' : ''} ${isEmpty ? 'is-empty' : ''}"
                  data-edit-session="${day.dayIndex}:${s.sessionNum}"
@@ -182,6 +263,7 @@ export function renderPlano(container, state, actions) {
               `
                   : ''
               }
+              ${quickActionsHtml}
             </div>
           `;
         })
@@ -212,6 +294,9 @@ export function renderPlano(container, state, actions) {
         </p>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+        <button type="button" class="btn btn-secondary btn-sm" id="btn-open-ai-plano">
+          ✨ IA Cronograma
+        </button>
         <button type="button" class="btn btn-secondary btn-sm" id="btn-open-goal-plano">
           Ajustar meta
         </button>
@@ -267,6 +352,10 @@ export function renderPlano(container, state, actions) {
     <div class="plan-week-grid">${daysGridHtml}</div>
   `;
 
+  container.querySelector('#btn-open-ai-plano')?.addEventListener('click', () => {
+    actions.openAiScheduleModal();
+  });
+
   container.querySelector('#btn-open-goal-plano')?.addEventListener('click', () => {
     actions.openGoalModal();
   });
@@ -304,6 +393,39 @@ export function renderPlano(container, state, actions) {
 
   container.querySelector('#btn-next-week')?.addEventListener('click', () => {
     if (activeWeek.weekNum < maxWeekNum) actions.selectWeek(activeWeek.weekNum + 1);
+  });
+
+  container.querySelectorAll('[data-plan-quick-cycle]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      actions.openCycleModal({
+        rowNumber: Number(btn.dataset.planQuickCycle),
+        cycleNum: Number(btn.dataset.planQuickCyclenum) || 1
+      });
+    });
+  });
+
+  container.querySelectorAll('[data-plan-quick-hours-topic]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      actions.openHoursModal({
+        materia: btn.dataset.planQuickHoursMateria,
+        conteudo: btn.dataset.planQuickHoursTopic,
+        tipo: 'Teoria/PDF'
+      });
+    });
+  });
+
+  container.querySelectorAll('[data-plan-quick-pdf-filtro]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      actions.openPdfCheckModal({
+        sigla: btn.dataset.planQuickPdfSigla,
+        materia: btn.dataset.planQuickPdfMateria,
+        filtro: btn.dataset.planQuickPdfFiltro,
+        bloco: btn.dataset.planQuickPdfBloco
+      });
+    });
   });
 
   container.querySelectorAll('[data-edit-session]').forEach((card) => {

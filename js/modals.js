@@ -1,7 +1,22 @@
 import { APPS_SCRIPT_CODE } from './apps-script-code.js';
+import {
+  AI_PROVIDERS,
+  buildAiSchedulePayload,
+  buildAiSchedulePrompt,
+  loadAiSchedulePrefs,
+  requestAiScheduleSuggestion,
+  saveAiSchedulePrefs
+} from './ai-schedule.js';
 import { formatPct } from './charts.js';
 import { MAX_GOAL_WEEKS, computeStudyGoal, normalizeStudyGoal } from './goal.js';
 import { colIndexToLetter, formatDateBR } from './parser.js';
+import {
+  buildPdfCheckKey,
+  computePdfCheckProgress,
+  findPdfCheckRecord,
+  normalizePdfCheckRecord,
+  sanitizePdfUrl
+} from './pdf-checklist.js';
 import {
   buildMentorshipReportHtml,
   loadMentorNotes,
@@ -1923,8 +1938,311 @@ export function setupModals(getState, actions) {
     }
   });
 
+  // =========================================================================
+  // Modal 10: IA Cronograma (Prompt Estruturado + Endpoint Opcional)
+  // =========================================================================
+  const aiContextStrip = document.getElementById('ai-context-strip');
+  const selAiFocus = document.getElementById('ai-focus-select');
+  const selAiProvider = document.getElementById('ai-provider-select');
+  const inpAiExtraNotes = document.getElementById('ai-extra-notes');
+  const txtAiPrompt = document.getElementById('ai-schedule-prompt');
+  const inpAiEndpointUrl = document.getElementById('ai-endpoint-url');
+  const btnAiRebuild = document.getElementById('btn-ai-rebuild-prompt');
+  const btnAiCopyOnly = document.getElementById('btn-ai-copy-only');
+  const btnAiCopyOpen = document.getElementById('btn-ai-copy-open');
+  const btnAiRunEndpoint = document.getElementById('btn-ai-run-endpoint');
+  const boxAiEndpointResult = document.getElementById('ai-endpoint-result');
+
+  function refreshAiPromptContent() {
+    const state = getState();
+    const cfg = window.ESTUDO_CONFIG || {};
+    const focus = selAiFocus?.value || 'balanced';
+    const extraNotes = inpAiExtraNotes?.value || '';
+    const prompt = buildAiSchedulePrompt(state, cfg, { focus, extraNotes });
+    if (txtAiPrompt) txtAiPrompt.value = prompt;
+
+    const payload = buildAiSchedulePayload(state, cfg, { focus, extraNotes });
+    if (aiContextStrip) {
+      const utilText = payload.goal.utilizationPct !== null ? `${payload.goal.utilizationPct}% cap.` : '—';
+      aiContextStrip.innerHTML = `
+        <span>
+          <strong>${escapeHtml(payload.profile.exam)}</strong> ·
+          Cobertura: <strong>${payload.progress.topicosEstudados}/${payload.progress.totalTopicos}</strong> (${String(payload.progress.pctEdital).replace('.', ',')}%) ·
+          <strong>${String(payload.goal.hoursPerWeekBudget).replace('.', ',')}h/sem</strong> ·
+          Meta: <strong>${payload.goal.targetWeeks} sem.</strong> (${utilText}) ·
+          Pontos fracos: <strong>${payload.weakTopics.length}</strong>
+        </span>
+      `;
+    }
+    saveAiSchedulePrefs(
+      {
+        focus,
+        provider: selAiProvider?.value || 'chatgpt',
+        endpointUrl: inpAiEndpointUrl?.value?.trim() || '/api/ai-schedule',
+        extraNotes
+      },
+      cfg.id
+    );
+  }
+
+  async function copyTextSafe(text) {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return ok;
+  }
+
+  selAiFocus?.addEventListener('change', refreshAiPromptContent);
+  selAiProvider?.addEventListener('change', () => {
+    saveAiSchedulePrefs({ provider: selAiProvider.value }, window.ESTUDO_CONFIG?.id);
+  });
+  inpAiExtraNotes?.addEventListener('input', refreshAiPromptContent);
+  inpAiEndpointUrl?.addEventListener('change', () => {
+    saveAiSchedulePrefs({ endpointUrl: inpAiEndpointUrl.value.trim() || '/api/ai-schedule' }, window.ESTUDO_CONFIG?.id);
+  });
+  btnAiRebuild?.addEventListener('click', () => {
+    refreshAiPromptContent();
+    actions.toast('Prompt atualizado com os dados mais recentes do perfil.', 'info');
+  });
+
+  btnAiCopyOnly?.addEventListener('click', async () => {
+    const text = txtAiPrompt?.value?.trim();
+    if (!text) return;
+    try {
+      await copyTextSafe(text);
+      actions.toast('Prompt estruturado copiado para a área de transferência!', 'success');
+    } catch {
+      actions.toast('Selecione o texto do prompt e copie manualmente (Ctrl+C).', 'warning');
+    }
+  });
+
+  btnAiCopyOpen?.addEventListener('click', async () => {
+    const text = txtAiPrompt?.value?.trim();
+    if (!text) return;
+    const providerId = selAiProvider?.value || 'chatgpt';
+    const provider = AI_PROVIDERS.find((p) => p.id === providerId) || AI_PROVIDERS[0];
+    try {
+      await copyTextSafe(text);
+    } catch {
+      // prossegue abrindo a IA mesmo se o navegador bloquear clipboard
+    }
+    const url = provider.buildUrl(text);
+    window.open(url, '_blank', 'noopener,noreferrer');
+    actions.toast(`Prompt copiado! Abrindo ${provider.label} — cole (Ctrl+V) se não preencher automaticamente.`, 'success');
+  });
+
+  btnAiRunEndpoint?.addEventListener('click', async () => {
+    const state = getState();
+    const cfg = window.ESTUDO_CONFIG || {};
+    const endpointUrl = inpAiEndpointUrl?.value?.trim() || '/api/ai-schedule';
+    const payload = buildAiSchedulePayload(state, cfg, {
+      focus: selAiFocus?.value || 'balanced',
+      extraNotes: inpAiExtraNotes?.value || ''
+    });
+    const prompt = txtAiPrompt?.value?.trim() || buildAiSchedulePrompt(state, cfg);
+
+    btnAiRunEndpoint.disabled = true;
+    btnAiRunEndpoint.textContent = 'Gerando…';
+    try {
+      const res = await requestAiScheduleSuggestion(endpointUrl, payload, prompt);
+      if (boxAiEndpointResult) {
+        const adjHtml = Array.isArray(res.adjustments) && res.adjustments.length > 0
+          ? `<ul class="ai-res-list">${res.adjustments.map((a) => `<li>${escapeHtml(a)}</li>`).join('')}</ul>`
+          : '';
+        const weekHtml = Array.isArray(res.weeklyPlan) && res.weeklyPlan.length > 0
+          ? `<div class="ai-res-week">${res.weeklyPlan
+              .map(
+                (d) => `
+                  <div class="ai-res-day">
+                    <strong>${escapeHtml(d.day)}</strong>
+                    <span>${(d.slots || []).map((sl) => `[${escapeHtml(sl.sigla)}] ${escapeHtml(sl.topic)} (${sl.minutes}m)`).join(' · ')}</span>
+                  </div>
+                `
+              )
+              .join('')}</div>`
+          : '';
+        const fallbackMd = !weekHtml && res.markdown ? `<pre class="code-block">${escapeHtml(res.markdown)}</pre>` : '';
+        boxAiEndpointResult.innerHTML = `
+          <div class="ai-res-head">
+            <strong>${escapeHtml(res.summary || 'Sugestão de cronograma gerada')}</strong>
+            <button type="button" class="btn btn-ghost btn-xs" id="btn-ai-copy-result">Copiar sugestão</button>
+          </div>
+          ${adjHtml}
+          ${weekHtml}
+          ${fallbackMd}
+        `;
+        boxAiEndpointResult.classList.remove('hidden');
+        boxAiEndpointResult.querySelector('#btn-ai-copy-result')?.addEventListener('click', async () => {
+          const md = res.markdown || res.summary || '';
+          if (md) {
+            await copyTextSafe(md).catch(() => {});
+            actions.toast('Sugestão copiada!', 'success');
+          }
+        });
+      }
+      actions.toast('Sugestão de cronograma gerada com sucesso!', 'success');
+    } catch (err) {
+      actions.toast(err instanceof Error ? err.message : 'Erro ao consultar endpoint de sugestão.', 'danger');
+    } finally {
+      btnAiRunEndpoint.disabled = false;
+      btnAiRunEndpoint.textContent = 'Gerar sugestão';
+    }
+  });
+
+  // =========================================================================
+  // Modal 11: Conferência de PDF das Aulas
+  // =========================================================================
+  const formPdfCheck = document.getElementById('form-pdf-check');
+  const inpPdfCheckUrl = document.getElementById('pdf-check-url');
+  const btnPdfCheckOpenUrl = document.getElementById('btn-pdf-check-open-url');
+  const inpPdfCheckRef = document.getElementById('pdf-check-ref');
+  const inpPdfCheckFilePicker = document.getElementById('pdf-check-file-picker');
+  const inpPdfCheckTotal = document.getElementById('pdf-check-total-pages');
+  const inpPdfCheckCurrent = document.getElementById('pdf-check-current-page');
+  const chkPdfCheckDone = document.getElementById('pdf-check-done');
+  const chkPdfCheckSummary = document.getElementById('pdf-check-summary');
+  const chkPdfCheckQuestions = document.getElementById('pdf-check-questions');
+  const btnPdfCheckClear = document.getElementById('btn-pdf-check-clear');
+
+  let currentPdfCheckCtx = null;
+
+  function updatePdfCheckPreview() {
+    const cleanUrl = sanitizePdfUrl(inpPdfCheckUrl?.value || '');
+    if (btnPdfCheckOpenUrl) {
+      if (cleanUrl) {
+        btnPdfCheckOpenUrl.href = cleanUrl;
+        btnPdfCheckOpenUrl.classList.remove('hidden');
+      } else {
+        btnPdfCheckOpenUrl.href = '#';
+        btnPdfCheckOpenUrl.classList.add('hidden');
+      }
+    }
+
+    const prog = computePdfCheckProgress({
+      pdfUrl: cleanUrl,
+      pdfRef: inpPdfCheckRef?.value || '',
+      totalPages: Number(inpPdfCheckTotal?.value || 0),
+      currentPage: Number(inpPdfCheckCurrent?.value || 0),
+      pdfDone: Boolean(chkPdfCheckDone?.checked),
+      summaryDone: Boolean(chkPdfCheckSummary?.checked),
+      questionsDone: Boolean(chkPdfCheckQuestions?.checked)
+    });
+
+    const lbl = document.getElementById('pdf-check-progress-label');
+    const pctEl = document.getElementById('pdf-check-pages-pct');
+    const fill = document.getElementById('pdf-check-progress-fill');
+    if (lbl) lbl.textContent = `Checklist: ${prog.checksDone}/${prog.totalChecks} concluídos`;
+    if (pctEl) {
+      pctEl.textContent =
+        prog.pagePct !== null
+          ? `${prog.pagePct}% das páginas`
+          : prog.isComplete
+            ? '100% conferido'
+            : '—';
+    }
+    if (fill) {
+      const barW = prog.pagePct !== null ? prog.pagePct : Math.round((prog.checksDone / 3) * 100);
+      fill.style.width = `${barW}%`;
+      fill.className = `goal-mini-fill is-${prog.isComplete ? 'success' : 'info'}`;
+    }
+  }
+
+  inpPdfCheckFilePicker?.addEventListener('change', (e) => {
+    const file = e.target.files?.[0];
+    if (file && inpPdfCheckRef) {
+      // Lê APENAS o nome do arquivo — nunca carrega nem salva o binário do PDF
+      inpPdfCheckRef.value = String(file.name || '').slice(0, 180);
+      updatePdfCheckPreview();
+      actions.toast(`Referência "${file.name}" vinculada (somente nome, sem armazenar arquivo pesado).`, 'info');
+    }
+    e.target.value = '';
+  });
+
+  [
+    inpPdfCheckUrl,
+    inpPdfCheckRef,
+    inpPdfCheckTotal,
+    inpPdfCheckCurrent,
+    chkPdfCheckDone,
+    chkPdfCheckSummary,
+    chkPdfCheckQuestions
+  ].forEach((el) => {
+    el?.addEventListener('input', updatePdfCheckPreview);
+    el?.addEventListener('change', updatePdfCheckPreview);
+  });
+
+  formPdfCheck?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!currentPdfCheckCtx) return;
+
+    const rawUrl = (inpPdfCheckUrl?.value || '').trim();
+    const safeUrl = sanitizePdfUrl(rawUrl);
+    if (rawUrl && !safeUrl) {
+      actions.toast('Informe um link válido começando com http:// ou https://', 'warning');
+      return;
+    }
+
+    const submitBtn = document.getElementById('btn-pdf-check-submit');
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Salvando…';
+    }
+
+    try {
+      const record = normalizePdfCheckRecord({
+        ...currentPdfCheckCtx,
+        pdfUrl: safeUrl,
+        pdfRef: (inpPdfCheckRef?.value || '').trim(),
+        totalPages: Number(inpPdfCheckTotal?.value || 0),
+        currentPage: Number(inpPdfCheckCurrent?.value || 0),
+        pdfDone: Boolean(chkPdfCheckDone?.checked),
+        summaryDone: Boolean(chkPdfCheckSummary?.checked),
+        questionsDone: Boolean(chkPdfCheckQuestions?.checked),
+        updatedAt: new Date().toISOString()
+      });
+      await actions.savePdfCheck(record, { clear: false });
+      closeModal('modal-pdf-check');
+    } finally {
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = 'Salvar Conferência';
+      }
+    }
+  });
+
+  btnPdfCheckClear?.addEventListener('click', async () => {
+    if (!currentPdfCheckCtx) return;
+    btnPdfCheckClear.disabled = true;
+    try {
+      const cleared = normalizePdfCheckRecord({
+        ...currentPdfCheckCtx,
+        pdfUrl: '',
+        pdfRef: '',
+        totalPages: 0,
+        currentPage: 0,
+        pdfDone: false,
+        summaryDone: false,
+        questionsDone: false,
+        updatedAt: new Date().toISOString()
+      });
+      await actions.savePdfCheck(cleared, { clear: true });
+      closeModal('modal-pdf-check');
+    } finally {
+      btnPdfCheckClear.disabled = false;
+    }
+  });
+
   return {
-    openCycleModal({ rowNumber, cycleNum } = {}) {
+    openCycleModal({ rowNumber, sigla, filtro, bloco, cycleNum } = {}) {
       const state = getState();
       const subjects = state.analytics?.subjectsSummary || [];
       const items = getRawItems();
@@ -1934,13 +2252,30 @@ export function setupModals(getState, actions) {
         .map((s) => `<option value="${escapeHtml(s.sigla)}">${escapeHtml(s.sigla)} — ${escapeHtml(s.materia)}</option>`)
         .join('');
 
-      const target = rowNumber ? items.find((it) => it.rowNumber === rowNumber) : items[0];
+      let target = rowNumber ? items.find((it) => it.rowNumber === rowNumber) : null;
+      if (!target && (sigla || filtro)) {
+        target =
+          items.find(
+            (it) =>
+              (!sigla || it.sigla === sigla) &&
+              (!filtro || it.filtro === filtro) &&
+              (!bloco || it.bloco === bloco)
+          ) ||
+          items.find((it) => (!sigla || it.sigla === sigla) && (!filtro || it.filtro === filtro)) ||
+          items.find((it) => sigla && it.sigla === sigla) ||
+          null;
+      }
+      if (!target) target = items[0];
+
       if (target) {
         selMateria.value = target.sigla;
         populateFilterDropdown(target.sigla, target.filtro);
-        populateBlocoDropdown(target.sigla, target.filtro, target.bloco);
+        populateBlocoDropdown(target.sigla, target.filtro, bloco || target.bloco);
         loadCycleFieldsFromSelection(cycleNum || target.nextCycleNum || 1);
       }
+
+      const advDetails = document.getElementById('cycle-advanced-details');
+      if (advDetails) advDetails.open = false;
 
       openModal('modal-cycle');
       setTimeout(() => inpSeguros.focus(), 60);
@@ -2007,7 +2342,10 @@ export function setupModals(getState, actions) {
         opts.push('<option value="__custom__">Outra matéria…</option>');
         selHoursMateria.innerHTML = opts.join('');
         if (prefill.materia) {
-          selHoursMateria.value = prefill.materia;
+          const matchedSubj = subjects.find(
+            (s) => s.materia === prefill.materia || s.sigla === prefill.materia
+          );
+          selHoursMateria.value = matchedSubj ? matchedSubj.materia || matchedSubj.sigla : prefill.materia;
         }
       }
       wrapHoursCustomMateria?.classList.add('hidden');
@@ -2146,6 +2484,65 @@ export function setupModals(getState, actions) {
 
       setPdfModalTab('config');
       openModal('modal-pdf-report');
+    },
+
+    openAiScheduleModal() {
+      const cfg = window.ESTUDO_CONFIG || {};
+      const prefs = loadAiSchedulePrefs(cfg.id);
+      if (selAiFocus) selAiFocus.value = prefs.focus || 'balanced';
+      if (selAiProvider) selAiProvider.value = prefs.provider || 'chatgpt';
+      if (inpAiEndpointUrl) inpAiEndpointUrl.value = prefs.endpointUrl || '/api/ai-schedule';
+      if (inpAiExtraNotes) inpAiExtraNotes.value = prefs.extraNotes || '';
+      if (boxAiEndpointResult) boxAiEndpointResult.classList.add('hidden');
+      refreshAiPromptContent();
+      openModal('modal-ai-schedule');
+    },
+
+    openPdfCheckModal({ sigla = '', materia = '', filtro = '', topico = '', bloco = '' } = {}) {
+      const state = getState();
+      const structureMode =
+        state.analytics?.structureMode || window.ESTUDO_CONFIG?.studyGoal?.structureMode || 'completo';
+      const topicLabel = String(filtro || topico || '').trim();
+      if (!topicLabel) return;
+
+      const effectiveBloco = structureMode === 'enxuto' ? 'Único' : bloco || 'A';
+      const key = buildPdfCheckKey({
+        sigla,
+        filtro: topicLabel,
+        bloco: effectiveBloco,
+        structureMode
+      });
+      const existing = findPdfCheckRecord(state.pdfChecklist || {}, {
+        sigla,
+        filtro: topicLabel,
+        bloco: effectiveBloco,
+        structureMode
+      });
+
+      currentPdfCheckCtx = {
+        key: existing?.key || key,
+        sigla: sigla || existing?.sigla || '',
+        materia: materia || existing?.materia || sigla || '',
+        topico: topicLabel,
+        bloco: effectiveBloco,
+        structureMode
+      };
+
+      const subtitle = document.getElementById('modal-pdf-check-subtitle');
+      if (subtitle) {
+        subtitle.textContent = `${currentPdfCheckCtx.sigla ? `${currentPdfCheckCtx.sigla} · ` : ''}${topicLabel}${structureMode === 'enxuto' ? '' : ` (Bloco ${effectiveBloco})`}`;
+      }
+
+      if (inpPdfCheckUrl) inpPdfCheckUrl.value = existing?.pdfUrl || '';
+      if (inpPdfCheckRef) inpPdfCheckRef.value = existing?.pdfRef || '';
+      if (inpPdfCheckTotal) inpPdfCheckTotal.value = existing?.totalPages ? String(existing.totalPages) : '';
+      if (inpPdfCheckCurrent) inpPdfCheckCurrent.value = existing?.currentPage ? String(existing.currentPage) : '';
+      if (chkPdfCheckDone) chkPdfCheckDone.checked = Boolean(existing?.pdfDone);
+      if (chkPdfCheckSummary) chkPdfCheckSummary.checked = Boolean(existing?.summaryDone);
+      if (chkPdfCheckQuestions) chkPdfCheckQuestions.checked = Boolean(existing?.questionsDone);
+
+      updatePdfCheckPreview();
+      openModal('modal-pdf-check');
     }
   };
 }

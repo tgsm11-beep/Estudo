@@ -4,7 +4,8 @@ import {
   applyPendingToRegistro,
   computeAnalytics,
   computePlanSummary,
-  extendPlanWeeksToGoal
+  extendPlanWeeksToGoal,
+  sanitizePlanWeeksForProfile
 } from './analytics.js';
 import { computeHoursLogSummary, computeStudyGoal, normalizeStudyGoal } from './goal.js';
 import { setupModals } from './modals.js';
@@ -16,6 +17,12 @@ import {
   parseRegistro,
   scanCsvTabsForErrors
 } from './parser.js';
+import {
+  loadPdfChecklistLocal,
+  mergePdfChecklistMaps,
+  normalizePdfCheckRecord,
+  savePdfChecklistLocal
+} from './pdf-checklist.js';
 import {
   authenticateStudentToken,
   callSyllabusAction,
@@ -30,6 +37,7 @@ import {
   exportRegistroCsv,
   fetchAllSheetTabs,
   fetchRemoteHoursLog,
+  fetchRemotePdfChecklist,
   isBuiltinProfile,
   isSyllabusNotFoundError,
   loadEmailPrefs,
@@ -42,6 +50,7 @@ import {
   normalizeHoursLogEntry,
   postCreateBlocksLegend,
   postRemoteHoursLog,
+  postRemotePdfChecklist,
   postSheetStructure,
   pushOperationsToSheet,
   removeCustomProfile,
@@ -93,6 +102,8 @@ const state = {
   hoursLog: loadHoursLogLocal(config.id),
   hoursSummary: null,
   hoursRemoteSynced: false,
+  pdfChecklist: loadPdfChecklistLocal(config.id),
+  pdfRemoteSynced: false,
   writeConfiguredServer: false,
   writeModeServer: 'client_or_local',
   fetchedAt: null,
@@ -206,7 +217,8 @@ function recomputeAndRender(focusOptions = null) {
 
   const withSyllabus = applyPendingSyllabusOpsToRegistro(state.baseRegistro, state.pendingSyllabusOps);
   const mergedRegistro = applyPendingToRegistro(withSyllabus, state.pendingOps);
-  const sheetWeeks = applyPendingToPlano(state.baseWeeks, state.pendingOps);
+  const rawSheetWeeks = applyPendingToPlano(state.baseWeeks, state.pendingOps);
+  const sheetWeeks = sanitizePlanWeeksForProfile(rawSheetWeeks, mergedRegistro, config);
   state.analytics = computeAnalytics(mergedRegistro, state.controle, sheetWeeks, config);
   state.goal = computeStudyGoal(state.analytics, config.studyGoal, state.controle?.semFiltroMap);
   state.weeks = extendPlanWeeksToGoal(sheetWeeks, state.goal, state.extendedPlanSessions);
@@ -242,6 +254,7 @@ function updateHeaderIndicators() {
   const pendingCount = Object.keys(state.pendingOps || {}).length;
   const pill = document.getElementById('sync-status-pill');
   const label = document.getElementById('sync-status-label');
+  const moreStatus = document.getElementById('header-more-status');
   const btnSync = document.getElementById('btn-sync-pending');
   const pendingLabel = document.getElementById('pending-count-label');
 
@@ -261,6 +274,9 @@ function updateHeaderIndicators() {
     pill.classList.add('is-live');
     label.textContent = 'Planilha ao vivo (leitura)';
     btnSync.classList.add('hidden');
+  }
+  if (moreStatus) {
+    moreStatus.textContent = label.textContent;
   }
 
   if (state.analytics) {
@@ -357,6 +373,7 @@ async function loadData({ silent = false } = {}) {
     errorEl.classList.add('hidden');
     recomputeAndRender();
     loadRemoteHoursLog();
+    loadRemotePdfChecklist();
 
     if (silent) {
       toast('Dados atualizados da planilha!', 'success');
@@ -390,6 +407,22 @@ async function loadRemoteHoursLog() {
     }
   } catch {
     // Mantém silenciosamente o espelho local (ex.: Apps Script ainda na v3 ou offline)
+  }
+}
+
+async function loadRemotePdfChecklist() {
+  const canRemote = Boolean(state.writeConfiguredServer || state.settings?.appsScriptUrl);
+  if (!canRemote) return;
+  try {
+    const remoteEntries = await fetchRemotePdfChecklist(config, state.settings);
+    const merged = mergePdfChecklistMaps(remoteEntries, state.pdfChecklist);
+    state.pdfChecklist = savePdfChecklistLocal(merged, config.id);
+    state.pdfRemoteSynced = true;
+    if (['dashboard', 'meta', 'questoes', 'plano'].includes(state.activeTab)) {
+      renderActiveView();
+    }
+  } catch {
+    // Mantém silenciosamente o espelho local (ex.: Apps Script ainda anterior à v8 ou offline)
   }
 }
 
@@ -1316,6 +1349,89 @@ const actions = {
     modals.openPdfReportModal();
   },
 
+  openAiScheduleModal() {
+    if (!state.analytics) {
+      toast('Aguarde os dados da planilha carregarem para montar o resumo.', 'warning');
+      return;
+    }
+    modals.openAiScheduleModal();
+  },
+
+  openPdfCheckModal(target) {
+    if (!state.analytics) return;
+    modals.openPdfCheckModal(target);
+  },
+
+  async savePdfCheck(record, { clear = false } = {}) {
+    const normalized = normalizePdfCheckRecord({ ...record, pendingSync: true });
+    if (!normalized.key) return;
+
+    const nextMap = { ...(state.pdfChecklist || {}) };
+    if (clear) {
+      delete nextMap[normalized.key];
+    } else {
+      nextMap[normalized.key] = normalized;
+    }
+    state.pdfChecklist = savePdfChecklistLocal(nextMap, config.id);
+    renderActiveView();
+
+    const canRemote = Boolean(state.writeConfiguredServer || state.settings?.appsScriptUrl);
+    if (!canRemote) {
+      toast(
+        clear
+          ? 'Vínculo de PDF removido localmente.'
+          : 'Conferência de PDF salva localmente! Conecte o Apps Script para sincronizar na aba "Conferencia_PDF".',
+        clear ? 'default' : 'warning'
+      );
+      return;
+    }
+
+    try {
+      const res = await postRemotePdfChecklist(normalized, config, state.settings);
+      if (Array.isArray(res.entries)) {
+        const merged = mergePdfChecklistMaps(
+          res.entries,
+          Object.fromEntries(
+            Object.entries(state.pdfChecklist).filter(([k]) => k !== normalized.key)
+          )
+        );
+        state.pdfChecklist = savePdfChecklistLocal(merged, config.id);
+      } else if (!clear && state.pdfChecklist[normalized.key]) {
+        state.pdfChecklist = savePdfChecklistLocal(
+          {
+            ...state.pdfChecklist,
+            [normalized.key]: { ...state.pdfChecklist[normalized.key], pendingSync: false }
+          },
+          config.id
+        );
+      }
+      state.pdfRemoteSynced = true;
+      renderActiveView();
+      toast(
+        res.message ||
+          (clear ? 'Vínculo de PDF removido da planilha.' : 'Conferência de PDF salva na aba "Conferencia_PDF"!'),
+        'success'
+      );
+    } catch (err) {
+      toast(
+        `Salvo localmente (aviso na sincronização da planilha: ${err instanceof Error ? err.message : 'atualize o Apps Script para v8'}).`,
+        'warning'
+      );
+    }
+  },
+
+  async applyGoalQuickFix(patch = {}, label = '') {
+    const prevGoal = normalizeStudyGoal(config.studyGoal);
+    const mergedGoal = normalizeStudyGoal({ ...prevGoal, ...patch });
+    await actions.saveGoal(mergedGoal, {
+      previousStructureMode: prevGoal.structureMode,
+      confirmReduce: Boolean(patch.structureMode === 'enxuto' && prevGoal.structureMode !== 'enxuto')
+    });
+    if (label) {
+      toast(`Ajuste rápido aplicado: ${label}.`, 'info');
+    }
+  },
+
   exportCsv() {
     if (!state.analytics) return;
     exportRegistroCsv(state.analytics.rawEnrichedItems || state.analytics.enrichedItems);
@@ -1374,6 +1490,13 @@ function init() {
     tabBtn.addEventListener('click', () => actions.switchTab(tabBtn.dataset.tab));
   });
 
+  const toggleTheme = () => {
+    const nextTheme = state.settings.theme === 'dark' ? 'light' : 'dark';
+    state.settings = saveSettings({ theme: nextTheme });
+    applyTheme(nextTheme);
+  };
+
+  document.getElementById('btn-ai-schedule')?.addEventListener('click', () => actions.openAiScheduleModal());
   document.getElementById('btn-export-pdf')?.addEventListener('click', () => actions.openPdfReportModal());
   document.getElementById('btn-pomodoro')?.addEventListener('click', () => pomodoro.openPomodoroModal());
   document.getElementById('btn-new-hours')?.addEventListener('click', () => modals.openHoursModal({}));
@@ -1382,11 +1505,48 @@ function init() {
   document.getElementById('btn-retry-load').addEventListener('click', () => loadData({ silent: false }));
   document.getElementById('btn-settings').addEventListener('click', () => modals.openSettingsModal());
   document.getElementById('btn-sync-pending').addEventListener('click', () => actions.syncPending());
+  document.getElementById('btn-theme').addEventListener('click', toggleTheme);
 
-  document.getElementById('btn-theme').addEventListener('click', () => {
-    const nextTheme = state.settings.theme === 'dark' ? 'light' : 'dark';
-    state.settings = saveSettings({ theme: nextTheme });
-    applyTheme(nextTheme);
+  // Menu "Mais" no topo (mobile/tablet)
+  const moreBtn = document.getElementById('btn-header-more');
+  const moreMenu = document.getElementById('header-more-menu');
+  const closeMoreMenu = () => {
+    if (!moreMenu || !moreBtn) return;
+    moreMenu.classList.add('hidden');
+    moreBtn.setAttribute('aria-expanded', 'false');
+  };
+
+  moreBtn?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const isHidden = moreMenu?.classList.contains('hidden');
+    if (moreMenu) {
+      moreMenu.classList.toggle('hidden', !isHidden);
+      moreBtn.setAttribute('aria-expanded', String(Boolean(isHidden)));
+    }
+  });
+
+  moreMenu?.querySelectorAll('[data-more-action]').forEach((item) => {
+    item.addEventListener('click', () => {
+      const act = item.dataset.moreAction;
+      closeMoreMenu();
+      if (act === 'ai-schedule') actions.openAiScheduleModal();
+      else if (act === 'pdf-report') actions.openPdfReportModal();
+      else if (act === 'pomodoro') pomodoro.openPomodoroModal();
+      else if (act === 'refresh') loadData({ silent: true });
+      else if (act === 'theme') toggleTheme();
+      else if (act === 'settings') modals.openSettingsModal();
+    });
+  });
+
+  document.addEventListener('click', (e) => {
+    if (moreMenu && !moreMenu.classList.contains('hidden')) {
+      const wrap = document.getElementById('header-more-wrap');
+      if (wrap && !wrap.contains(e.target)) closeMoreMenu();
+    }
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closeMoreMenu();
   });
 
   loadData();

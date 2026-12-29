@@ -1,5 +1,6 @@
 import { formatInt } from './charts.js';
-import { GOAL_WEEK_PRESETS } from './goal.js';
+import { GOAL_WEEK_PRESETS, MAX_GOAL_WEEKS } from './goal.js';
+import { computePdfCheckProgress, findPdfCheckRecord } from './pdf-checklist.js';
 
 function escapeHtml(str) {
   return String(str ?? '')
@@ -14,6 +15,68 @@ function fmtDec(val, digits = 1) {
   return val.toFixed(digits).replace('.', ',');
 }
 
+export function buildOverloadQuickFixes(goal, pace, feasibility) {
+  const isOver =
+    (Number.isFinite(pace?.utilization) && pace.utilization > 1) ||
+    feasibility?.code === 'over' ||
+    feasibility?.code === 'tight';
+  if (!isOver || !goal) return [];
+
+  const fixes = [];
+
+  if (goal.structureMode !== 'enxuto') {
+    fixes.push({
+      id: 'enxuto',
+      label: 'Alternar para Enxuto (1 bl/tóp)',
+      tone: 'primary',
+      patch: { structureMode: 'enxuto' }
+    });
+  }
+
+  const currentHours = Number(goal.hoursPerDay) || 2;
+  const neededDaily = Number(pace?.hoursNeeded) && Number(pace?.hoursAvailable) > 0
+    ? currentHours * (pace.hoursNeeded / pace.hoursAvailable)
+    : currentHours + 0.5;
+  const nextHours = Math.min(
+    12,
+    Math.max(
+      Math.round((currentHours + 0.5) * 2) / 2,
+      Math.min(Math.round((currentHours + 2) * 2) / 2, Math.ceil(neededDaily * 2) / 2)
+    )
+  );
+  if (nextHours > currentHours) {
+    fixes.push({
+      id: 'hours',
+      label: `Ajustar para ${fmtDec(nextHours)}h/dia`,
+      tone: 'secondary',
+      patch: { hoursPerDay: nextHours }
+    });
+  }
+
+  const currentBlockMin = Number(goal.blockMinutes) || 75;
+  if (currentBlockMin > 45) {
+    const nextMin = Math.max(30, currentBlockMin - 15);
+    fixes.push({
+      id: 'blockMinutes',
+      label: `Reduzir para ${nextMin} min/bloco`,
+      tone: 'secondary',
+      patch: { blockMinutes: nextMin }
+    });
+  }
+
+  const suggestedWeeks = Math.min(MAX_GOAL_WEEKS, Math.max(1, Math.round(Number(pace?.suggestedWeeks) || 0)));
+  if (suggestedWeeks > Number(goal.targetWeeks || 0)) {
+    fixes.push({
+      id: 'weeks',
+      label: `Ajustar prazo para ${suggestedWeeks} sem.`,
+      tone: 'secondary',
+      patch: { targetWeeks: suggestedWeeks, autoWeeks: false }
+    });
+  }
+
+  return fixes;
+}
+
 export function renderMetaView(container, state, actions) {
   const goalData = state.goal;
   if (!goalData) {
@@ -22,6 +85,9 @@ export function renderMetaView(container, state, actions) {
   }
 
   const { goal, edital, timeline, counts, pace, feasibility, bySubject, weeklySchedule } = goalData;
+  const isEnxuto = goal.structureMode === 'enxuto';
+  const pdfMap = state.pdfChecklist || {};
+  const overloadFixes = buildOverloadQuickFixes(goal, pace, feasibility);
 
   const presetChipsHtml = GOAL_WEEK_PRESETS.map(
     (w) => `
@@ -98,20 +164,43 @@ export function renderMetaView(container, state, actions) {
               ? `
                 <div class="goal-week-blocks">
                   ${w.blocks
-                    .map(
-                      (b) => `
+                    .map((b) => {
+                      const pdfRec = findPdfCheckRecord(pdfMap, {
+                        sigla: b.sigla,
+                        filtro: b.filtro,
+                        bloco: b.bloco,
+                        structureMode: goal.structureMode
+                      });
+                      const pdfProg = computePdfCheckProgress(pdfRec);
+                      return `
                         <div class="goal-block-row">
                           <div class="goal-block-info">
                             <span class="sigla-tag">${escapeHtml(b.sigla)}</span>
-                            <span class="badge badge-neutral">Bloco ${escapeHtml(b.bloco)}</span>
+                            ${isEnxuto ? '' : `<span class="badge badge-neutral">Bloco ${escapeHtml(b.bloco)}</span>`}
                             <span class="goal-block-title">${escapeHtml(b.filtro)}</span>
                           </div>
-                          <button type="button" class="btn btn-secondary btn-xs" data-launch-c1="${b.rowNumber}">
-                            Lançar C1
-                          </button>
+                          <div class="goal-block-actions">
+                            <button type="button" class="btn btn-ghost btn-xs pdf-pill-btn is-${pdfProg.tone}"
+                              data-meta-pdf-sigla="${escapeHtml(b.sigla)}"
+                              data-meta-pdf-materia="${escapeHtml(b.materia || b.sigla)}"
+                              data-meta-pdf-filtro="${escapeHtml(b.filtro)}"
+                              data-meta-pdf-bloco="${escapeHtml(isEnxuto ? 'Único' : b.bloco)}"
+                              title="Conferência de PDF da aula (${pdfProg.checksDone}/3 concluídos)">
+                              📄 ${escapeHtml(pdfProg.badgeLabel)}
+                            </button>
+                            <button type="button" class="btn btn-ghost btn-xs"
+                              data-meta-hours-materia="${escapeHtml(b.materia || b.sigla)}"
+                              data-meta-hours-filtro="${escapeHtml(b.filtro)}"
+                              title="Lançar horas estudadas neste tópico">
+                              + Horas
+                            </button>
+                            <button type="button" class="btn btn-secondary btn-xs" data-launch-c1="${b.rowNumber}" title="Lançar questões pré-preenchidas (Ciclo 1)">
+                              + Questões
+                            </button>
+                          </div>
                         </div>
-                      `
-                    )
+                      `;
+                    })
                     .join('')}
                 </div>
               `
@@ -126,7 +215,7 @@ export function renderMetaView(container, state, actions) {
                     ${w.isCurrent ? '<span class="badge badge-info">Atual</span>' : ''}
                   </div>
                   <div class="goal-week-meta">
-                    <span class="mono"><strong>${w.blocks.length}</strong> bloco${w.blocks.length === 1 ? '' : 's'}</span>
+                    <span class="mono"><strong>${w.blocks.length}</strong> ${isEnxuto ? 'tóp.' : `bloco${w.blocks.length === 1 ? '' : 's'}`}</span>
                     <span class="mono" style="color:var(--ink-muted);">~${formatInt(w.estimatedQuestions)} q · ${fmtDec(w.estimatedHours)}h</span>
                     <span class="goal-week-chevron">${isOpen ? '▾' : '▸'}</span>
                   </div>
@@ -139,6 +228,29 @@ export function renderMetaView(container, state, actions) {
           .join('')
       : `<div class="empty-state"><h3>Todos os blocos já foram iniciados</h3><p>Excelente! Foque agora nos ciclos de revisão e nos filtros com dúvidas.</p></div>`;
 
+  const quickFixBarHtml =
+    overloadFixes.length > 0
+      ? `
+        <div class="goal-quickfix-bar is-${feasibility.tone}" role="region" aria-label="Ajustes rápidos de carga">
+          <div class="goal-quickfix-head">
+            <strong>⚡ Carga acima da capacidade (${hoursRatioPct}%) — Ajustes rápidos de 1 clique:</strong>
+            <span>Escolha uma opção para reequilibrar o cronograma imediatamente sem perder lançamentos.</span>
+          </div>
+          <div class="goal-quickfix-actions">
+            ${overloadFixes
+              .map(
+                (fx) => `
+                  <button type="button" class="btn btn-${fx.tone} btn-xs" data-goal-quickfix="${fx.id}">
+                    ${escapeHtml(fx.label)}
+                  </button>
+                `
+              )
+              .join('')}
+          </div>
+        </div>
+      `
+      : '';
+
   container.innerHTML = `
     <div class="section-header">
       <div>
@@ -147,6 +259,9 @@ export function renderMetaView(container, state, actions) {
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
         <div class="chip-row" style="margin:0;">${presetChipsHtml}</div>
+        <button class="btn btn-secondary btn-sm" type="button" id="btn-open-ai-meta">
+          ✨ IA Cronograma
+        </button>
         <button class="btn btn-secondary btn-sm" type="button" id="btn-open-pomodoro-meta">
           ⏱ Pomodoro
         </button>
@@ -186,7 +301,7 @@ export function renderMetaView(container, state, actions) {
       </article>
 
       <article class="kpi-card">
-        <span class="kpi-label">Blocos Restantes (C1)</span>
+        <span class="kpi-label">${isEnxuto ? 'Tópicos Restantes (C1)' : 'Blocos Restantes (C1)'}</span>
         <div class="kpi-value">${counts.remainingBlocks}<span style="font-size:1.05rem;color:var(--ink-muted)">/${counts.totalBlocks}</span></div>
         <div class="kpi-meta">
           <span><strong>${fmtDec(pace.blocksPerWeek)}</strong> bl/sem</span>
@@ -216,6 +331,8 @@ export function renderMetaView(container, state, actions) {
         <span class="badge badge-${paceDeltaTone}">${escapeHtml(paceDeltaLabel)}</span>
       </div>
 
+      ${quickFixBarHtml}
+
       <div class="goal-bar-wrap">
         <div class="goal-bar-track" title="Avanço total do edital em tópicos: ${fmtDec(edital.pctConcluido)}%">
           <div class="goal-bar-fill" style="width:${Math.min(100, edital.pctConcluido).toFixed(1)}%"></div>
@@ -227,14 +344,14 @@ export function renderMetaView(container, state, actions) {
         </div>
         <div class="goal-bar-legend">
           <span>Edital: <strong>${edital.topicosEstudados} de ${edital.totalTopicosEdital} tópicos</strong> (${fmtDec(edital.pctConcluido)}%) · meta de <strong>${fmtDec(edital.topicosPorSemana)} tópicos/sem</strong></span>
-          <span>Estrutura: <strong>${goal.structureMode === 'enxuto' ? 'Enxuto (1 bloco/tóp)' : 'Padrão (A, B e C)'}</strong> · <strong>${goal.blockMinutes} min/bloco</strong></span>
+          <span>Estrutura: <strong>${isEnxuto ? 'Enxuto (1 bloco/tóp)' : 'Padrão (A, B e C)'}</strong> · <strong>${goal.blockMinutes} min/bloco</strong></span>
           <span>Carga: <strong>${goal.daysPerWeek}d/sem × ${fmtDec(goal.hoursPerDay)}h = ${fmtDec(pace.hoursPerWeekBudget)}h/sem</strong> (${fmtDec(goal.minutesPerQuestion)} min/q)</span>
         </div>
       </div>
 
       <div class="goal-breakdown-row">
         <div class="goal-breakdown-pill">
-          <span>Novos blocos (C1 · ${goal.structureMode === 'enxuto' ? 'Enxuto' : 'A/B/C'})</span>
+          <span>Novos blocos (C1 · ${isEnxuto ? 'Enxuto' : 'A/B/C'})</span>
           <strong>${counts.remainingBlocks} bl · ${fmtDec(pace.hoursForNew)}h</strong>
           <small>${goal.blockMinutes} min/bloco · ~${formatInt(counts.remainingQuestionsEst)} q</small>
         </div>
@@ -283,7 +400,7 @@ export function renderMetaView(container, state, actions) {
         <div class="card-header">
           <div>
             <h3 class="card-title">Cronograma Semanal Sugerido</h3>
-            <p class="card-caption">Intercalação automática dos ${counts.remainingBlocks} blocos restantes · clique numa semana para expandir e lançar o C1</p>
+            <p class="card-caption">Intercalação automática dos ${counts.remainingBlocks} ${isEnxuto ? 'tópicos' : 'blocos'} restantes · lance questões, horas ou confira o PDF direto da semana</p>
           </div>
         </div>
         <div class="goal-schedule-list">
@@ -292,6 +409,10 @@ export function renderMetaView(container, state, actions) {
       </section>
     </div>
   `;
+
+  container.querySelector('#btn-open-ai-meta')?.addEventListener('click', () => {
+    actions.openAiScheduleModal();
+  });
 
   container.querySelector('#btn-open-pomodoro-meta')?.addEventListener('click', () => {
     actions.openPomodoroModal();
@@ -311,6 +432,13 @@ export function renderMetaView(container, state, actions) {
 
   container.querySelector('#btn-open-wizard-meta')?.addEventListener('click', () => {
     actions.openCreatePlanModal();
+  });
+
+  container.querySelectorAll('[data-goal-quickfix]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const fx = overloadFixes.find((item) => item.id === btn.dataset.goalQuickfix);
+      if (fx) actions.applyGoalQuickFix(fx.patch, fx.label);
+    });
   });
 
   container.querySelectorAll('[data-goal-preset]').forEach((btn) => {
@@ -345,6 +473,27 @@ export function renderMetaView(container, state, actions) {
       actions.openCycleModal({
         rowNumber: Number(btn.dataset.launchC1),
         cycleNum: 1
+      });
+    });
+  });
+
+  container.querySelectorAll('[data-meta-hours-materia]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      actions.openHoursModal({
+        materia: btn.dataset.metaHoursMateria,
+        conteudo: btn.dataset.metaHoursFiltro,
+        tipo: 'Teoria/PDF'
+      });
+    });
+  });
+
+  container.querySelectorAll('[data-meta-pdf-filtro]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      actions.openPdfCheckModal({
+        sigla: btn.dataset.metaPdfSigla,
+        materia: btn.dataset.metaPdfMateria,
+        filtro: btn.dataset.metaPdfFiltro,
+        bloco: btn.dataset.metaPdfBloco
       });
     });
   });

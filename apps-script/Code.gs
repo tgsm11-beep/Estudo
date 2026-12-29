@@ -22,6 +22,22 @@ var DEFAULT_SHEET_NAME = 'Registro de Questões';
 var ACCESS_SHEET_NAME = 'Acessos'; // Aba opcional com colunas: studentToken, studentName, allowedProfiles, spreadsheetId
 var HOURS_LOG_SHEET_NAME = 'Log de Horas';
 var HOURS_LOG_HEADERS = ['Data', 'Matéria', 'Conteúdo Trabalhado', 'Tipo', 'Minutos', 'Horas', 'Observação', 'CriadoEm'];
+var PDF_CHECK_SHEET_NAME = 'Conferencia_PDF';
+var PDF_CHECK_HEADERS = [
+  'Chave',
+  'Sigla',
+  'Matéria',
+  'Tópico',
+  'Bloco',
+  'LinkPDF',
+  'ReferenciaArquivo',
+  'TotalPaginas',
+  'PaginaAtual',
+  'PdfConcluido',
+  'ResumoGrifos',
+  'QuestoesFeitas',
+  'AtualizadoEm'
+];
 var BLOCKS_LEGEND_SHEET_NAME = 'Legenda_Blocos';
 var CONTROLE_SHEET_NAME = 'Controle por Bloco';
 var SHEET_ERROR_TOKEN_RE = /^#(ERROR!|REF!|DIV\/0!|VALUE!|N\/A|NAME\?|NUM!|NULL!|LOADING\.\.\.)$/i;
@@ -72,6 +88,18 @@ function doGet(e) {
       return jsonResponse(readHoursLog_(hoursSs));
     }
 
+    if (action === 'pdfChecklist') {
+      var pdfAuth = authorizeStudentRequest_(params, masterSs, 'pdfChecklist');
+      if (!pdfAuth.ok) return jsonResponse(pdfAuth);
+
+      var pdfSsId =
+        String(params.spreadsheetId || '').trim() ||
+        (pdfAuth.entry && !pdfAuth.isAdmin && pdfAuth.entry.spreadsheetId) ||
+        resolveSpreadsheetId_();
+      var pdfSs = SpreadsheetApp.openById(pdfSsId);
+      return jsonResponse(readPdfChecklist_(pdfSs));
+    }
+
     if (action === 'checkSheetHealth') {
       var healthAuth = authorizeStudentRequest_(params, masterSs, 'checkSheetHealth');
       if (!healthAuth.ok) return jsonResponse(healthAuth);
@@ -119,7 +147,7 @@ function doGet(e) {
     var dir = loadAccessDirectory_(masterSs);
     return jsonResponse({
       ok: true,
-      service: 'Painel de Estudo (Apps Script v7)',
+      service: 'Painel de Estudo (Apps Script v8)',
       authRequired: dir.authConfigured,
       features: [
         'write',
@@ -127,6 +155,7 @@ function doGet(e) {
         'create_spreadsheet',
         'student_auth',
         'hours_log',
+        'pdf_checklist',
         'syllabus_editor',
         'sheet_structure',
         'blocks_legend',
@@ -239,6 +268,14 @@ function doPost(e) {
       return jsonResponse(deleteHoursLogEntry_(ss, payload));
     }
 
+    if (action === 'pdfChecklist') {
+      return jsonResponse(readPdfChecklist_(ss));
+    }
+
+    if (action === 'savePdfChecklist') {
+      return jsonResponse(savePdfChecklistEntry_(ss, payload));
+    }
+
     if (action === 'addSyllabusItems') {
       return jsonResponse(addSyllabusItems_(ss, payload));
     }
@@ -283,6 +320,7 @@ function doPost(e) {
           'create_spreadsheet',
           'student_auth',
           'hours_log',
+          'pdf_checklist',
           'syllabus_editor',
           'sheet_structure',
           'blocks_legend',
@@ -1435,6 +1473,11 @@ function clearAndFillPlanoSheet_(sheet, planWeeksByNum) {
 
       var startColL = colIndexToLetter_(mondayCol);
       var endColL = colIndexToLetter_(mondayCol + 6);
+
+      // Limpa também a linha de datas antigas do template antes de gravar o novo cronograma
+      if (rIdx + 2 <= lastRow) {
+        clearRanges.push(startColL + (rIdx + 2) + ':' + endColL + (rIdx + 2));
+      }
 
       for (var s = 0; s < 6; s++) {
         var statusRow0 = rIdx + 2 + s * 5;
@@ -3687,6 +3730,192 @@ function repairSheetHealth_(ss, payload) {
       cleanup.orphanHeadersCleared +
       ' cabeçalho(s) órfão(s) removido(s) e Controle por Bloco ressincronizado.';
     return afterHealth;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/* ============================================================================
+   Conferência de PDF das aulas (aba dedicada "Conferencia_PDF")
+   Persiste apenas metadados leves (link, referência, páginas e checklist 3 itens),
+   sem alterar "Registro de Questões" nem a área protegida BX:CF.
+   ============================================================================ */
+
+function findPdfCheckSheet_(ss) {
+  var exact = ss.getSheetByName(PDF_CHECK_SHEET_NAME);
+  if (exact) return exact;
+  var sheets = ss.getSheets();
+  var targetNorm = normalizeSheetKey_(PDF_CHECK_SHEET_NAME);
+  for (var i = 0; i < sheets.length; i++) {
+    if (normalizeSheetKey_(sheets[i].getName()) === targetNorm) {
+      return sheets[i];
+    }
+  }
+  return null;
+}
+
+function ensurePdfCheckSheet_(ss) {
+  var sheet = findPdfCheckSheet_(ss);
+  if (!sheet) {
+    sheet = ss.insertSheet(PDF_CHECK_SHEET_NAME);
+    sheet.getRange(1, 1, 1, PDF_CHECK_HEADERS.length).setValues([PDF_CHECK_HEADERS]);
+    try {
+      sheet.setFrozenRows(1);
+      sheet.getRange(1, 1, 1, PDF_CHECK_HEADERS.length).setFontWeight('bold');
+    } catch (_) {}
+    return sheet;
+  }
+
+  if (sheet.getLastRow() === 0) {
+    sheet.getRange(1, 1, 1, PDF_CHECK_HEADERS.length).setValues([PDF_CHECK_HEADERS]);
+    try {
+      sheet.setFrozenRows(1);
+      sheet.getRange(1, 1, 1, PDF_CHECK_HEADERS.length).setFontWeight('bold');
+    } catch (_) {}
+  }
+  return sheet;
+}
+
+function parseSheetBool_(val) {
+  if (val === true) return true;
+  var s = String(val === undefined || val === null ? '' : val).trim().toUpperCase();
+  return s === 'TRUE' || s === 'SIM' || s === '1' || s === 'VERDADEIRO' || s === 'OK';
+}
+
+function sanitizePdfMetaText_(val, maxLen) {
+  var s = String(val === undefined || val === null ? '' : val)
+    .replace(/[\r\n\t]+/g, ' ')
+    .trim();
+  if (!s || /^data:/i.test(s) || s.length > 2000) return '';
+  return s.slice(0, maxLen || 180);
+}
+
+function readPdfChecklist_(ss) {
+  var sheet = findPdfCheckSheet_(ss);
+  if (!sheet || sheet.getLastRow() < 2) {
+    return {
+      ok: true,
+      spreadsheetId: ss.getId(),
+      sheetName: PDF_CHECK_SHEET_NAME,
+      entries: [],
+      timestamp: new Date().toISOString()
+    };
+  }
+
+  var lastRow = sheet.getLastRow();
+  var values = sheet.getRange(2, 1, lastRow - 1, PDF_CHECK_HEADERS.length).getDisplayValues();
+  var entries = [];
+
+  for (var i = 0; i < values.length; i++) {
+    var r = values[i];
+    var key = sanitizePdfMetaText_(r[0], 260);
+    if (!key) continue;
+    entries.push({
+      key: key,
+      sigla: sanitizePdfMetaText_(r[1], 16).toUpperCase(),
+      materia: sanitizePdfMetaText_(r[2], 120),
+      topico: sanitizePdfMetaText_(r[3], 220),
+      bloco: sanitizePdfMetaText_(r[4], 16) || 'Único',
+      pdfUrl: sanitizePdfMetaText_(r[5], 600),
+      pdfRef: sanitizePdfMetaText_(r[6], 180),
+      totalPages: Math.max(0, Math.round(toDecimalNum_(r[7]))),
+      currentPage: Math.max(0, Math.round(toDecimalNum_(r[8]))),
+      pdfDone: parseSheetBool_(r[9]),
+      summaryDone: parseSheetBool_(r[10]),
+      questionsDone: parseSheetBool_(r[11]),
+      updatedAt: sanitizePdfMetaText_(r[12], 40)
+    });
+  }
+
+  return {
+    ok: true,
+    spreadsheetId: ss.getId(),
+    sheetName: sheet.getName(),
+    entries: entries,
+    timestamp: new Date().toISOString()
+  };
+}
+
+function savePdfChecklistEntry_(ss, payload) {
+  var rec = (payload && payload.pdfCheck) || payload || {};
+  var key = sanitizePdfMetaText_(rec.key, 260);
+  if (!key) {
+    return { ok: false, error: 'Chave do tópico obrigatória para salvar conferência de PDF.' };
+  }
+
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    var sheet = ensurePdfCheckSheet_(ss);
+    var lastRow = sheet.getLastRow();
+    var targetRow = -1;
+
+    if (lastRow >= 2) {
+      var keys = sheet.getRange(2, 1, lastRow - 1, 1).getDisplayValues();
+      for (var i = 0; i < keys.length; i++) {
+        if (String(keys[i][0] || '').trim() === key) {
+          targetRow = i + 2;
+          break;
+        }
+      }
+    }
+
+    var pdfUrl = sanitizePdfMetaText_(rec.pdfUrl, 600);
+    if (pdfUrl && !/^https?:\/\//i.test(pdfUrl)) pdfUrl = '';
+    var pdfRef = sanitizePdfMetaText_(rec.pdfRef, 180);
+    var totalPages = Math.max(0, Math.min(20000, Math.round(toDecimalNum_(rec.totalPages))));
+    var currentPage = Math.max(0, Math.min(20000, Math.round(toDecimalNum_(rec.currentPage))));
+    if (totalPages > 0 && currentPage > totalPages) currentPage = totalPages;
+    var pdfDone = Boolean(rec.pdfDone);
+    var summaryDone = Boolean(rec.summaryDone);
+    var questionsDone = Boolean(rec.questionsDone);
+    var updatedAt = sanitizePdfMetaText_(rec.updatedAt, 40) || new Date().toISOString();
+
+    var isEmpty =
+      !pdfUrl &&
+      !pdfRef &&
+      totalPages === 0 &&
+      currentPage === 0 &&
+      !pdfDone &&
+      !summaryDone &&
+      !questionsDone;
+
+    if (isEmpty) {
+      if (targetRow !== -1) {
+        sheet.deleteRow(targetRow);
+      }
+      var afterDelete = readPdfChecklist_(ss);
+      afterDelete.deleted = targetRow !== -1;
+      afterDelete.message = 'Vínculo de PDF removido da aba "Conferencia_PDF".';
+      return afterDelete;
+    }
+
+    var rowValues = [
+      key,
+      sanitizePdfMetaText_(rec.sigla, 16).toUpperCase(),
+      sanitizePdfMetaText_(rec.materia, 120),
+      sanitizePdfMetaText_(rec.topico || rec.filtro, 220),
+      sanitizePdfMetaText_(rec.bloco, 16) || 'Único',
+      pdfUrl,
+      pdfRef,
+      totalPages,
+      currentPage,
+      pdfDone,
+      summaryDone,
+      questionsDone,
+      updatedAt
+    ];
+
+    if (targetRow !== -1) {
+      sheet.getRange(targetRow, 1, 1, PDF_CHECK_HEADERS.length).setValues([rowValues]);
+    } else {
+      sheet.appendRow(rowValues);
+    }
+
+    SpreadsheetApp.flush();
+    var afterSave = readPdfChecklist_(ss);
+    afterSave.message = 'Conferência de PDF salva na aba "Conferencia_PDF"!';
+    return afterSave;
   } finally {
     lock.releaseLock();
   }

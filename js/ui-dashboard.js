@@ -7,6 +7,7 @@ import {
   renderSubjectBars
 } from './charts.js';
 import { formatMinutesHM } from './parser.js';
+import { computePdfCheckProgress, findPdfCheckRecord } from './pdf-checklist.js';
 
 function escapeHtml(str) {
   return String(str ?? '')
@@ -14,6 +15,79 @@ function escapeHtml(str) {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
+}
+
+function renderCurrentWeekQuickCard(state, isEnxuto) {
+  const schedule = state.goal?.weeklySchedule || [];
+  if (schedule.length === 0) return '';
+  const currentWeek = schedule.find((w) => w.isCurrent) || schedule[0];
+  if (!currentWeek || !Array.isArray(currentWeek.blocks) || currentWeek.blocks.length === 0) return '';
+
+  const pdfMap = state.pdfChecklist || {};
+  const structureMode = state.goal?.goal?.structureMode || (isEnxuto ? 'enxuto' : 'completo');
+  const rawItemsByRow = new Map((state.analytics?.rawEnrichedItems || []).map((it) => [it.rowNumber, it]));
+  const visibleBlocks = currentWeek.blocks.slice(0, 5);
+
+  const rowsHtml = visibleBlocks
+    .map((b) => {
+      const matched = rawItemsByRow.get(b.rowNumber);
+      const nextCycle = matched?.nextCycleNum || 1;
+      const pdfRec = findPdfCheckRecord(pdfMap, {
+        sigla: b.sigla,
+        filtro: b.filtro,
+        bloco: b.bloco,
+        structureMode
+      });
+      const pdfProg = computePdfCheckProgress(pdfRec);
+      return `
+        <div class="quick-week-row">
+          <div class="quick-week-info">
+            <span class="sigla-tag">${escapeHtml(b.sigla)}</span>
+            ${isEnxuto ? '' : `<span class="badge badge-neutral">Bloco ${escapeHtml(b.bloco)}</span>`}
+            <span class="quick-week-topic">${escapeHtml(b.filtro)}</span>
+          </div>
+          <div class="quick-week-actions">
+            <button type="button" class="btn btn-ghost btn-xs pdf-pill-btn is-${pdfProg.tone}"
+              data-dash-pdf-sigla="${escapeHtml(b.sigla)}"
+              data-dash-pdf-materia="${escapeHtml(b.materia || matched?.materia || b.sigla)}"
+              data-dash-pdf-filtro="${escapeHtml(b.filtro)}"
+              data-dash-pdf-bloco="${escapeHtml(isEnxuto ? 'Único' : b.bloco)}"
+              title="Conferência de PDF (${pdfProg.checksDone}/3 concluídos)">
+              📄 ${escapeHtml(pdfProg.badgeLabel)}
+            </button>
+            <button type="button" class="btn btn-ghost btn-xs"
+              data-dash-hours-materia="${escapeHtml(b.materia || matched?.materia || b.sigla)}"
+              data-dash-hours-filtro="${escapeHtml(b.filtro)}"
+              title="Lançar horas já pré-preenchido">
+              + Horas
+            </button>
+            <button type="button" class="btn btn-primary btn-xs"
+              data-dash-cycle-row="${b.rowNumber}"
+              data-dash-cycle-num="${nextCycle}"
+              title="Lançar questões já pré-preenchido (Ciclo ${nextCycle})">
+              + C${nextCycle}
+            </button>
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+
+  return `
+    <section class="card quick-week-card">
+      <div class="card-header">
+        <div>
+          <h3 class="card-title">Foco da ${escapeHtml(currentWeek.label)} (${escapeHtml(currentWeek.dateRange)})</h3>
+          <p class="card-caption">Lançamento rápido já pré-preenchido para os tópicos previstos desta semana (${currentWeek.blocks.length} ${isEnxuto ? 'tópico' : 'bloco'}${currentWeek.blocks.length === 1 ? '' : 's'} · ~${String(currentWeek.estimatedHours.toFixed(1)).replace('.', ',')}h)</p>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button class="btn btn-ghost btn-xs" type="button" data-open-ai-schedule>✨ IA Cronograma</button>
+          <button class="btn btn-secondary btn-xs" type="button" data-go-tab="meta">Ver semana completa →</button>
+        </div>
+      </div>
+      <div class="quick-week-list">${rowsHtml}</div>
+    </section>
+  `;
 }
 
 export function renderDashboard(container, state, actions) {
@@ -162,6 +236,9 @@ export function renderDashboard(container, state, actions) {
         </p>
       </div>
       <div style="display:flex; gap:8px; flex-wrap:wrap;">
+        <button class="btn btn-secondary btn-sm" type="button" data-open-ai-schedule>
+          ✨ IA Cronograma
+        </button>
         <button class="btn btn-primary btn-sm" type="button" data-open-pdf-report>
           Exportar PDF (Mentoria)
         </button>
@@ -241,6 +318,8 @@ export function renderDashboard(container, state, actions) {
         : ''
     }
 
+    ${renderCurrentWeekQuickCard(state, isEnxuto)}
+
     <div class="grid-2">
       <section class="card">
         <div class="card-header">
@@ -312,6 +391,40 @@ export function renderDashboard(container, state, actions) {
 
   container.querySelectorAll('[data-open-pdf-report]').forEach((el) => {
     el.addEventListener('click', () => actions.openPdfReportModal());
+  });
+
+  container.querySelectorAll('[data-open-ai-schedule]').forEach((el) => {
+    el.addEventListener('click', () => actions.openAiScheduleModal());
+  });
+
+  container.querySelectorAll('[data-dash-cycle-row]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      actions.openCycleModal({
+        rowNumber: Number(btn.dataset.dashCycleRow),
+        cycleNum: Number(btn.dataset.dashCycleNum) || 1
+      });
+    });
+  });
+
+  container.querySelectorAll('[data-dash-hours-materia]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      actions.openHoursModal({
+        materia: btn.dataset.dashHoursMateria,
+        conteudo: btn.dataset.dashHoursFiltro,
+        tipo: 'Teoria/PDF'
+      });
+    });
+  });
+
+  container.querySelectorAll('[data-dash-pdf-filtro]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      actions.openPdfCheckModal({
+        sigla: btn.dataset.dashPdfSigla,
+        materia: btn.dataset.dashPdfMateria,
+        filtro: btn.dataset.dashPdfFiltro,
+        bloco: btn.dataset.dashPdfBloco
+      });
+    });
   });
 
   container.querySelectorAll('[data-quick-review-row]').forEach((btn) => {

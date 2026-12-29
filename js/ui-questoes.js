@@ -1,5 +1,6 @@
 import { formatInt, formatPct, pctTone } from './charts.js';
 import { normalizeText } from './parser.js';
+import { computePdfCheckProgress, findPdfCheckRecord } from './pdf-checklist.js';
 
 function escapeHtml(str) {
   return String(str ?? '')
@@ -12,7 +13,9 @@ function escapeHtml(str) {
 export function renderQuestoes(container, state, actions) {
   const { analytics, filters } = state;
   const { enrichedItems, subjectsSummary } = analytics;
-  const isEnxuto = (analytics.structureMode || state.goal?.goal?.structureMode) === 'enxuto';
+  const structureMode = analytics.structureMode || state.goal?.goal?.structureMode || 'completo';
+  const isEnxuto = structureMode === 'enxuto';
+  const pdfMap = state.pdfChecklist || {};
 
   const queryNorm = normalizeText(filters.search);
   const filtered = enrichedItems.filter((item) => {
@@ -102,6 +105,16 @@ export function renderQuestoes(container, state, actions) {
               .map((item) => {
                 const latest = item.latestCycle;
                 const latestTone = pctTone(latest?.aproveitamento);
+                const pdfRec = findPdfCheckRecord(pdfMap, {
+                  sigla: item.sigla,
+                  filtro: item.filtro,
+                  bloco: item.bloco,
+                  structureMode
+                });
+                const pdfProg = computePdfCheckProgress(pdfRec);
+                const pdfTitleParts = [`Conferência de PDF (${pdfProg.checksDone}/3)`];
+                if (pdfRec?.pdfRef) pdfTitleParts.push(pdfRec.pdfRef);
+                if (pdfRec?.totalPages > 0) pdfTitleParts.push(`${pdfRec.currentPage}/${pdfRec.totalPages} pág.`);
 
                 const pills = item.cycleList
                   .map((c) => {
@@ -126,6 +139,18 @@ export function renderQuestoes(container, state, actions) {
                     ? `<button type="button" class="cycle-pill-add" data-edit-row="${item.rowNumber}" data-edit-cycle="${item.nextCycleNum}" title="Lançar Ciclo ${item.nextCycleNum}">+ C${item.nextCycleNum}</button>`
                     : '';
 
+                const pdfBtn = `
+                  <button type="button"
+                    class="pdf-pill-inline is-${pdfProg.tone}"
+                    data-pdf-check-sigla="${escapeHtml(item.sigla)}"
+                    data-pdf-check-materia="${escapeHtml(item.materia)}"
+                    data-pdf-check-filtro="${escapeHtml(item.filtro)}"
+                    data-pdf-check-bloco="${escapeHtml(isEnxuto ? 'Único' : item.bloco)}"
+                    title="${escapeHtml(pdfTitleParts.join(' · '))}">
+                    📄 ${escapeHtml(pdfProg.badgeLabel)}
+                  </button>
+                `;
+
                 const trendHtml =
                   item.trendDelta !== null
                     ? `<span class="badge ${item.trendDelta >= 0 ? 'badge-success' : 'badge-danger'}">
@@ -136,10 +161,15 @@ export function renderQuestoes(container, state, actions) {
                 return `
                   <tr>
                     <td class="filter-name-cell">
-                      ${escapeHtml(item.filtro)}
+                      <div class="filter-name-top">
+                        <span>${escapeHtml(item.filtro)}</span>
+                        ${pdfBtn}
+                      </div>
                       <span class="filter-row-meta">
                         ${isEnxuto ? 'Bloco único consolidado' : `Linha ${item.rowNumber}`}
                         ${latest?.date ? ` · Última data: ${escapeHtml(latest.date)}` : ''}
+                        ${pdfRec?.pdfRef ? ` · PDF: ${escapeHtml(pdfRec.pdfRef)}` : ''}
+                        ${pdfRec?.totalPages > 0 ? ` (${pdfRec.currentPage}/${pdfRec.totalPages} pág.)` : ''}
                       </span>
                     </td>
                     ${isEnxuto ? '' : `<td><span class="badge badge-neutral">Bloco ${escapeHtml(item.bloco)}</span></td>`}
@@ -303,6 +333,17 @@ export function renderQuestoes(container, state, actions) {
       actions.openCycleModal({
         rowNumber: Number(btn.dataset.editRow),
         cycleNum: Number(btn.dataset.editCycle)
+      });
+    });
+  });
+
+  container.querySelectorAll('[data-pdf-check-filtro]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      actions.openPdfCheckModal({
+        sigla: btn.dataset.pdfCheckSigla,
+        materia: btn.dataset.pdfCheckMateria,
+        filtro: btn.dataset.pdfCheckFiltro,
+        bloco: btn.dataset.pdfCheckBloco
       });
     });
   });

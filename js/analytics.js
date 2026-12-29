@@ -806,6 +806,156 @@ export function computePlanSummary(weeks = []) {
   };
 }
 
+const LEGACY_TRT_TEMPLATE_TEXT_RE =
+  /\b(TRT\s*4?|AJAJ|TJAA|TST|TRTEIROS|J[EÉ]SSICA\s+MENEZES|REGIMENTO\s+INTERNO|DIREITO\s+DO\s+TRABALHO|PROCESSO\s+DO\s+TRABALHO|LEGISLA[ÇC][AÃ]O\s+CORRELATA|JUSTI[ÇC]A\s+DO\s+TRABALHO)\b/i;
+const LEGACY_TRT_TEMPLATE_SIGLAS = new Set([
+  'DT',
+  'DPT',
+  'LC',
+  'LPO',
+  'DCO',
+  'DAD',
+  'RLM',
+  'INF',
+  'DPC',
+  'DCV',
+  'RED',
+  'DIS'
+]);
+
+function extractLeadingSigla(activity) {
+  const clean = String(activity || '').trim();
+  if (!clean) return '';
+  const m = clean.match(/^([A-Z]{2,5})(?:\s*[-—–:|/]\s*|\s+\()/);
+  return m ? m[1].toUpperCase() : '';
+}
+
+function isLegacyTemplateSession(session, activeSiglas, activeSubjectsNorm) {
+  if (!session || session.pending || session.isExtended) return false;
+  const act = String(session.activity || '').trim();
+  if (!act) return false;
+
+  if (LEGACY_TRT_TEMPLATE_TEXT_RE.test(act)) {
+    const actNorm = act
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toUpperCase();
+    const matchesOwnSubject = [...activeSubjectsNorm].some(
+      (subj) => subj.length >= 6 && actNorm.includes(subj)
+    );
+    if (!matchesOwnSubject) return true;
+  }
+
+  const lead = extractLeadingSigla(act);
+  if (lead && LEGACY_TRT_TEMPLATE_SIGLAS.has(lead) && activeSiglas.size > 0 && !activeSiglas.has(lead)) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Garante que perfis novos/zerados (fora do perfil modelo trt-rs) não herdem
+ * sessões, horas acumuladas (ex.: 167h) ou textos de exemplo do template na aba "Plano de Estudos".
+ */
+export function sanitizePlanWeeksForProfile(weeks = [], registroItems = [], config = null) {
+  const list = Array.isArray(weeks) ? weeks : [];
+  if (list.length === 0) return [];
+  if (!config || config.id === 'trt-rs') return list;
+
+  const activeSiglas = new Set();
+  const activeSubjectsNorm = new Set();
+  let totalLoggedQuestions = 0;
+
+  for (const item of registroItems || []) {
+    if (item?.sigla) activeSiglas.add(String(item.sigla).toUpperCase());
+    if (item?.materia) {
+      activeSubjectsNorm.add(
+        String(item.materia)
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .toUpperCase()
+      );
+    }
+    const cycles = item?.cycles || {};
+    for (const c of Object.values(cycles)) {
+      totalLoggedQuestions += Number(c?.total || 0);
+    }
+  }
+
+  let filledSheetSessions = 0;
+  let templateMatchedSessions = 0;
+  let checkedSheetSessions = 0;
+  let totalSheetMinutes = 0;
+  let hasManualPending = false;
+  const goalStartMs = parseISODateUTC(config?.studyGoal?.startDate);
+  let olderThanGoalCount = 0;
+
+  for (const w of list) {
+    for (const d of w.days || []) {
+      const dParsed = d.parsedDate instanceof Date && !Number.isNaN(d.parsedDate.getTime()) ? d.parsedDate : null;
+      const dMs = dParsed ? Date.UTC(dParsed.getFullYear(), dParsed.getMonth(), dParsed.getDate()) : null;
+      for (const s of d.sessions || []) {
+        if (s.pending) {
+          hasManualPending = true;
+          continue;
+        }
+        const hasContent = Boolean(s.activity || s.checked || s.questionsNum > 0 || s.timeMinutes > 0);
+        if (!hasContent) continue;
+        filledSheetSessions++;
+        if (s.checked) checkedSheetSessions++;
+        totalSheetMinutes += Number(s.timeMinutes || 0);
+        if (goalStartMs !== null && dMs !== null && dMs < goalStartMs - 14 * 24 * 60 * 60 * 1000) {
+          olderThanGoalCount++;
+        }
+        if (isLegacyTemplateSession(s, activeSiglas, activeSubjectsNorm)) {
+          templateMatchedSessions++;
+        }
+      }
+    }
+  }
+
+  // Detecta planilha clonada do template TRT RS com histórico antigo não zerado:
+  // 1) Maioria das sessões pertence a matérias/textos do template TRT RS; ou
+  // 2) Perfil completamente zerado em Registro de Questões (0 questões), mas com >15 sessões/10h antigas pré-marcadas no plano.
+  const mostlyTemplate = filledSheetSessions > 0 && templateMatchedSessions / filledSheetSessions >= 0.45;
+  const zeroedProfileWithLegacyDump =
+    totalLoggedQuestions === 0 &&
+    !hasManualPending &&
+    filledSheetSessions >= 12 &&
+    (checkedSheetSessions >= 10 || totalSheetMinutes >= 600 || olderThanGoalCount >= 10);
+
+  const scrubWholeSheet = mostlyTemplate || zeroedProfileWithLegacyDump;
+
+  if (!scrubWholeSheet && templateMatchedSessions === 0) {
+    return list;
+  }
+
+  return list.map((w) => ({
+    ...w,
+    days: (w.days || []).map((d) => ({
+      ...d,
+      sessions: (d.sessions || []).map((s) => {
+        if (s.pending) return s;
+        const shouldScrub =
+          scrubWholeSheet || isLegacyTemplateSession(s, activeSiglas, activeSubjectsNorm);
+        if (!shouldScrub) return s;
+        return {
+          ...s,
+          status: '',
+          activity: '',
+          questions: '',
+          questionsNum: 0,
+          time: '',
+          timeMinutes: 0,
+          checked: false,
+          isTemplateScrubbed: true
+        };
+      })
+    }))
+  }));
+}
+
 /**
  * Estende as semanas do Plano de Estudos até a meta configurada (até 192 semanas),
  * preservando integralmente as semanas existentes da planilha (ex.: 1–30) e gerando

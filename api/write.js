@@ -312,6 +312,8 @@ export default async function handler(req, res) {
       'hoursLog',
       'logHours',
       'deleteHoursLog',
+      'pdfChecklist',
+      'savePdfChecklist',
       'addSyllabusItems',
       'renameSyllabusItem',
       'deleteSyllabusItem',
@@ -334,7 +336,7 @@ export default async function handler(req, res) {
           ok: false,
           code: 'WRITE_NOT_CONFIGURED',
           error:
-            'Conecte a URL do Google Apps Script em "⚙ Sincronização & Perfis" para gerenciar disparos de e-mail, log de horas, editor de edital, saúde da planilha, autenticação de aluno ou criar planilhas no Google Sheets.'
+            'Conecte a URL do Google Apps Script em "⚙ Sincronização & Perfis" para gerenciar disparos de e-mail, log de horas, conferência de PDF, editor de edital, saúde da planilha, autenticação de aluno ou criar planilhas no Google Sheets.'
         });
         return;
       }
@@ -350,6 +352,7 @@ export default async function handler(req, res) {
         'emailConfig',
         'spec',
         'entry',
+        'pdfCheck',
         'rowNumber',
         'criadoEm',
         'items',

@@ -18,21 +18,54 @@ function resolveProfileCourseLabel(cfg) {
   return stripped || cfg?.id || 'perfil ativo';
 }
 
+const TRIBUNAL_OR_LEGACY_LC_NOTE_RE =
+  /\b(TRT\s*4?|AJAJ|TJAA|TST|JUSTI[ÇC]A\s+DO\s+TRABALHO|TRTEIROS|REGIMENTO\s+INTERNO|LAI,\s*LAA|OSCS)\b|^Legisla[çc][aã]o\s+Correlata\s*\(LC\)/i;
+
+export function resolveBlocosFootnote(rawLcNote, cfg, isEnxuto = false) {
+  const isTrtRs = cfg?.id === 'trt-rs';
+  const courseLabel = resolveProfileCourseLabel(cfg);
+  const cleanNote = String(rawLcNote || '').trim();
+
+  if (isTrtRs) {
+    if (!cleanNote) return null;
+    return {
+      title: 'Nota da Planilha',
+      text: cleanNote,
+      isDynamic: false
+    };
+  }
+
+  if (cleanNote && !TRIBUNAL_OR_LEGACY_LC_NOTE_RE.test(cleanNote)) {
+    return {
+      title: `Nota do Concurso (${courseLabel})`,
+      text: cleanNote,
+      isDynamic: true
+    };
+  }
+
+  const modeDesc = isEnxuto
+    ? 'estrutura Enxuta (1 bloco consolidado por tópico)'
+    : 'estrutura Padrão (Blocos A, B e C)';
+
+  return {
+    title: `Nota do Concurso (${courseLabel})`,
+    text: `Controle adaptado dinamicamente ao edital de ${courseLabel} em ${modeDesc}. As disciplinas, filtros e métricas refletem exclusivamente as matérias cadastradas no perfil ativo.`,
+    isDynamic: true
+  };
+}
+
 export function renderBlocos(container, state, actions) {
   const { analytics, controle } = state;
   const { subjectsSummary, blockTotals, kpis } = analytics;
   const isEnxuto = (analytics.structureMode || state.goal?.goal?.structureMode) === 'enxuto';
   const cfg = window.ESTUDO_CONFIG || {};
-  const isTrtRs = cfg.id === 'trt-rs';
   const courseLabel = resolveProfileCourseLabel(cfg);
 
   const especificas = subjectsSummary.filter((s) => s.group === 'Específicas');
   const basicas = subjectsSummary.filter((s) => s.group === 'Básicas');
   const outras = subjectsSummary.filter((s) => s.group !== 'Específicas' && s.group !== 'Básicas');
 
-  const rawLcNote = String(controle?.lcNote || '').trim();
-  const shouldShowSheetNote =
-    Boolean(rawLcNote) && (isTrtRs || !/\b(TRT\s*4?|AJAJ|TJAA|TST)\b/i.test(rawLcNote));
+  const footnote = resolveBlocosFootnote(controle?.lcNote, cfg, isEnxuto);
 
   const neutralLegendHtml = `
     <div class="footnote-box blocks-legend-footnote">
@@ -50,8 +83,8 @@ export function renderBlocos(container, state, actions) {
         ).join('')}
       </div>
       ${
-        shouldShowSheetNote
-          ? `<div style="margin-top:10px;padding-top:8px;border-top:1px dashed var(--border);"><strong>Nota da Planilha:</strong> ${escapeHtml(rawLcNote)}</div>`
+        footnote
+          ? `<div style="margin-top:10px;padding-top:8px;border-top:1px dashed var(--border);"><strong>${escapeHtml(footnote.title)}:</strong> ${escapeHtml(footnote.text)}</div>`
           : ''
       }
     </div>

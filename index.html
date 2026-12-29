@@ -39,25 +39,30 @@
           <span id="pending-count-label">Sincronizar (0)</span>
         </button>
 
-        <button id="btn-refresh" class="btn btn-ghost btn-icon" type="button" aria-label="Atualizar dados da planilha" title="Atualizar dados da planilha">
+        <button id="btn-refresh" class="btn btn-ghost btn-icon header-secondary-action" type="button" aria-label="Atualizar dados da planilha" title="Atualizar dados da planilha">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
         </button>
 
-        <button id="btn-settings" class="btn btn-ghost btn-icon" type="button" aria-label="Configurar sincronização e perfis" title="Configurar sincronização, perfis e exportação">
+        <button id="btn-settings" class="btn btn-ghost btn-icon header-secondary-action" type="button" aria-label="Configurar sincronização e perfis" title="Configurar sincronização, perfis e exportação">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
         </button>
 
-        <button id="btn-theme" class="btn btn-ghost btn-icon" type="button" aria-label="Alternar tema claro/escuro" title="Alternar tema claro/escuro">
+        <button id="btn-theme" class="btn btn-ghost btn-icon header-secondary-action" type="button" aria-label="Alternar tema claro/escuro" title="Alternar tema claro/escuro">
           <svg id="theme-icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
           <svg id="theme-icon-moon" class="hidden" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
         </button>
 
-        <button id="btn-export-pdf" class="btn btn-secondary btn-header-pdf" type="button" title="Exportar relatório de desempenho em PDF para mentoria">
+        <button id="btn-ai-schedule" class="btn btn-secondary btn-header-ai header-secondary-action" type="button" title="Gerar prompt estruturado ou sugestão de cronograma com IA">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/><path d="M5 19l.9 2.1L8 22l-2.1.9L5 25l-.9-2.1L2 22l2.1-.9L5 19z"/></svg>
+          <span>IA Cronograma</span>
+        </button>
+
+        <button id="btn-export-pdf" class="btn btn-secondary btn-header-pdf header-secondary-action" type="button" title="Exportar relatório de desempenho em PDF para mentoria">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>
           <span>Exportar PDF (Mentoria)</span>
         </button>
 
-        <button id="btn-pomodoro" class="btn btn-secondary btn-header-pomodoro" type="button" title="Abrir cronômetro Pomodoro integrado ao Log de Horas">
+        <button id="btn-pomodoro" class="btn btn-secondary btn-header-pomodoro header-secondary-action" type="button" title="Abrir cronômetro Pomodoro integrado ao Log de Horas">
           <span id="header-pomo-dot" class="pomo-live-dot hidden" aria-hidden="true"></span>
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="10" x2="14" y1="2" y2="2"/><line x1="12" x2="15" y1="14" y2="11"/><circle cx="12" cy="14" r="8"/></svg>
           <span id="header-pomo-label">Pomodoro</span>
@@ -68,10 +73,39 @@
           <span>+ Horas</span>
         </button>
 
-        <button id="btn-new-entry" class="btn btn-primary" type="button">
+        <button id="btn-new-entry" class="btn btn-primary btn-header-questions" type="button">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
           <span>Lançar Questões</span>
         </button>
+
+        <div id="header-more-wrap" class="header-more-wrap">
+          <button id="btn-header-more" class="btn btn-secondary btn-header-more" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="header-more-menu" title="Mais ações">
+            <span>Mais</span>
+            <span class="more-caret" aria-hidden="true">▾</span>
+          </button>
+          <div id="header-more-menu" class="header-more-menu hidden" role="menu">
+            <div id="header-more-status" class="header-more-status">Carregando status…</div>
+            <button type="button" class="header-more-item" role="menuitem" data-more-action="ai-schedule">
+              <span>✨</span> IA Cronograma
+            </button>
+            <button type="button" class="header-more-item" role="menuitem" data-more-action="pdf-report">
+              <span>📄</span> Exportar PDF (Mentoria)
+            </button>
+            <button type="button" class="header-more-item" role="menuitem" data-more-action="pomodoro">
+              <span>⏱</span> Cronômetro Pomodoro
+            </button>
+            <div class="header-more-sep" role="separator"></div>
+            <button type="button" class="header-more-item" role="menuitem" data-more-action="refresh">
+              <span>↻</span> Atualizar planilha
+            </button>
+            <button type="button" class="header-more-item" role="menuitem" data-more-action="theme">
+              <span>🌓</span> Alternar tema claro/escuro
+            </button>
+            <button type="button" class="header-more-item" role="menuitem" data-more-action="settings">
+              <span>⚙</span> Sincronização &amp; Perfis
+            </button>
+          </div>
+        </div>
       </div>
     </div>
 
@@ -200,7 +234,7 @@
           </div>
         </div>
 
-        <div class="cycle-preview-bar" id="cycle-preview-bar">
+        <div class="cycle-preview-bar cycle-preview-bar-simple" id="cycle-preview-bar">
           <div>
             <span class="preview-label">Total calculado</span>
             <strong id="preview-total">0 questões</strong>
@@ -209,11 +243,15 @@
             <span class="preview-label">Aproveitamento</span>
             <strong id="preview-pct">—</strong>
           </div>
-          <div>
-            <span class="preview-label">Faixa na planilha</span>
+        </div>
+
+        <details class="cycle-advanced-details" id="cycle-advanced-details">
+          <summary>Detalhes técnicos (modo avançado)</summary>
+          <div class="cycle-advanced-row">
+            <span>Faixa na planilha (Google Sheets)</span>
             <code id="preview-range">—</code>
           </div>
-        </div>
+        </details>
 
         <div class="modal-footer">
           <button id="btn-cycle-clear" class="btn btn-danger-ghost hidden" type="button">Limpar este ciclo</button>
@@ -1105,6 +1143,159 @@
           <div class="modal-footer-right">
             <button class="btn btn-ghost" type="button" data-close-modal="modal-pdf-report">Fechar</button>
             <button id="btn-pdf-print" class="btn btn-primary" type="submit">Gerar / Salvar PDF</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal: IA Cronograma (prompt estruturado + endpoint opcional) -->
+  <div id="modal-ai-schedule" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-ai-title">
+    <div class="modal-dialog modal-dialog-lg">
+      <div class="modal-header">
+        <div>
+          <h2 id="modal-ai-title">✨ IA Cronograma</h2>
+          <p class="modal-subtitle">Gera um resumo estruturado do perfil ativo para montar ou reequilibrar seu cronograma com IA</p>
+        </div>
+        <button class="btn btn-ghost btn-icon modal-close" type="button" data-close-modal="modal-ai-schedule" aria-label="Fechar">✕</button>
+      </div>
+
+      <div class="modal-body">
+        <div id="ai-context-strip" class="info-banner"></div>
+
+        <div class="form-grid-2">
+          <div class="form-field">
+            <label for="ai-focus-select">Objetivo prioritário do ajuste</label>
+            <select id="ai-focus-select">
+              <option value="balanced">Equilibrar cronograma semanal (teoria + revisões + questões)</option>
+              <option value="weak_spots">Intensivo nos pontos fracos, dúvidas e revisões atrasadas</option>
+              <option value="enxuto_routine">Adaptar para rotina enxuta / baixa disponibilidade de horas</option>
+            </select>
+          </div>
+          <div class="form-field">
+            <label for="ai-provider-select">Abrir diretamente em</label>
+            <select id="ai-provider-select">
+              <option value="chatgpt">ChatGPT (chatgpt.com)</option>
+              <option value="gemini">Google Gemini (gemini.google.com)</option>
+              <option value="claude">Claude (claude.ai)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-field">
+          <label for="ai-extra-notes">Restrições ou pedidos extras (opcional)</label>
+          <input id="ai-extra-notes" type="text" maxlength="500" placeholder="Ex.: Sábado só posso 1h, priorizar Direito Penal e Processo Penal nas próximas 2 semanas…">
+        </div>
+
+        <div class="form-field">
+          <div class="ai-prompt-head">
+            <label for="ai-schedule-prompt">Resumo estruturado &amp; prompt pronto</label>
+            <button type="button" class="btn btn-ghost btn-xs" id="btn-ai-rebuild-prompt">↻ Atualizar com dados atuais</button>
+          </div>
+          <textarea id="ai-schedule-prompt" rows="10" spellcheck="false"></textarea>
+        </div>
+
+        <details class="cycle-advanced-details ai-endpoint-details" id="ai-endpoint-details">
+          <summary>Sugestão automática via endpoint (opcional)</summary>
+          <div class="ai-endpoint-body">
+            <div class="form-field">
+              <label for="ai-endpoint-url">URL do endpoint (padrão interno: /api/ai-schedule ou webhook HTTPS)</label>
+              <div class="ai-endpoint-row">
+                <input id="ai-endpoint-url" type="text" value="/api/ai-schedule" placeholder="/api/ai-schedule ou https://seu-endpoint/cronograma">
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-ai-run-endpoint">Gerar sugestão</button>
+              </div>
+            </div>
+            <div id="ai-endpoint-result" class="ai-endpoint-result hidden"></div>
+          </div>
+        </details>
+
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-ai-copy-only">Copiar prompt</button>
+          <div class="modal-footer-right">
+            <button class="btn btn-ghost" type="button" data-close-modal="modal-ai-schedule">Fechar</button>
+            <button type="button" class="btn btn-primary" id="btn-ai-copy-open">Copiar prompt + abrir IA ↗</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Conferência de PDF das Aulas -->
+  <div id="modal-pdf-check" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-pdf-check-title">
+    <div class="modal-dialog modal-dialog-sm">
+      <div class="modal-header">
+        <div>
+          <h2 id="modal-pdf-check-title">📄 Conferência de PDF da Aula</h2>
+          <p id="modal-pdf-check-subtitle" class="modal-subtitle">—</p>
+        </div>
+        <button class="btn btn-ghost btn-icon modal-close" type="button" data-close-modal="modal-pdf-check" aria-label="Fechar">✕</button>
+      </div>
+
+      <form id="form-pdf-check" class="modal-body">
+        <div class="form-field">
+          <label for="pdf-check-url">Link do PDF (Google Drive, plataforma do curso, etc.)</label>
+          <div class="ai-endpoint-row">
+            <input id="pdf-check-url" type="url" maxlength="550" placeholder="https://drive.google.com/file/d/…">
+            <a id="btn-pdf-check-open-url" class="btn btn-secondary btn-sm hidden" href="#" target="_blank" rel="noopener noreferrer">Abrir ↗</a>
+          </div>
+        </div>
+
+        <div class="form-field">
+          <label for="pdf-check-ref">Referência / nome do arquivo ou aula (somente metadados — não grava binário)</label>
+          <div class="ai-endpoint-row">
+            <input id="pdf-check-ref" type="text" maxlength="180" placeholder="Ex.: Aula 04 — Inquérito Policial.pdf">
+            <label class="btn btn-ghost btn-xs pdf-ref-picker" title="Selecionar arquivo local apenas para capturar o nome (nenhum binário é enviado ou salvo)">
+              📎 Nome
+              <input id="pdf-check-file-picker" type="file" accept=".pdf,application/pdf" class="hidden">
+            </label>
+          </div>
+        </div>
+
+        <div class="form-grid-2">
+          <div class="form-field">
+            <label for="pdf-check-total-pages">Total de páginas / seções</label>
+            <input id="pdf-check-total-pages" type="number" min="0" max="20000" step="1" placeholder="Ex.: 84">
+          </div>
+          <div class="form-field">
+            <label for="pdf-check-current-page">Página / seção atual</label>
+            <input id="pdf-check-current-page" type="number" min="0" max="20000" step="1" placeholder="Ex.: 42">
+          </div>
+        </div>
+
+        <div id="pdf-check-progress-wrap" class="pdf-check-progress-wrap">
+          <div class="pdf-check-progress-head">
+            <span id="pdf-check-progress-label">Checklist: 0/3 concluídos</span>
+            <strong id="pdf-check-pages-pct">—</strong>
+          </div>
+          <div class="goal-mini-track">
+            <div id="pdf-check-progress-fill" class="goal-mini-fill is-info" style="width:0%"></div>
+          </div>
+        </div>
+
+        <div class="pdf-check-list">
+          <label class="checkbox-field">
+            <input id="pdf-check-done" type="checkbox">
+            <span><strong>PDF concluído</strong> (leitura/marcação da aula finalizada)</span>
+          </label>
+          <label class="checkbox-field">
+            <input id="pdf-check-summary" type="checkbox">
+            <span><strong>Resumo / grifos</strong> (lei seca, mapa mental ou caderno de revisão)</span>
+          </label>
+          <label class="checkbox-field">
+            <input id="pdf-check-questions" type="checkbox">
+            <span><strong>Questões</strong> (bateria de fixação do tópico executada)</span>
+          </label>
+        </div>
+
+        <p class="field-hint">
+          Os metadados (link, nome do arquivo, páginas e checklist) são salvos de forma leve neste navegador e sincronizados na aba <code>Conferencia_PDF</code> da sua planilha.
+        </p>
+
+        <div class="modal-footer">
+          <button id="btn-pdf-check-clear" class="btn btn-danger-ghost btn-sm" type="button">Limpar vínculo</button>
+          <div class="modal-footer-right">
+            <button class="btn btn-ghost" type="button" data-close-modal="modal-pdf-check">Cancelar</button>
+            <button id="btn-pdf-check-submit" class="btn btn-primary" type="submit">Salvar Conferência</button>
           </div>
         </div>
       </form>
