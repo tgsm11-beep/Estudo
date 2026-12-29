@@ -1,4 +1,4 @@
-import { MAX_GOAL_WEEKS, formatDateBRFromMs, parseISODateUTC } from './goal.js';
+import { MAX_GOAL_WEEKS, formatDateBRFromMs, normalizeStructureMode, parseISODateUTC } from './goal.js';
 import {
   SUBJECT_META,
   colIndexToLetter,
@@ -515,6 +515,16 @@ export function computeAnalytics(items, controleMeta, weeks, config) {
     cyclesSummary.push(cs);
   }
 
+  const structureMode = normalizeStructureMode(config?.studyGoal?.structureMode);
+  const rawEnrichedItems = enrichedItems;
+  const activeItems =
+    structureMode === 'enxuto'
+      ? consolidateItemsForEnxuto(rawEnrichedItems, thresholds, maxCycleNum, refDate)
+      : rawEnrichedItems;
+
+  const activeBlocosTotal = activeItems.length;
+  const activeBlocosPreenchidos = activeItems.filter((it) => it.cycleCount > 0).length;
+
   // Finaliza percentuais de matérias e blocos
   const subjectsSummary = [];
   for (const s of subjectMap.values()) {
@@ -525,6 +535,11 @@ export function computeAnalytics(items, controleMeta, weeks, config) {
     s.filtrosIniciados = s._filterStartedSet.size;
     delete s._filterSet;
     delete s._filterStartedSet;
+
+    if (structureMode === 'enxuto') {
+      s.blocosTotal = s.filtrosTotal;
+      s.blocosPreenchidos = s.filtrosIniciados;
+    }
 
     for (const bk of ['A', 'B', 'C']) {
       const b = s.blocks[bk];
@@ -543,28 +558,29 @@ export function computeAnalytics(items, controleMeta, weeks, config) {
   const taxaConfianca = acertosTotal > 0 ? (acertosSeguros / acertosTotal) * 100 : 0;
   const taxaDuvida = acertosTotal > 0 ? (acertosDuvida / acertosTotal) * 100 : 0;
 
-  // Listas de revisão e alertas
-  const reviewQueue = enrichedItems
+  // Listas de revisão e alertas (consolidadas por tópico quando em modo enxuto)
+  const reviewQueue = activeItems
     .filter((it) => it.latestCycle && it.reviewScore >= 14)
     .sort((a, b) => b.reviewScore - a.reviewScore);
 
-  const lowAccuracy = enrichedItems
+  const lowAccuracy = activeItems
     .filter((it) => it.latestCycle && it.latestCycle.aproveitamento !== null && it.latestCycle.aproveitamento < thresholds.excellent)
     .sort((a, b) => (a.latestCycle.aproveitamento ?? 100) - (b.latestCycle.aproveitamento ?? 100));
 
-  const highDoubt = enrichedItems
+  const highDoubt = activeItems
     .filter((it) => it.latestCycle && it.latestCycle.duvidas > 0)
     .sort((a, b) => b.latestCycle.doubtRate - a.latestCycle.doubtRate || b.latestCycle.duvidas - a.latestCycle.duvidas);
 
-  const overdueReview = enrichedItems
+  const overdueReview = activeItems
     .filter((it) => it.daysSinceLast !== null && it.daysSinceLast >= thresholds.reviewDaysWarning)
     .sort((a, b) => (b.daysSinceLast ?? 0) - (a.daysSinceLast ?? 0));
 
-  const unstartedBlocks = enrichedItems.filter((it) => it.cycleCount === 0);
+  const unstartedBlocks = activeItems.filter((it) => it.cycleCount === 0);
 
   const planSummary = computePlanSummary(weeks);
 
   return {
+    structureMode,
     kpis: {
       totalQuestoes,
       acertosSeguros,
@@ -574,8 +590,8 @@ export function computeAnalytics(items, controleMeta, weeks, config) {
       aproveitamentoGeral,
       taxaConfianca,
       taxaDuvida,
-      blocosPreenchidos,
-      blocosTotal: enrichedItems.length,
+      blocosPreenchidos: activeBlocosPreenchidos,
+      blocosTotal: activeBlocosTotal,
       filtrosIniciados: filtersStarted.size,
       filtrosTotal: filtersSeen.size,
       lancamentosTotal,
@@ -586,7 +602,8 @@ export function computeAnalytics(items, controleMeta, weeks, config) {
     activeCycles: cyclesSummary.filter((c) => c.entries > 0),
     subjectsSummary,
     blockTotals,
-    enrichedItems,
+    enrichedItems: activeItems,
+    rawEnrichedItems,
     pairedTransitions,
     review: {
       queue: reviewQueue,
@@ -597,6 +614,150 @@ export function computeAnalytics(items, controleMeta, weeks, config) {
     },
     planSummary
   };
+}
+
+/**
+ * Consolida itens A/B/C em 1 bloco único por tópico para o modo `enxuto`,
+ * preservando todos os lançamentos históricos sem alterar a planilha nem BX:CF.
+ */
+export function consolidateItemsForEnxuto(rawItems = [], thresholds = {}, maxCycleNum = 10, refDate = new Date()) {
+  const th = {
+    excellent: 90,
+    attention: 80,
+    doubtRateAlert: 12,
+    reviewDaysWarning: 30,
+    reviewDaysUrgent: 60,
+    ...thresholds
+  };
+
+  const groups = new Map();
+  for (const item of rawItems || []) {
+    const key = `${item.sigla}::${item.filtro}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(item);
+  }
+
+  const consolidated = [];
+  for (const list of groups.values()) {
+    const primary = list.find((it) => it.bloco === 'A') || list[0];
+    const mergedCycles = {};
+
+    for (const src of list) {
+      for (const c of Object.values(src.cycles || {})) {
+        const cNum = c.cycleNum;
+        if (!mergedCycles[cNum]) {
+          mergedCycles[cNum] = {
+            ...c,
+            sourceRowNumber: src.rowNumber,
+            sourceCount: 1
+          };
+        } else {
+          const acc = mergedCycles[cNum];
+          acc.seguros += c.seguros;
+          acc.duvidas += c.duvidas;
+          acc.erros += c.erros;
+          acc.total += c.total;
+          acc.acertos += c.acertos;
+          acc.aproveitamento = acc.total > 0 ? (acc.acertos / acc.total) * 100 : null;
+          acc.doubtRate = acc.acertos > 0 ? (acc.duvidas / acc.acertos) * 100 : 0;
+          acc.pending = Boolean(acc.pending || c.pending);
+          acc.sourceCount += 1;
+          if (c.parsedDate && (!acc.parsedDate || c.parsedDate > acc.parsedDate)) {
+            acc.parsedDate = c.parsedDate;
+            acc.date = c.date;
+          }
+        }
+      }
+    }
+
+    const cycleList = Object.values(mergedCycles).sort((a, b) => a.cycleNum - b.cycleNum);
+    const hasCycles = cycleList.length > 0;
+    const latestCycle = hasCycles ? cycleList[cycleList.length - 1] : null;
+    const prevCycle = cycleList.length >= 2 ? cycleList[cycleList.length - 2] : null;
+    const trendDelta =
+      latestCycle && prevCycle && latestCycle.aproveitamento !== null && prevCycle.aproveitamento !== null
+        ? latestCycle.aproveitamento - prevCycle.aproveitamento
+        : null;
+
+    const daysSinceLast =
+      latestCycle && latestCycle.parsedDate
+        ? Math.max(0, Math.round((refDate.getTime() - latestCycle.parsedDate.getTime()) / 86400000))
+        : null;
+
+    let itemSeg = 0;
+    let itemDuv = 0;
+    let itemErr = 0;
+    let itemTotal = 0;
+    for (const c of cycleList) {
+      itemSeg += c.seguros;
+      itemDuv += c.duvidas;
+      itemErr += c.erros;
+      itemTotal += c.total;
+    }
+    const itemAcertos = itemSeg + itemDuv;
+    const itemApr = itemTotal > 0 ? (itemAcertos / itemTotal) * 100 : null;
+    const itemDoubtRate = itemAcertos > 0 ? (itemDuv / itemAcertos) * 100 : 0;
+
+    let reviewScore = 0;
+    const reviewReasons = [];
+    if (latestCycle && latestCycle.total > 0) {
+      const apr = latestCycle.aproveitamento ?? 100;
+      if (apr < th.attention) {
+        reviewScore += Math.min(55, (th.attention - apr) * 2.2 + 28);
+        reviewReasons.push(`Aproveitamento baixo (${apr.toFixed(1).replace('.', ',')}%)`);
+      } else if (apr < th.excellent) {
+        reviewScore += (th.excellent - apr) * 1.8;
+        reviewReasons.push(`Abaixo da meta de ${th.excellent}%`);
+      }
+      if (latestCycle.doubtRate >= th.doubtRateAlert && latestCycle.duvidas >= 2) {
+        reviewScore += Math.min(28, latestCycle.doubtRate * 0.9);
+        reviewReasons.push(`${latestCycle.duvidas} acertos com dúvida (${latestCycle.doubtRate.toFixed(0)}%)`);
+      }
+      if (latestCycle.erros >= 3) {
+        reviewScore += Math.min(18, latestCycle.erros * 2.4);
+      }
+      if (daysSinceLast !== null && daysSinceLast >= th.reviewDaysUrgent) {
+        reviewScore += 22;
+        reviewReasons.push(`${daysSinceLast} dias sem revisar`);
+      } else if (daysSinceLast !== null && daysSinceLast >= th.reviewDaysWarning) {
+        reviewScore += 12;
+        reviewReasons.push(`${daysSinceLast} dias desde o último ciclo`);
+      }
+      if (trendDelta !== null && trendDelta < -3) {
+        reviewScore += 12;
+        reviewReasons.push(`Queda de ${Math.abs(trendDelta).toFixed(1).replace('.', ',')} p.p.`);
+      }
+    }
+
+    consolidated.push({
+      ...primary,
+      bloco: 'Único',
+      primaryBloco: primary.bloco,
+      isConsolidated: true,
+      sourceRowsCount: list.length,
+      cycles: mergedCycles,
+      cycleList,
+      cycleCount: cycleList.length,
+      nextCycleNum: Math.min(maxCycleNum, (latestCycle?.cycleNum || 0) + 1),
+      latestCycle,
+      prevCycle,
+      trendDelta,
+      daysSinceLast,
+      totals: {
+        seguros: itemSeg,
+        duvidas: itemDuv,
+        erros: itemErr,
+        total: itemTotal,
+        acertos: itemAcertos,
+        aproveitamento: itemApr,
+        doubtRate: itemDoubtRate
+      },
+      reviewScore: Math.round(Math.min(100, reviewScore)),
+      reviewReasons
+    });
+  }
+
+  return consolidated;
 }
 
 /**

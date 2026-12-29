@@ -62,16 +62,25 @@ export function setupModals(getState, actions) {
 
   let currentCycleItem = null;
 
+  function getRawItems() {
+    const a = getState().analytics;
+    return a?.rawEnrichedItems || a?.enrichedItems || [];
+  }
+
   function findMatchingItem() {
-    const items = getState().analytics?.enrichedItems || [];
+    const items = getRawItems();
     const sigla = selMateria.value;
     const filtro = selFiltro.value;
     const bloco = selBloco.value;
-    return items.find((it) => it.sigla === sigla && it.filtro === filtro && it.bloco === bloco) || null;
+    return (
+      items.find((it) => it.sigla === sigla && it.filtro === filtro && it.bloco === bloco) ||
+      items.find((it) => it.sigla === sigla && it.filtro === filtro) ||
+      null
+    );
   }
 
   function populateFilterDropdown(sigla, preferredFiltro) {
-    const items = (getState().analytics?.enrichedItems || []).filter((it) => it.sigla === sigla);
+    const items = getRawItems().filter((it) => it.sigla === sigla);
     const uniqueFilters = [...new Set(items.map((it) => it.filtro))];
     selFiltro.innerHTML = uniqueFilters
       .map((f) => `<option value="${f.replace(/"/g, '&quot;')}">${escapeHtml(f)}</option>`)
@@ -83,12 +92,17 @@ export function setupModals(getState, actions) {
   }
 
   function populateBlocoDropdown(sigla, filtro, preferredBloco) {
-    const matching = (getState().analytics?.enrichedItems || []).filter(
+    const matching = getRawItems().filter(
       (it) => it.sigla === sigla && it.filtro === filtro
     );
+    const isEnxuto = (getState().analytics?.structureMode || window.ESTUDO_CONFIG?.studyGoal?.structureMode) === 'enxuto';
+    const blocoFieldWrap = selBloco?.closest('.form-field');
+    if (blocoFieldWrap) {
+      blocoFieldWrap.classList.toggle('hidden', isEnxuto);
+    }
     const blocos = matching.map((m) => m.bloco);
     selBloco.innerHTML = blocos
-      .map((b) => `<option value="${escapeHtml(b)}">Bloco ${escapeHtml(b)}</option>`)
+      .map((b) => `<option value="${escapeHtml(b)}">${isEnxuto ? 'Bloco único' : `Bloco ${escapeHtml(b)}`}</option>`)
       .join('');
     if (preferredBloco && blocos.includes(preferredBloco)) {
       selBloco.value = preferredBloco;
@@ -954,7 +968,7 @@ export function setupModals(getState, actions) {
     const pendingLabel = document.getElementById('syl-pending-label');
     if (!listEl) return;
 
-    const items = state.analytics?.enrichedItems || [];
+    const items = getRawItems();
     const tree = buildSyllabusTree(items);
     const totalTopics = tree.reduce((s, m) => s + m.topics.length, 0);
     const totalBlocks = tree.reduce((s, m) => s + m.totalBlocks, 0);
@@ -1293,7 +1307,7 @@ export function setupModals(getState, actions) {
     const mode = sylBatchBlocks?.value || 'abc';
     saveSyllabusDraft(rawText, window.ESTUDO_CONFIG?.id);
 
-    const diff = computeSyllabusDiff(rawText, state.analytics?.enrichedItems || [], mode);
+    const diff = computeSyllabusDiff(rawText, getRawItems(), mode);
 
     const elNewTopics = document.getElementById('syl-diff-new-topics');
     const elNewBlocks = document.getElementById('syl-diff-new-blocks');
@@ -1405,7 +1419,7 @@ export function setupModals(getState, actions) {
 
   document.getElementById('btn-syl-load-current')?.addEventListener('click', () => {
     const state = getState();
-    const tree = buildSyllabusTree(state.analytics?.enrichedItems || []);
+    const tree = buildSyllabusTree(getRawItems());
     const text = subjectsToEditorText(
       tree.map((s) => ({
         materia: s.materia,
@@ -1647,7 +1661,7 @@ export function setupModals(getState, actions) {
     const { subjects, est } = computeWizardEstimate();
     const profileId = slugifyProfileId(inpWizId.value);
     if (!/^[a-z0-9-]{2,40}$/.test(profileId) || profileId === 'trt-rs') {
-      actions.toast('Escolha um ID de perfil válido (ex.: tre-rs, trf4-ajaa; "trt-rs" é reservado).', 'warning');
+      actions.toast('Escolha um ID de perfil válido (ex.: delegado-pc, analista-jud; "trt-rs" é reservado).', 'warning');
       return;
     }
 
@@ -1707,7 +1721,7 @@ export function setupModals(getState, actions) {
     openCycleModal({ rowNumber, cycleNum } = {}) {
       const state = getState();
       const subjects = state.analytics?.subjectsSummary || [];
-      const items = state.analytics?.enrichedItems || [];
+      const items = getRawItems();
       if (items.length === 0) return;
 
       selMateria.innerHTML = subjects

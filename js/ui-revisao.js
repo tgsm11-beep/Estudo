@@ -9,7 +9,8 @@ function escapeHtml(str) {
 }
 
 export function renderRevisao(container, state, actions) {
-  const { review, kpis } = state.analytics;
+  const { review, kpis, structureMode } = state.analytics;
+  const isEnxuto = (structureMode || state.goal?.goal?.structureMode) === 'enxuto';
   const subTab = state.reviewSubTab || 'priority';
 
   const tabs = [
@@ -47,11 +48,11 @@ export function renderRevisao(container, state, actions) {
                     <div class="review-meta-top">
                       <span class="sigla-tag">${escapeHtml(item.sigla)}</span>
                       <span class="badge badge-neutral">${escapeHtml(item.materia)}</span>
-                      <span class="badge badge-info">Bloco ${escapeHtml(item.bloco)}</span>
+                      ${isEnxuto ? '<span class="badge badge-success">Bloco único</span>' : `<span class="badge badge-info">Bloco ${escapeHtml(item.bloco)}</span>`}
                     </div>
                     <h3>${escapeHtml(item.filtro)}</h3>
                     <div class="review-reasons">
-                      <span class="badge badge-neutral">Ainda sem lançamentos · Linha ${item.rowNumber}</span>
+                      <span class="badge badge-neutral">${isEnxuto ? 'Ainda sem lançamentos' : `Ainda sem lançamentos · Linha ${item.rowNumber}`}</span>
                     </div>
                   </div>
                   <div class="review-actions">
@@ -71,6 +72,8 @@ export function renderRevisao(container, state, actions) {
                     `${latest.erros} erro${latest.erros === 1 ? '' : 's'}`
                   ];
 
+            const editLatestRow = latest.sourceRowNumber || item.rowNumber;
+
             return `
               <article class="review-card">
                 <div class="priority-score ${scoreClass}">
@@ -80,7 +83,7 @@ export function renderRevisao(container, state, actions) {
                 <div class="review-main">
                   <div class="review-meta-top">
                     <span class="sigla-tag">${escapeHtml(item.sigla)}</span>
-                    <span class="badge badge-neutral">Bloco ${escapeHtml(item.bloco)}</span>
+                    ${isEnxuto ? '' : `<span class="badge badge-neutral">Bloco ${escapeHtml(item.bloco)}</span>`}
                     <span class="badge badge-${tone}">Último (C${latest.cycleNum}): ${formatPct(latest.aproveitamento)}</span>
                     ${latest.date ? `<span style="font-size:0.78rem;color:var(--ink-muted)">Data: ${escapeHtml(latest.date)}</span>` : ''}
                   </div>
@@ -94,7 +97,7 @@ export function renderRevisao(container, state, actions) {
                   <button class="btn btn-primary btn-sm" type="button" data-review-row="${item.rowNumber}" data-review-cycle="${item.nextCycleNum}">
                     Registrar Ciclo ${item.nextCycleNum}
                   </button>
-                  <button class="btn btn-ghost btn-xs" type="button" data-review-row="${item.rowNumber}" data-review-cycle="${latest.cycleNum}">
+                  <button class="btn btn-ghost btn-xs" type="button" data-review-row="${editLatestRow}" data-review-cycle="${latest.cycleNum}">
                     Editar C${latest.cycleNum}
                   </button>
                 </div>
@@ -118,7 +121,7 @@ export function renderRevisao(container, state, actions) {
       <article class="kpi-card">
         <span class="kpi-label">Itens na Fila de Revisão</span>
         <div class="kpi-value is-warning">${review.queue.length}</div>
-        <div class="kpi-meta"><span>Blocos com score de atenção ≥ 14</span></div>
+        <div class="kpi-meta"><span>${isEnxuto ? 'Tópicos' : 'Blocos'} com score de atenção ≥ 14</span></div>
       </article>
       <article class="kpi-card">
         <span class="kpi-label">Abaixo da Meta (90%)</span>

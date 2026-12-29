@@ -12,11 +12,12 @@ function escapeHtml(str) {
 export function renderQuestoes(container, state, actions) {
   const { analytics, filters } = state;
   const { enrichedItems, subjectsSummary } = analytics;
+  const isEnxuto = (analytics.structureMode || state.goal?.goal?.structureMode) === 'enxuto';
 
   const queryNorm = normalizeText(filters.search);
   const filtered = enrichedItems.filter((item) => {
     if (filters.sigla && item.sigla !== filters.sigla) return false;
-    if (filters.bloco && item.bloco !== filters.bloco) return false;
+    if (!isEnxuto && filters.bloco && item.bloco !== filters.bloco) return false;
 
     if (filters.cycle) {
       const cNum = Number(filters.cycle);
@@ -36,7 +37,11 @@ export function renderQuestoes(container, state, actions) {
     }
 
     if (queryNorm) {
-      const hay = normalizeText(`${item.sigla} ${item.materia} ${item.filtro} Bloco ${item.bloco}`);
+      const hay = normalizeText(
+        isEnxuto
+          ? `${item.sigla} ${item.materia} ${item.filtro}`
+          : `${item.sigla} ${item.materia} ${item.filtro} Bloco ${item.bloco}`
+      );
       if (!hay.includes(queryNorm)) return false;
     }
     return true;
@@ -82,6 +87,9 @@ export function renderQuestoes(container, state, actions) {
     { key: 'doubt', label: 'Com dúvidas' }
   ];
 
+  const unitSingular = isEnxuto ? 'tópico' : 'bloco';
+  const unitPlural = isEnxuto ? 'tópicos' : 'blocos';
+
   const groupsHtml =
     grouped.size > 0
       ? [...grouped.values()]
@@ -98,10 +106,11 @@ export function renderQuestoes(container, state, actions) {
                 const pills = item.cycleList
                   .map((c) => {
                     const ct = pctTone(c.aproveitamento);
+                    const targetRow = c.sourceRowNumber || item.rowNumber;
                     return `
                       <button type="button"
                         class="cycle-pill is-${ct} ${c.pending ? 'is-pending' : ''}"
-                        data-edit-row="${item.rowNumber}"
+                        data-edit-row="${targetRow}"
                         data-edit-cycle="${c.cycleNum}"
                         title="Ciclo ${c.cycleNum} (${c.date || 'sem data'}): ${c.seguros} seg, ${c.duvidas} dúv, ${c.erros} err — clique para editar">
                         <strong>C${c.cycleNum}</strong>
@@ -129,11 +138,11 @@ export function renderQuestoes(container, state, actions) {
                     <td class="filter-name-cell">
                       ${escapeHtml(item.filtro)}
                       <span class="filter-row-meta">
-                        Linha ${item.rowNumber}
+                        ${isEnxuto ? 'Bloco único consolidado' : `Linha ${item.rowNumber}`}
                         ${latest?.date ? ` · Última data: ${escapeHtml(latest.date)}` : ''}
                       </span>
                     </td>
-                    <td><span class="badge badge-neutral">Bloco ${escapeHtml(item.bloco)}</span></td>
+                    ${isEnxuto ? '' : `<td><span class="badge badge-neutral">Bloco ${escapeHtml(item.bloco)}</span></td>`}
                     <td>
                       <div class="cycle-pills-row">
                         ${pills}
@@ -158,7 +167,7 @@ export function renderQuestoes(container, state, actions) {
                   <div class="subject-group-title">
                     <span class="sigla-tag">${escapeHtml(g.sigla)}</span>
                     <h3>${escapeHtml(g.materia)}</h3>
-                    <span class="badge badge-neutral">${g.items.length} bloco${g.items.length === 1 ? '' : 's'}</span>
+                    <span class="badge badge-neutral">${g.items.length} ${g.items.length === 1 ? unitSingular : unitPlural}</span>
                   </div>
                   <div class="subject-group-metrics">
                     <span style="font-size:0.8rem;color:var(--ink-muted)">${formatInt(g.totalQ)} questões</span>
@@ -174,8 +183,8 @@ export function renderQuestoes(container, state, actions) {
                     <table class="data-table">
                       <thead>
                         <tr>
-                          <th>Filtro de Questões</th>
-                          <th>Bloco</th>
+                          <th>${isEnxuto ? 'Tópico / Filtro de Questões' : 'Filtro de Questões'}</th>
+                          ${isEnxuto ? '' : '<th>Bloco</th>'}
                           <th>Ciclos (clique para editar ou lançar)</th>
                           <th class="num-col">Questões</th>
                           <th class="num-col">Dúvidas</th>
@@ -198,24 +207,36 @@ export function renderQuestoes(container, state, actions) {
     <div class="section-header">
       <div>
         <h2>Registro de Questões por Ciclo</h2>
-        <p class="section-subtitle">Explore todos os filtros e blocos da planilha. Clique em qualquer ciclo para editar ou em <strong>+ C</strong> para registrar uma nova bateria.</p>
+        <p class="section-subtitle">
+          ${
+            isEnxuto
+              ? 'Modo Enxuto ativo (1 bloco consolidado por tópico, preservando todo o histórico da planilha). Clique em qualquer ciclo para editar ou em <strong>+ C</strong> para registrar nova bateria.'
+              : 'Explore todos os filtros e blocos (A, B e C) da planilha. Clique em qualquer ciclo para editar ou em <strong>+ C</strong> para registrar uma nova bateria.'
+          }
+        </p>
       </div>
       <button class="btn btn-primary btn-sm" type="button" id="questoes-btn-new">+ Novo Lançamento</button>
     </div>
 
     <div class="filter-bar">
-      <div class="filter-controls">
-        <input id="filter-search" class="input" type="search" placeholder="Buscar filtro, tema ou matéria (ex.: Licitações, Controle, Obrigações)…" value="${escapeHtml(filters.search)}">
+      <div class="filter-controls ${isEnxuto ? 'filter-controls-enxuto' : ''}">
+        <input id="filter-search" class="input" type="search" placeholder="Buscar tópico, filtro ou matéria…" value="${escapeHtml(filters.search)}">
         <select id="filter-sigla" aria-label="Filtrar por matéria">
           <option value="">Todas as matérias</option>
           ${subjectOptions}
         </select>
-        <select id="filter-bloco" aria-label="Filtrar por bloco">
-          <option value="">Todos os blocos</option>
-          <option value="A" ${filters.bloco === 'A' ? 'selected' : ''}>Bloco A</option>
-          <option value="B" ${filters.bloco === 'B' ? 'selected' : ''}>Bloco B</option>
-          <option value="C" ${filters.bloco === 'C' ? 'selected' : ''}>Bloco C</option>
-        </select>
+        ${
+          isEnxuto
+            ? ''
+            : `
+          <select id="filter-bloco" aria-label="Filtrar por bloco">
+            <option value="">Todos os blocos</option>
+            <option value="A" ${filters.bloco === 'A' ? 'selected' : ''}>Bloco A</option>
+            <option value="B" ${filters.bloco === 'B' ? 'selected' : ''}>Bloco B</option>
+            <option value="C" ${filters.bloco === 'C' ? 'selected' : ''}>Bloco C</option>
+          </select>
+        `
+        }
         <select id="filter-cycle" aria-label="Filtrar por ciclo">
           <option value="">Todos os ciclos</option>
           ${cycleOptions}
@@ -233,7 +254,7 @@ export function renderQuestoes(container, state, actions) {
     </div>
 
     <div class="results-summary">
-      <span>Exibindo <strong>${filtered.length}</strong> de ${enrichedItems.length} blocos (${grouped.size} matéria${grouped.size === 1 ? '' : 's'})</span>
+      <span>Exibindo <strong>${filtered.length}</strong> de ${enrichedItems.length} ${unitPlural} (${grouped.size} matéria${grouped.size === 1 ? '' : 's'})${isEnxuto ? ' · Modo Enxuto' : ''}</span>
       <span>Dica: clique em qualquer pílula <code class="mono">C1</code>, <code class="mono">C2</code>… para editar ou corrigir o lançamento</span>
     </div>
 
@@ -249,7 +270,7 @@ export function renderQuestoes(container, state, actions) {
     actions.updateFilters({ sigla: e.target.value });
   });
 
-  container.querySelector('#filter-bloco').addEventListener('change', (e) => {
+  container.querySelector('#filter-bloco')?.addEventListener('change', (e) => {
     actions.updateFilters({ bloco: e.target.value });
   });
 

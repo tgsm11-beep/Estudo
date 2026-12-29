@@ -181,6 +181,21 @@ export function saveStudyGoal(goal, profileId = getActiveProfileId()) {
   if (window.ESTUDO_CONFIG && window.ESTUDO_CONFIG.id === profileId) {
     window.ESTUDO_CONFIG.studyGoal = { ...window.ESTUDO_CONFIG.studyGoal, ...goal };
   }
+  // Sincroniza também o cache de perfis customizados para nunca reidratar A/B/C indevidamente
+  if (!BUILTIN_PROFILE_IDS.has(profileId)) {
+    try {
+      const custom = loadCustomProfiles();
+      if (custom[profileId]) {
+        custom[profileId] = {
+          ...custom[profileId],
+          studyGoal: { ...(custom[profileId].studyGoal || {}), ...goal }
+        };
+        localStorage.setItem(CUSTOM_PROFILES_KEY, JSON.stringify(custom));
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }
   return goal;
 }
 
@@ -192,7 +207,10 @@ export function resetStudyGoal(profileId = getActiveProfileId()) {
       startDate: '2026-12-28',
       targetWeeks: 16,
       daysPerWeek: 6,
-      hoursPerDay: 3
+      hoursPerDay: 3,
+      structureMode: 'completo',
+      blockMinutes: 75,
+      autoWeeks: false
     };
   if (window.ESTUDO_CONFIG && window.ESTUDO_CONFIG.id === profileId) {
     window.ESTUDO_CONFIG.studyGoal = { ...baseGoal };
@@ -260,7 +278,7 @@ export function validateProfile(raw) {
   if (BUILTIN_PROFILE_IDS.has(id)) {
     return {
       ok: false,
-      error: `O id "${id}" é reservado para o perfil padrão. Escolha outro identificador (ex: trt-sp, tre-rs).`
+      error: `O id "${id}" é reservado para o perfil padrão. Escolha outro identificador (ex.: delegado-pc, analista-jud).`
     };
   }
   const spreadsheetId = typeof raw.spreadsheetId === 'string' ? raw.spreadsheetId.trim() : '';

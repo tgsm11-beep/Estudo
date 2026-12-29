@@ -193,6 +193,12 @@ function renderProfileSelector() {
 
 function recomputeAndRender(focusOptions = null) {
   state.studentName = resolveActiveStudentName(config, state.inicio);
+  const normalizedGoal = normalizeStudyGoal(config.studyGoal);
+  config.studyGoal = normalizedGoal;
+  if (normalizedGoal.structureMode === 'enxuto' && state.filters.bloco) {
+    state.filters = { ...state.filters, bloco: '' };
+  }
+
   const withSyllabus = applyPendingSyllabusOpsToRegistro(state.baseRegistro, state.pendingSyllabusOps);
   const mergedRegistro = applyPendingToRegistro(withSyllabus, state.pendingOps);
   const sheetWeeks = applyPendingToPlano(state.baseWeeks, state.pendingOps);
@@ -256,6 +262,11 @@ function updateHeaderIndicators() {
     document.getElementById('nav-count-questoes').textContent = state.analytics.kpis.blocosTotal;
     document.getElementById('nav-count-revisao').textContent = state.analytics.review.queue.length;
     document.getElementById('nav-count-plano').textContent = `${state.weeks.length} sem.`;
+    const tabBlocos = document.getElementById('tab-btn-blocos');
+    if (tabBlocos) {
+      tabBlocos.textContent =
+        state.analytics.structureMode === 'enxuto' ? 'Controle Consolidado' : 'Controle por Bloco';
+    }
   }
   if (state.goal) {
     const metaCount = document.getElementById('nav-count-meta');
@@ -783,6 +794,18 @@ const actions = {
       const metaEl = document.getElementById('view-meta');
       if (metaEl) renderMetaView(metaEl, state, actions);
     }
+    if (state.activeTab !== 'questoes') {
+      const questEl = document.getElementById('view-questoes');
+      if (questEl) renderQuestoes(questEl, state, actions);
+    }
+    if (state.activeTab !== 'revisao') {
+      const revEl = document.getElementById('view-revisao');
+      if (revEl) renderRevisao(revEl, state, actions);
+    }
+    if (state.activeTab !== 'blocos') {
+      const blkEl = document.getElementById('view-blocos');
+      if (blkEl) renderBlocos(blkEl, state, actions);
+    }
     if (state.activeTab !== 'plano') {
       const planoEl = document.getElementById('view-plano');
       if (planoEl) renderPlano(planoEl, state, actions);
@@ -1171,7 +1194,7 @@ const actions = {
 
   exportCsv() {
     if (!state.analytics) return;
-    exportRegistroCsv(state.analytics.enrichedItems);
+    exportRegistroCsv(state.analytics.rawEnrichedItems || state.analytics.enrichedItems);
     toast('Arquivo CSV exportado com sucesso!', 'success');
   },
 

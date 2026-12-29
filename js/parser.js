@@ -245,7 +245,7 @@ export function parseInicio(csvText) {
   const rows = parseCsv(csvText || '');
   const info = {
     studentName: '',
-    examTitle: 'TRT RS (AJAJ + TJAA)',
+    examTitle: '',
     examDate: '',
     controlType: '',
     sheetTotals: null
@@ -443,9 +443,7 @@ export function parseControlePorBloco(csvText) {
   return {
     rows: sheetRows,
     semFiltroMap,
-    lcNote:
-      lcNote ||
-      'Legislação Correlata (LC): abrange LAI (Lei 12.527/2011), Lei de Abuso de Autoridade (Lei 13.869/2019), LGPD (Lei 13.709/2018), Lei das OSCs (Lei 13.019/2014), Estatuto da PCD (Lei 13.146/2015) e Regimento Interno do TRT4.'
+    lcNote
   };
 }
 

@@ -31,7 +31,7 @@ export const BLOCKS_LEGEND = [
     label: 'Bloco B',
     badgeTone: 'neutral',
     role: 'Complemento / jurisprudência, súmulas, doutrina ou recorte extra.',
-    whatToLog: 'Questões de julgados (STF/STJ/TST), súmulas e aprofundamento.',
+    whatToLog: 'Questões de jurisprudência, súmulas, doutrina e aprofundamento.',
     whenToUse: 'Consolidação intermediária após concluir o núcleo.'
   },
   {
@@ -189,7 +189,7 @@ export function computeStudyGoal(analytics, rawGoal, semFiltroMap = {}, today = 
   const todayMs = toUtcMidnight(today) ?? toUtcMidnight(new Date());
   const startMs = parseISODateUTC(baseGoal.startDate) ?? todayMs;
 
-  const allItems = analytics?.enrichedItems || [];
+  const allItems = analytics?.rawEnrichedItems || analytics?.enrichedItems || [];
   const sfMap = semFiltroMap || {};
   const rawEligible = allItems.filter((item) => {
     const isSemFiltro = Boolean(sfMap[`${item.sigla}:${item.bloco}`]);

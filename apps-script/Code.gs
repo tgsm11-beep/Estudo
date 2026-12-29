@@ -2399,7 +2399,7 @@ function createBlocksLegendSheet_(ss, payload) {
       [
         'Bloco B',
         'Complemento / jurisprudência, súmulas, doutrina ou recorte extra.',
-        'Questões de julgados (STF/STJ/TST), súmulas e aprofundamento.',
+        'Questões de jurisprudência, súmulas, doutrina e aprofundamento.',
         'Consolidação intermediária após concluir o núcleo.'
       ],
       [

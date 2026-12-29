@@ -785,6 +785,14 @@ body {
   font-size: 0.78rem;
 }
 
+.block-summary-enxuto {
+  margin-bottom: 18px;
+}
+
+.block-summary-enxuto .block-card-stats {
+  grid-template-columns: repeat(4, 1fr);
+}
+
 .block-card-stats span {
   display: block;
   color: var(--ink-muted);
@@ -815,6 +823,10 @@ body {
   display: grid;
   grid-template-columns: 1.8fr 1.1fr 0.8fr 0.9fr 0.9fr;
   gap: 10px;
+}
+
+.filter-controls-enxuto {
+  grid-template-columns: 1.8fr 1.1fr 0.9fr 0.9fr;
 }
 
 .input, select {
@@ -2836,6 +2848,12 @@ body {
   .modal-dialog {
     overflow-x: hidden;
   }
+  .modal-footer,
+  .modal-footer-right {
+    flex-wrap: wrap;
+    width: 100%;
+    justify-content: flex-end;
+  }
   .modal-body > *,
   .form-field,
   .blocks-legend-card,
@@ -3144,7 +3162,8 @@ body {
   .donut-layout { grid-template-columns: 1fr; justify-items: center; }
   .subject-bar-row { grid-template-columns: 1fr 64px 58px; }
   .stacked-bar-track { display: none; }
-  .filter-controls { grid-template-columns: 1fr; }
+  .filter-controls, .filter-controls-enxuto { grid-template-columns: 1fr; }
+  .block-summary-enxuto .block-card-stats { grid-template-columns: repeat(2, 1fr); }
   .review-card { grid-template-columns: 44px 1fr; }
   .review-actions { grid-column: 1 / -1; flex-direction: row; justify-content: flex-end; }
   .form-grid-2, .form-grid-3, .cycle-preview-bar, .syl-inline-topic-grid { grid-template-columns: 1fr; }
