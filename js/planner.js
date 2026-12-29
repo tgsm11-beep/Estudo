@@ -1,4 +1,4 @@
-import { formatDateBRFromMs, parseISODateUTC } from './goal.js';
+import { MAX_GOAL_WEEKS, formatDateBRFromMs, parseISODateUTC } from './goal.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -277,12 +277,12 @@ export function estimateScheduleFromDailyTime({
 
   const recommendedWeeks =
     totalBlocks > 0
-      ? Math.max(1, Math.min(104, Math.ceil(totalHoursForNew / weeklyHoursForNew)))
+      ? Math.max(1, Math.min(MAX_GOAL_WEEKS, Math.ceil(totalHoursForNew / weeklyHoursForNew)))
       : 1;
 
   const targetWeeks = autoWeeks
     ? recommendedWeeks
-    : Math.max(1, Math.min(104, Math.round(Number(manualWeeks) || recommendedWeeks)));
+    : Math.max(1, Math.min(MAX_GOAL_WEEKS, Math.round(Number(manualWeeks) || recommendedWeeks)));
 
   const startMs = parseISODateUTC(startDate) ?? Date.UTC(2026, 11, 28);
   const endMs = startMs + (targetWeeks * 7 - 1) * DAY_MS;
@@ -329,7 +329,7 @@ export function generateStudyPlanWeeks({
   questionsPerBlock = 25
 }) {
   const blockLabels = blocksMode === 'single' ? ['A'] : ['A', 'B', 'C'];
-  const safeWeeks = Math.max(1, Math.min(52, Math.round(Number(targetWeeks) || 16)));
+  const safeWeeks = Math.max(1, Math.min(MAX_GOAL_WEEKS, Math.round(Number(targetWeeks) || 16)));
   const safeDays = Math.max(1, Math.min(7, Math.round(Number(daysPerWeek) || 6)));
   const timeStr = formatMinutesHHMM(minutesPerBlock);
 

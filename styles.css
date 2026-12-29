@@ -1164,7 +1164,7 @@ body {
 }
 
 /* ==========================================================================
-   Plano de Estudos (Semanas 1–30)
+   Plano de Estudos (1 a 192 semanas)
    ========================================================================== */
 
 .week-selector-bar {
@@ -1183,8 +1183,42 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
   flex-wrap: wrap;
+}
+
+.plano-phase-select-wrap,
+.plano-nav-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.plano-select-label {
+  font-size: 0.76rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ink-muted);
+}
+
+.plano-select {
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--ink);
+  border-radius: var(--radius-sm);
+  padding: 5px 10px;
+  font-family: var(--font-sans);
+  font-size: 0.8rem;
+  font-weight: 600;
+  max-width: 100%;
+  cursor: pointer;
+}
+
+.plano-select:focus {
+  outline: none;
+  border-color: var(--brand);
 }
 
 .week-pills {
@@ -1220,6 +1254,12 @@ body {
 
 .week-pill.has-activity:not(.is-active) {
   border-color: rgba(21, 122, 84, 0.35);
+  color: var(--ink);
+}
+
+.week-pill.has-suggested:not(.is-active) {
+  border-style: dashed;
+  border-color: rgba(37, 99, 235, 0.42);
   color: var(--ink);
 }
 
@@ -1289,6 +1329,12 @@ body {
 .plan-session-card.is-done {
   background: var(--success-bg);
   border-color: rgba(21, 122, 84, 0.24);
+}
+
+.plan-session-card.is-suggested {
+  border-style: dashed;
+  border-color: rgba(37, 99, 235, 0.32);
+  background: rgba(37, 99, 235, 0.035);
 }
 
 .plan-session-card.is-empty {

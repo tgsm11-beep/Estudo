@@ -67,6 +67,10 @@ function goalKey(id) {
   return `estudo_goal_${id}`;
 }
 
+function extendedPlanKey(id) {
+  return `estudo_extended_plan_${id}`;
+}
+
 function readLegacySettings() {
   try {
     const raw = localStorage.getItem(LEGACY_SETTINGS_KEY);
@@ -194,6 +198,36 @@ export function resetStudyGoal(profileId = getActiveProfileId()) {
     window.ESTUDO_CONFIG.studyGoal = { ...baseGoal };
   }
   return { ...baseGoal };
+}
+
+export function loadExtendedPlanSessions(profileId = getActiveProfileId()) {
+  try {
+    const raw = localStorage.getItem(extendedPlanKey(profileId));
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveExtendedPlanSession(sessionKey, data, profileId = getActiveProfileId()) {
+  const current = loadExtendedPlanSessions(profileId);
+  const next = { ...current };
+  const entry = {
+    activity: String(data?.activity || '').trim(),
+    questions: String(data?.questions || '').trim(),
+    time: String(data?.time || '').trim(),
+    checked: Boolean(data?.checked),
+    updatedAt: new Date().toISOString()
+  };
+  next[sessionKey] = entry;
+  try {
+    localStorage.setItem(extendedPlanKey(profileId), JSON.stringify(next));
+  } catch {
+    // ignore storage quota errors
+  }
+  return next;
 }
 
 /* ==================== Perfis customizados ==================== */

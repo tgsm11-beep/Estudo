@@ -467,13 +467,13 @@ export function formatMinutesHM(totalMinutes) {
 }
 
 /**
- * Parser das 3 abas "Plano de Estudos (1/3)", "(2/3)" e "(3/3)" (Semanas 1 a 30).
+ * Parser das abas "Plano de Estudos (1/3)", "(2/3)" e "(3/3)" (suporta até 192 semanas).
  */
 export function parsePlanoDeEstudos(tabsMap, sheetsConfig) {
   const defs = [
     { key: 'plano1', phase: 1, range: [1, 10] },
     { key: 'plano2', phase: 2, range: [11, 20] },
-    { key: 'plano3', phase: 3, range: [21, 104] }
+    { key: 'plano3', phase: 3, range: [21, 192] }
   ];
   const sources = defs
     .filter((d) => sheetsConfig && sheetsConfig[d.key] && sheetsConfig[d.key].name)
@@ -569,8 +569,9 @@ export function parsePlanoDeEstudos(tabsMap, sheetsConfig) {
 
         weeks.push({
           weekNum,
-          phase: src.phase,
+          phase: Math.ceil(weekNum / 10),
           sheetName: src.sheetName,
+          isExtended: false,
           label: `Semana ${String(weekNum).padStart(2, '0')}`,
           days
         });

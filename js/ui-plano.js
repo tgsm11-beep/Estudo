@@ -9,19 +9,28 @@ function escapeHtml(str) {
     .replace(/"/g, '&quot;');
 }
 
+function padWeek(n) {
+  return String(n).padStart(2, '0');
+}
+
 export function renderPlano(container, state, actions) {
   const weeks = state.weeks || [];
   const { planSummary } = state.analytics;
+  const activeGoal = state.goal?.goal || null;
 
   if (weeks.length === 0) {
     container.innerHTML = `
       <div class="empty-state">
         <h3>Plano de Estudos ainda não configurado</h3>
-        <p>Este perfil ainda não possui abas de Plano de Estudos. Você pode criar um cronograma do zero a partir do edital em PDF.</p>
-        <div style="margin-top:14px;">
+        <p>Este perfil ainda não possui abas de Plano de Estudos. Você pode ajustar sua meta de semanas ou criar um cronograma do zero a partir do edital em PDF.</p>
+        <div style="margin-top:14px;display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-open-goal-plano-empty">Ajustar meta</button>
           <button type="button" class="btn btn-primary btn-sm" id="btn-open-wizard-plano-empty">+ Criar Cronograma do Zero</button>
         </div>
       </div>`;
+    container.querySelector('#btn-open-goal-plano-empty')?.addEventListener('click', () => {
+      actions.openGoalModal();
+    });
     container.querySelector('#btn-open-wizard-plano-empty')?.addEventListener('click', () => {
       actions.openCreatePlanModal();
     });
@@ -31,21 +40,21 @@ export function renderPlano(container, state, actions) {
   // Seleciona semana atual ou a última semana com atividade registrada
   let selectedWeekNum = state.selectedWeekNum;
   if (!selectedWeekNum || !weeks.some((w) => w.weekNum === selectedWeekNum)) {
-    const withActivity = weeks.filter((w) =>
-      w.days.some((d) => d.sessions.some((s) => s.activity || s.checked))
+    const withRealActivity = weeks.filter((w) =>
+      w.days.some((d) => d.sessions.some((s) => (!s.isSuggested && s.activity) || s.checked))
     );
     selectedWeekNum =
-      withActivity.length > 0
-        ? withActivity[withActivity.length - 1].weekNum
+      withRealActivity.length > 0
+        ? withRealActivity[withRealActivity.length - 1].weekNum
         : weeks[0].weekNum;
     state.selectedWeekNum = selectedWeekNum;
   }
 
   const maxWeekNum = weeks.reduce((m, w) => Math.max(m, w.weekNum), 1);
   const activeWeek = weeks.find((w) => w.weekNum === selectedWeekNum) || weeks[0];
-  const activePhase = activeWeek.phase;
+  const activePhase = activeWeek.phase || Math.ceil(activeWeek.weekNum / 10);
 
-  const phaseWeeks = weeks.filter((w) => w.phase === activePhase);
+  const phaseWeeks = weeks.filter((w) => (w.phase || Math.ceil(w.weekNum / 10)) === activePhase);
 
   // Estatísticas da semana selecionada
   let weekDone = 0;
@@ -57,25 +66,78 @@ export function renderPlano(container, state, actions) {
     for (const s of d.sessions) {
       if (s.activity || s.checked || s.questionsNum > 0 || s.timeMinutes > 0) weekPlanned++;
       if (s.checked) weekDone++;
-      weekMinutes += s.timeMinutes;
-      weekQuestions += s.questionsNum;
+      if (!s.isSuggested || s.checked) {
+        weekMinutes += s.timeMinutes;
+        weekQuestions += s.questionsNum;
+      }
     }
   }
 
-  const phases = [
-    { phase: 1, label: 'Parte 1/3 · Semanas 01–10' },
-    { phase: 2, label: 'Parte 2/3 · Semanas 11–20' },
-    { phase: 3, label: `Parte 3/3 · Semanas 21–${Math.max(30, maxWeekNum)}` }
-  ].filter((p) => weeks.some((w) => w.phase === p.phase));
+  // Fases dinâmicas de 10 em 10 semanas (suporta 1 até 192 semanas)
+  const phaseNumbers = [...new Set(weeks.map((w) => w.phase || Math.ceil(w.weekNum / 10)))].sort(
+    (a, b) => a - b
+  );
+  const totalPhases = phaseNumbers.length;
+  const phases = phaseNumbers.map((ph, idx) => {
+    const inPhase = weeks.filter((w) => (w.phase || Math.ceil(w.weekNum / 10)) === ph);
+    const firstW = inPhase[0]?.weekNum ?? (ph - 1) * 10 + 1;
+    const lastW = inPhase[inPhase.length - 1]?.weekNum ?? Math.min(maxWeekNum, ph * 10);
+    const allExtended = inPhase.every((w) => w.isExtended);
+    return {
+      phase: ph,
+      label: `Fase ${idx + 1}/${totalPhases} · S${padWeek(firstW)}–${padWeek(lastW)}${allExtended ? ' (Meta)' : ''}`
+    };
+  });
+
+  const phaseSelectorHtml =
+    phases.length <= 6
+      ? `
+        <div class="filter-chips">
+          ${phases
+            .map(
+              (p) =>
+                `<button type="button" class="chip ${p.phase === activePhase ? 'is-active' : ''}" data-select-phase="${p.phase}">${escapeHtml(p.label)}</button>`
+            )
+            .join('')}
+        </div>
+      `
+      : `
+        <div class="plano-phase-select-wrap">
+          <label for="plano-phase-select" class="plano-select-label">Fase</label>
+          <select id="plano-phase-select" class="plano-select" aria-label="Selecionar fase do plano">
+            ${phases
+              .map(
+                (p) =>
+                  `<option value="${p.phase}" ${p.phase === activePhase ? 'selected' : ''}>${escapeHtml(p.label)}</option>`
+              )
+              .join('')}
+          </select>
+        </div>
+      `;
+
+  const weekJumpOptionsHtml = weeks
+    .map((w) => {
+      const hasAct = w.days.some((d) =>
+        d.sessions.some((s) => (!s.isSuggested && s.activity) || s.checked)
+      );
+      const hasSug = w.days.some((d) => d.sessions.some((s) => s.isSuggested && s.activity));
+      const firstDate = w.days?.[0]?.date || '';
+      const marker = hasAct ? ' •' : hasSug ? ' ◦' : '';
+      return `<option value="${w.weekNum}" ${w.weekNum === activeWeek.weekNum ? 'selected' : ''}>S${padWeek(w.weekNum)}${firstDate ? ` (${firstDate})` : ''}${w.isExtended ? ' · Meta' : ''}${marker}</option>`;
+    })
+    .join('');
 
   const weekPillsHtml = phaseWeeks
     .map((w) => {
-      const hasAct = w.days.some((d) => d.sessions.some((s) => s.activity || s.checked));
+      const hasAct = w.days.some((d) =>
+        d.sessions.some((s) => (!s.isSuggested && s.activity) || s.checked)
+      );
+      const hasSug = !hasAct && w.days.some((d) => d.sessions.some((s) => s.isSuggested && s.activity));
       return `
         <button type="button"
-          class="week-pill ${w.weekNum === activeWeek.weekNum ? 'is-active' : ''} ${hasAct ? 'has-activity' : ''}"
+          class="week-pill ${w.weekNum === activeWeek.weekNum ? 'is-active' : ''} ${hasAct ? 'has-activity' : ''} ${hasSug ? 'has-suggested' : ''} ${w.isExtended ? 'is-extended' : ''}"
           data-select-week="${w.weekNum}">
-          S${String(w.weekNum).padStart(2, '0')}
+          S${padWeek(w.weekNum)}
         </button>
       `;
     })
@@ -83,18 +145,23 @@ export function renderPlano(container, state, actions) {
 
   const daysGridHtml = activeWeek.days
     .map((day) => {
-      const dayMinutes = day.sessions.reduce((acc, s) => acc + s.timeMinutes, 0);
+      const dayMinutes = day.sessions.reduce(
+        (acc, s) => acc + (!s.isSuggested || s.checked ? s.timeMinutes : 0),
+        0
+      );
       const sessionsHtml = day.sessions
         .map((s) => {
           const isEmpty = !s.activity && !s.checked && !s.questions && !s.time;
           const statusTag = s.checked
             ? '<span class="badge badge-success">Cumprida</span>'
-            : s.activity
-              ? '<span class="badge badge-warning">Pendente</span>'
-              : '';
+            : s.isSuggested && s.activity
+              ? '<span class="badge badge-info">Sugerida</span>'
+              : s.activity
+                ? '<span class="badge badge-warning">Pendente</span>'
+                : '';
 
           return `
-            <div class="plan-session-card ${s.checked ? 'is-done' : ''} ${isEmpty ? 'is-empty' : ''}"
+            <div class="plan-session-card ${s.checked ? 'is-done' : ''} ${s.isSuggested && !s.checked ? 'is-suggested' : ''} ${isEmpty ? 'is-empty' : ''}"
                  data-edit-session="${day.dayIndex}:${s.sessionNum}"
                  role="button" tabindex="0"
                  title="Clique para editar ou marcar como cumprida">
@@ -132,17 +199,26 @@ export function renderPlano(container, state, actions) {
     })
     .join('');
 
+  const goalSummaryText = activeGoal
+    ? `Meta ativa: ${activeGoal.targetWeeks} semana${activeGoal.targetWeeks === 1 ? '' : 's'} (${activeGoal.daysPerWeek}d/sem · ${String(activeGoal.hoursPerDay).replace('.', ',')}h/dia).`
+    : 'Acompanhamento completo das semanas do Plano de Estudos.';
+
   container.innerHTML = `
     <div class="section-header">
       <div>
         <h2>Plano de Estudos (${weeks.length} Semana${weeks.length === 1 ? '' : 's'})</h2>
         <p class="section-subtitle">
-          Acompanhamento completo das abas do Plano de Estudos. Clique em qualquer sessão para atualizar atividade, tempo ou marcar check.
+          ${escapeHtml(goalSummaryText)} Clique em qualquer sessão para atualizar atividade, tempo ou marcar check.
         </p>
       </div>
-      <button type="button" class="btn btn-primary btn-sm" id="btn-open-wizard-plano">
-        + Criar Cronograma do Zero
-      </button>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+        <button type="button" class="btn btn-secondary btn-sm" id="btn-open-goal-plano">
+          Ajustar meta
+        </button>
+        <button type="button" class="btn btn-primary btn-sm" id="btn-open-wizard-plano">
+          + Criar Cronograma do Zero
+        </button>
+      </div>
     </div>
 
     <div class="kpi-grid">
@@ -159,26 +235,28 @@ export function renderPlano(container, state, actions) {
       <article class="kpi-card">
         <span class="kpi-label">${escapeHtml(activeWeek.label)} · Sessões</span>
         <div class="kpi-value">${weekDone}<span style="font-size:1.1rem;color:var(--ink-muted)">/${Math.max(weekDone, weekPlanned)}</span></div>
-        <div class="kpi-meta"><span>Sessões concluídas na semana</span></div>
+        <div class="kpi-meta">
+          ${
+            activeWeek.isExtended
+              ? '<span class="badge badge-info">Semana estendida (Meta)</span>'
+              : '<span>Sessões concluídas na semana</span>'
+          }
+        </div>
       </article>
       <article class="kpi-card">
         <span class="kpi-label">${escapeHtml(activeWeek.label)} · Carga</span>
         <div class="kpi-value">${formatMinutesHM(weekMinutes)}</div>
-        <div class="kpi-meta"><span>${formatInt(weekQuestions)} questões/páginas nesta semana</span></div>
+        <div class="kpi-meta"><span>${formatInt(weekQuestions)} questões/páginas registradas nesta semana</span></div>
       </article>
     </div>
 
     <div class="week-selector-bar">
       <div class="phase-row">
-        <div class="filter-chips">
-          ${phases
-            .map(
-              (p) =>
-                `<button type="button" class="chip ${p.phase === activePhase ? 'is-active' : ''}" data-select-phase="${p.phase}">${p.label}</button>`
-            )
-            .join('')}
-        </div>
-        <div style="display:flex; gap:6px;">
+        ${phaseSelectorHtml}
+        <div class="plano-nav-controls">
+          <select id="plano-week-jump" class="plano-select" aria-label="Ir direto para a semana">
+            ${weekJumpOptionsHtml}
+          </select>
           <button class="btn btn-secondary btn-xs" type="button" id="btn-prev-week" ${activeWeek.weekNum <= 1 ? 'disabled' : ''}>← Anterior</button>
           <button class="btn btn-secondary btn-xs" type="button" id="btn-next-week" ${activeWeek.weekNum >= maxWeekNum ? 'disabled' : ''}>Próxima →</button>
         </div>
@@ -189,6 +267,10 @@ export function renderPlano(container, state, actions) {
     <div class="plan-week-grid">${daysGridHtml}</div>
   `;
 
+  container.querySelector('#btn-open-goal-plano')?.addEventListener('click', () => {
+    actions.openGoalModal();
+  });
+
   container.querySelector('#btn-open-wizard-plano')?.addEventListener('click', () => {
     actions.openCreatePlanModal();
   });
@@ -196,9 +278,20 @@ export function renderPlano(container, state, actions) {
   container.querySelectorAll('[data-select-phase]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const ph = Number(btn.dataset.selectPhase);
-      const firstOfPhase = weeks.find((w) => w.phase === ph);
+      const firstOfPhase = weeks.find((w) => (w.phase || Math.ceil(w.weekNum / 10)) === ph);
       if (firstOfPhase) actions.selectWeek(firstOfPhase.weekNum);
     });
+  });
+
+  container.querySelector('#plano-phase-select')?.addEventListener('change', (e) => {
+    const ph = Number(e.target.value);
+    const firstOfPhase = weeks.find((w) => (w.phase || Math.ceil(w.weekNum / 10)) === ph);
+    if (firstOfPhase) actions.selectWeek(firstOfPhase.weekNum);
+  });
+
+  container.querySelector('#plano-week-jump')?.addEventListener('change', (e) => {
+    const wNum = Number(e.target.value);
+    if (Number.isInteger(wNum) && wNum >= 1) actions.selectWeek(wNum);
   });
 
   container.querySelectorAll('[data-select-week]').forEach((btn) => {

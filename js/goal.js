@@ -8,7 +8,9 @@ export const GOAL_DEFAULTS = {
   minutesPerQuestion: 3
 };
 
-export const GOAL_WEEK_PRESETS = [8, 12, 16, 20, 24];
+export const MAX_GOAL_WEEKS = 192;
+
+export const GOAL_WEEK_PRESETS = [8, 12, 16, 20, 24, 48];
 
 function clamp(val, min, max, fallback) {
   const n = Number(val);
@@ -25,7 +27,7 @@ export function normalizeStudyGoal(raw = {}) {
 
   return {
     startDate,
-    targetWeeks: Math.round(clamp(src.targetWeeks, 1, 104, GOAL_DEFAULTS.targetWeeks)),
+    targetWeeks: Math.round(clamp(src.targetWeeks, 1, MAX_GOAL_WEEKS, GOAL_DEFAULTS.targetWeeks)),
     daysPerWeek: Math.round(clamp(src.daysPerWeek, 1, 7, GOAL_DEFAULTS.daysPerWeek)),
     hoursPerDay: Math.round(clamp(src.hoursPerDay, 0.5, 16, GOAL_DEFAULTS.hoursPerDay) * 10) / 10,
     minutesPerQuestion:
@@ -237,7 +239,7 @@ export function computeStudyGoal(analytics, rawGoal, semFiltroMap = {}, today = 
 
   const suggestedWeeks =
     hoursPerWeekBudget > 0
-      ? Math.min(104, Math.max(1, Math.ceil(hoursNeeded / (hoursPerWeekBudget * 0.9))))
+      ? Math.min(MAX_GOAL_WEEKS, Math.max(1, Math.ceil(hoursNeeded / (hoursPerWeekBudget * 0.9))))
       : goal.targetWeeks;
 
   let feasibility;

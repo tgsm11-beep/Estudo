@@ -86,7 +86,7 @@
         </button>
         <button class="nav-tab" role="tab" aria-selected="false" data-tab="plano" id="tab-btn-plano">
           Plano de Estudos
-          <span class="nav-count" id="nav-count-plano">30 sem.</span>
+          <span class="nav-count" id="nav-count-plano">—</span>
         </button>
       </div>
     </nav>
@@ -272,9 +272,18 @@
             <input id="goal-start-date" type="date" required>
           </div>
           <div class="form-field">
-            <label for="goal-target-weeks">Meta de semanas (1 a 104)</label>
-            <input id="goal-target-weeks" type="number" min="1" max="104" step="1" required>
+            <label for="goal-target-weeks">Meta de semanas (1 a 192)</label>
+            <input id="goal-target-weeks" type="number" min="1" max="192" step="1" required>
           </div>
+        </div>
+
+        <div class="chip-row" id="goal-modal-presets" style="margin:0;">
+          <button type="button" class="chip" data-goal-modal-preset="8">8 sem</button>
+          <button type="button" class="chip" data-goal-modal-preset="12">12 sem</button>
+          <button type="button" class="chip" data-goal-modal-preset="16">16 sem</button>
+          <button type="button" class="chip" data-goal-modal-preset="20">20 sem</button>
+          <button type="button" class="chip" data-goal-modal-preset="24">24 sem</button>
+          <button type="button" class="chip" data-goal-modal-preset="48">48 sem</button>
         </div>
 
         <div class="form-grid-3">
@@ -758,8 +767,8 @@
 
           <div class="form-grid-3" style="margin-top:10px;">
             <div class="form-field">
-              <label for="wiz-target-weeks">Semanas de estudo</label>
-              <input id="wiz-target-weeks" type="number" min="1" max="104" step="1" value="16" required>
+              <label for="wiz-target-weeks">Semanas de estudo (1 a 192)</label>
+              <input id="wiz-target-weeks" type="number" min="1" max="192" step="1" value="16" required>
             </div>
             <div class="form-field">
               <label for="wiz-min-block">Tempo médio / bloco (min)</label>

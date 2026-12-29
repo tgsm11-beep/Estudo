@@ -37,7 +37,7 @@
       // Meta ajustável de semanas para fechar o edital
       studyGoal: {
         startDate: '2026-12-28',   // YYYY-MM-DD (início do plano)
-        targetWeeks: 16,           // Altere para 8, 12, 16, 24 semanas...
+        targetWeeks: 16,           // Altere para 8, 12, 16, 20, 24, 48... até 192 semanas
         daysPerWeek: 6,            // Dias de estudo por semana
         hoursPerDay: 3             // Carga diária prevista
       },

@@ -2,7 +2,9 @@ import {
   applyPendingSyllabusOpsToRegistro,
   applyPendingToPlano,
   applyPendingToRegistro,
-  computeAnalytics
+  computeAnalytics,
+  computePlanSummary,
+  extendPlanWeeksToGoal
 } from './analytics.js';
 import { computeHoursLogSummary, computeStudyGoal, normalizeStudyGoal } from './goal.js';
 import { setupModals } from './modals.js';
@@ -26,6 +28,7 @@ import {
   fetchRemoteHoursLog,
   isBuiltinProfile,
   loadEmailPrefs,
+  loadExtendedPlanSessions,
   loadHoursLogLocal,
   loadPendingOps,
   loadPendingSyllabusOps,
@@ -40,6 +43,7 @@ import {
   resetStudyGoal,
   saveCustomProfile,
   saveEmailPrefs,
+  saveExtendedPlanSession,
   saveHoursLogLocal,
   saveSettings,
   saveStudentSession,
@@ -77,6 +81,7 @@ const state = {
   emailPrefs: loadEmailPrefs(),
   pendingOps: loadPendingOps(),
   pendingSyllabusOps: loadPendingSyllabusOps(config.id),
+  extendedPlanSessions: loadExtendedPlanSessions(config.id),
   hoursLog: loadHoursLogLocal(config.id),
   hoursSummary: null,
   hoursRemoteSynced: false,
@@ -186,10 +191,16 @@ function recomputeAndRender(focusOptions = null) {
   state.studentName = resolveActiveStudentName(config, state.inicio);
   const withSyllabus = applyPendingSyllabusOpsToRegistro(state.baseRegistro, state.pendingSyllabusOps);
   const mergedRegistro = applyPendingToRegistro(withSyllabus, state.pendingOps);
-  state.weeks = applyPendingToPlano(state.baseWeeks, state.pendingOps);
-  state.analytics = computeAnalytics(mergedRegistro, state.controle, state.weeks, config);
+  const sheetWeeks = applyPendingToPlano(state.baseWeeks, state.pendingOps);
+  state.analytics = computeAnalytics(mergedRegistro, state.controle, sheetWeeks, config);
   state.goal = computeStudyGoal(state.analytics, config.studyGoal, state.controle?.semFiltroMap);
+  state.weeks = extendPlanWeeksToGoal(sheetWeeks, state.goal, state.extendedPlanSessions);
+  state.analytics.planSummary = computePlanSummary(state.weeks);
   state.hoursSummary = computeHoursLogSummary(state.hoursLog, state.goal);
+
+  if (state.selectedWeekNum && !state.weeks.some((w) => w.weekNum === state.selectedWeekNum)) {
+    state.selectedWeekNum = state.weeks.length > 0 ? state.weeks[state.weeks.length - 1].weekNum : null;
+  }
 
   if (state.expandedGoalWeeks.size === 0 && state.goal.weeklySchedule.length > 0) {
     const current = state.goal.weeklySchedule.find((w) => w.isCurrent) || state.goal.weeklySchedule[0];
@@ -761,7 +772,11 @@ const actions = {
     }
     state.expandedGoalWeeks.clear();
     recomputeAndRender();
-    toast(`Meta ajustada para ${weeks} semanas (salva neste navegador).`, 'success');
+    if (state.activeTab !== 'plano') {
+      const planoEl = document.getElementById('view-plano');
+      if (planoEl && state.analytics) renderPlano(planoEl, state, actions);
+    }
+    toast(`Meta ajustada para ${nextGoal.targetWeeks} semanas (salva neste navegador).`, 'success');
   },
 
   saveGoal(goalObj) {
@@ -773,7 +788,11 @@ const actions = {
     }
     state.expandedGoalWeeks.clear();
     recomputeAndRender();
-    toast(`Meta de ${nextGoal.targetWeeks} semanas salva!`, 'success');
+    if (state.activeTab !== 'plano') {
+      const planoEl = document.getElementById('view-plano');
+      if (planoEl && state.analytics) renderPlano(planoEl, state, actions);
+    }
+    toast(`Meta de ${nextGoal.targetWeeks} semanas salva! Plano de Estudos atualizado.`, 'success');
   },
 
   resetGoal() {
@@ -781,6 +800,10 @@ const actions = {
     config.studyGoal = base;
     state.expandedGoalWeeks.clear();
     recomputeAndRender();
+    if (state.activeTab !== 'plano') {
+      const planoEl = document.getElementById('view-plano');
+      if (planoEl && state.analytics) renderPlano(planoEl, state, actions);
+    }
     toast('Meta restaurada para o padrão do perfil.', 'default');
   },
 
@@ -982,6 +1005,16 @@ const actions = {
   },
 
   async savePlanSession({ week, day, session, data }) {
+    if (session.isExtended && session.extendedKey) {
+      state.extendedPlanSessions = saveExtendedPlanSession(session.extendedKey, data, config.id);
+      recomputeAndRender();
+      toast(
+        `${week.label} (${day.dayName}, Sessão ${session.sessionNum}) salva localmente no plano estendido!`,
+        'success'
+      );
+      return;
+    }
+
     const key = `plan:${session.sheetName}:${session.colIndex}:${session.rows.checkRow}`;
     const op = {
       action: 'updatePlanSession',

@@ -1,3 +1,4 @@
+import { MAX_GOAL_WEEKS, formatDateBRFromMs, parseISODateUTC } from './goal.js';
 import {
   SUBJECT_META,
   colIndexToLetter,
@@ -8,6 +9,7 @@ import {
 } from './parser.js';
 import {
   computeSyllabusDiff,
+  formatMinutesHHMM,
   normalizeSyllabusSubjectKey,
   normalizeSyllabusTopicKey
 } from './planner.js';
@@ -560,31 +562,7 @@ export function computeAnalytics(items, controleMeta, weeks, config) {
 
   const unstartedBlocks = enrichedItems.filter((it) => it.cycleCount === 0);
 
-  // Resumo do Plano de Estudos
-  let planSessionsDone = 0;
-  let planSessionsOverdue = 0;
-  let planTotalMinutes = 0;
-  let planTotalQuestions = 0;
-  let activeWeeks = 0;
-
-  for (const w of weeks || []) {
-    let weekHasActivity = false;
-    for (const d of w.days) {
-      for (const s of d.sessions) {
-        if (s.activity || s.checked || s.questionsNum > 0 || s.timeMinutes > 0) {
-          weekHasActivity = true;
-        }
-        if (s.checked || s.status.toLowerCase().includes('cumprida')) {
-          planSessionsDone++;
-        } else if (s.status.toLowerCase().includes('atraso')) {
-          planSessionsOverdue++;
-        }
-        planTotalMinutes += s.timeMinutes;
-        planTotalQuestions += s.questionsNum;
-      }
-    }
-    if (weekHasActivity) activeWeeks++;
-  }
+  const planSummary = computePlanSummary(weeks);
 
   return {
     kpis: {
@@ -617,13 +595,210 @@ export function computeAnalytics(items, controleMeta, weeks, config) {
       overdueReview,
       unstartedBlocks
     },
-    planSummary: {
-      totalWeeks: (weeks || []).length,
-      activeWeeks,
-      sessionsDone: planSessionsDone,
-      sessionsOverdue: planSessionsOverdue,
-      totalMinutes: planTotalMinutes,
-      totalQuestions: planTotalQuestions
-    }
+    planSummary
   };
+}
+
+/**
+ * Resume indicadores gerais das semanas do Plano de Estudos (reais + estendidas).
+ */
+export function computePlanSummary(weeks = []) {
+  let planSessionsDone = 0;
+  let planSessionsOverdue = 0;
+  let planTotalMinutes = 0;
+  let planTotalQuestions = 0;
+  let activeWeeks = 0;
+
+  for (const w of weeks || []) {
+    let weekHasActivity = false;
+    for (const d of w.days || []) {
+      for (const s of d.sessions || []) {
+        const isManualOrChecked = !s.isSuggested || s.checked;
+        if (
+          isManualOrChecked &&
+          (s.activity || s.checked || s.questionsNum > 0 || s.timeMinutes > 0)
+        ) {
+          weekHasActivity = true;
+        }
+        const statusLower = String(s.status || '').toLowerCase();
+        if (s.checked || statusLower.includes('cumprida')) {
+          planSessionsDone++;
+        } else if (statusLower.includes('atraso')) {
+          planSessionsOverdue++;
+        }
+        if (isManualOrChecked) {
+          planTotalMinutes += s.timeMinutes || 0;
+          planTotalQuestions += s.questionsNum || 0;
+        }
+      }
+    }
+    if (weekHasActivity) activeWeeks++;
+  }
+
+  return {
+    totalWeeks: (weeks || []).length,
+    activeWeeks,
+    sessionsDone: planSessionsDone,
+    sessionsOverdue: planSessionsOverdue,
+    totalMinutes: planTotalMinutes,
+    totalQuestions: planTotalQuestions
+  };
+}
+
+/**
+ * Estende as semanas do Plano de Estudos até a meta configurada (até 192 semanas),
+ * preservando integralmente as semanas existentes da planilha (ex.: 1–30) e gerando
+ * dinamicamente semanas adicionais sincronizadas com "Ajustar meta" + edições locais.
+ */
+export function extendPlanWeeksToGoal(sheetWeeks = [], goalData = null, extendedSessionsMap = {}) {
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  const DAY_NAMES = ['Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado', 'Domingo'];
+
+  const sheetMap = new Map();
+  let maxSheetWeek = 0;
+  let anchorFromSheetMs = null;
+
+  for (const w of sheetWeeks || []) {
+    const wNum = Number(w.weekNum);
+    if (!Number.isInteger(wNum) || wNum < 1 || wNum > MAX_GOAL_WEEKS) continue;
+    sheetMap.set(wNum, {
+      ...w,
+      phase: Math.ceil(wNum / 10),
+      isExtended: false
+    });
+    if (wNum > maxSheetWeek) maxSheetWeek = wNum;
+    const firstDate = w.days?.[0]?.parsedDate;
+    if (firstDate instanceof Date && !Number.isNaN(firstDate.getTime())) {
+      const mondayUtc = Date.UTC(firstDate.getFullYear(), firstDate.getMonth(), firstDate.getDate());
+      anchorFromSheetMs = mondayUtc - (wNum - 1) * 7 * DAY_MS;
+    }
+  }
+
+  const goal = goalData?.goal || null;
+  const goalTarget = Math.min(
+    MAX_GOAL_WEEKS,
+    Math.max(0, Math.round(Number(goal?.targetWeeks) || 0))
+  );
+
+  const totalWeeks = Math.min(MAX_GOAL_WEEKS, Math.max(maxSheetWeek, goalTarget));
+  if (totalWeeks === 0) return [];
+
+  const startMs = parseISODateUTC(goal?.startDate) ?? anchorFromSheetMs ?? Date.UTC(2026, 11, 28);
+  const daysPerWeek = Math.max(1, Math.min(7, Math.round(Number(goal?.daysPerWeek) || 6)));
+  const avgQuestions = Math.max(1, Math.round(Number(goalData?.counts?.avgQuestionsPerBlock) || 25));
+  const minPerQ = Math.max(1, Number(goal?.minutesPerQuestion) || 3);
+  const estTimeStr = formatMinutesHHMM(avgQuestions * minPerQ);
+
+  const schedByWeekNum = new Map();
+  for (const sw of goalData?.weeklySchedule || []) {
+    if (Number.isInteger(sw.weekNum)) {
+      schedByWeekNum.set(sw.weekNum, sw);
+    }
+  }
+
+  const overrides =
+    extendedSessionsMap && typeof extendedSessionsMap === 'object' ? extendedSessionsMap : {};
+
+  const result = [];
+  for (let w = 1; w <= totalWeeks; w++) {
+    if (sheetMap.has(w)) {
+      result.push(sheetMap.get(w));
+      continue;
+    }
+
+    const schedWeek = schedByWeekNum.get(w);
+    const weekBlocks = Array.isArray(schedWeek?.blocks) ? schedWeek.blocks : [];
+
+    // Distribui blocos sugeridos da semana pelos dias úteis da meta (até 6 sessões/dia)
+    const dayBuckets = Array.from({ length: 7 }, () => []);
+    if (weekBlocks.length > 0) {
+      for (let i = 0; i < weekBlocks.length; i++) {
+        const dIdx = i % daysPerWeek;
+        if (dayBuckets[dIdx].length < 6) {
+          dayBuckets[dIdx].push(weekBlocks[i]);
+        }
+      }
+    }
+
+    const days = DAY_NAMES.map((dayName, dOffset) => {
+      const dateMs = startMs + ((w - 1) * 7 + dOffset) * DAY_MS;
+      const dateStr = formatDateBRFromMs(dateMs);
+      const parsedDate = parseDateBR(dateStr);
+      const suggestedList = dayBuckets[dOffset];
+
+      const sessions = [];
+      for (let sNum = 1; sNum <= 6; sNum++) {
+        const extKey = `w${w}:d${dOffset}:s${sNum}`;
+        const hasOverride = Object.prototype.hasOwnProperty.call(overrides, extKey);
+        const saved = hasOverride ? overrides[extKey] : null;
+        const suggestedBlock = !hasOverride ? suggestedList[sNum - 1] : null;
+
+        let activity = '';
+        let questions = '';
+        let time = '';
+        let checked = false;
+        let isSuggested = false;
+
+        if (saved) {
+          activity = String(saved.activity || '');
+          questions = String(saved.questions || '');
+          time = String(saved.time || '');
+          checked = Boolean(saved.checked);
+        } else if (suggestedBlock) {
+          const blkTag = suggestedBlock.bloco ? ` (Bloco ${suggestedBlock.bloco})` : '';
+          activity = `${suggestedBlock.sigla} — ${suggestedBlock.filtro}${blkTag}`;
+          questions = String(avgQuestions);
+          time = estTimeStr;
+          checked = false;
+          isSuggested = true;
+        }
+
+        const status = checked
+          ? 'Missão Cumprida'
+          : activity
+            ? isSuggested
+              ? 'Sugerida'
+              : 'Em andamento'
+            : '';
+
+        sessions.push({
+          sessionNum: sNum,
+          sheetName: 'Plano Estendido (Local)',
+          isExtended: true,
+          isSuggested,
+          extendedKey: extKey,
+          colIndex: dOffset,
+          rows: null,
+          status,
+          activity,
+          questions,
+          questionsNum: parseIntBR(questions),
+          time,
+          timeMinutes: parseDurationMinutes(time),
+          checked,
+          pending: false
+        });
+      }
+
+      return {
+        dayIndex: dOffset,
+        dayName,
+        colIndex: dOffset,
+        date: dateStr,
+        parsedDate,
+        sessions
+      };
+    });
+
+    result.push({
+      weekNum: w,
+      phase: Math.ceil(w / 10),
+      sheetName: 'Plano Estendido (Local)',
+      isExtended: true,
+      label: `Semana ${String(w).padStart(2, '0')}`,
+      days
+    });
+  }
+
+  return result;
 }

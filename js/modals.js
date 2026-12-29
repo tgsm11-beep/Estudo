@@ -1,6 +1,6 @@
 import { APPS_SCRIPT_CODE } from './apps-script-code.js';
 import { formatPct } from './charts.js';
-import { computeStudyGoal, normalizeStudyGoal } from './goal.js';
+import { MAX_GOAL_WEEKS, computeStudyGoal, normalizeStudyGoal } from './goal.js';
 import { colIndexToLetter, formatDateBR } from './parser.js';
 import {
   buildSyllabusTree,
@@ -279,9 +279,19 @@ export function setupModals(getState, actions) {
     });
   }
 
+  const goalModalPresets = document.querySelectorAll('[data-goal-modal-preset]');
+
+  function syncGoalModalPresetChips(weeks) {
+    const val = Number(weeks);
+    goalModalPresets.forEach((btn) => {
+      btn.classList.toggle('is-active', Number(btn.dataset.goalModalPreset) === val);
+    });
+  }
+
   function updateGoalPreview() {
     const state = getState();
     const draft = readGoalForm();
+    syncGoalModalPresetChips(draft.targetWeeks);
     const preview = computeStudyGoal(state.analytics, draft, state.controle?.semFiltroMap);
     document.getElementById('goal-preview-end').textContent = preview.timeline.endDateBR;
     document.getElementById('goal-preview-pace').textContent =
@@ -289,6 +299,16 @@ export function setupModals(getState, actions) {
     document.getElementById('goal-preview-hours').textContent =
       `${Math.round(preview.pace.hoursNeeded)}h / ${Math.round(preview.pace.hoursAvailable)}h (${preview.feasibility.label})`;
   }
+
+  goalModalPresets.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const w = Number(btn.dataset.goalModalPreset);
+      if (Number.isFinite(w) && inpGoalWeeks) {
+        inpGoalWeeks.value = String(w);
+        updateGoalPreview();
+      }
+    });
+  });
 
   [inpGoalStart, inpGoalWeeks, inpGoalDays, inpGoalHours, inpGoalMinQ].forEach((el) => {
     el?.addEventListener('input', updateGoalPreview);
@@ -1513,7 +1533,10 @@ export function setupModals(getState, actions) {
     if (resultWizBanner) resultWizBanner.classList.add('hidden');
 
     try {
-      const targetWeeks = subjects.length > 0 ? est.targetWeeks : Math.max(1, Math.round(Number(inpWizWeeks?.value || 16)));
+      const targetWeeks =
+        subjects.length > 0
+          ? est.targetWeeks
+          : Math.max(1, Math.min(MAX_GOAL_WEEKS, Math.round(Number(inpWizWeeks?.value || 16))));
       const planWeeks = subjects.length > 0
         ? generateStudyPlanWeeks({
             subjects,
@@ -1582,7 +1605,9 @@ export function setupModals(getState, actions) {
     openPlanModal({ week, day, session }) {
       currentPlanCtx = { week, day, session };
       document.getElementById('modal-plan-title').textContent = `${week.label} · ${day.dayName} (Sessão ${session.sessionNum})`;
-      document.getElementById('modal-plan-subtitle').textContent = `${day.date || 'Sem data'} · Aba "${session.sheetName.trim()}"`;
+      document.getElementById('modal-plan-subtitle').textContent = session.isExtended
+        ? `${day.date || 'Sem data'} · Semana estendida (salva localmente neste navegador)`
+        : `${day.date || 'Sem data'} · Aba "${session.sheetName.trim()}"`;
       document.getElementById('plan-activity').value = session.activity || '';
       document.getElementById('plan-questions').value = session.questions || '';
       document.getElementById('plan-time').value = session.time || '';
