@@ -157,11 +157,14 @@ export function renderDashboard(container, state, actions) {
       <div>
         <h2>Visão Geral de Desempenho</h2>
         <p class="section-subtitle">
-          ${state.studentName ? `Mentorando: <strong>${escapeHtml(state.studentName)}</strong> · ` : ''}
+          ${state.studentName ? `${window.ESTUDO_CONFIG?.id === 'trt-rs' ? 'Mentorando' : 'Estudante'}: <strong>${escapeHtml(state.studentName)}</strong> · ` : ''}
           ${formatInt(kpis.lancamentosTotal)} lançamentos distribuídos em ${activeCycles.length} ciclo${activeCycles.length === 1 ? '' : 's'} ativo${activeCycles.length === 1 ? '' : 's'}
         </p>
       </div>
       <div style="display:flex; gap:8px; flex-wrap:wrap;">
+        <button class="btn btn-primary btn-sm" type="button" data-open-pdf-report>
+          Exportar PDF (Mentoria)
+        </button>
         <button class="btn btn-secondary btn-sm" type="button" data-go-tab="revisao">
           Ver fila de revisão (${review.queue.length})
         </button>
@@ -305,6 +308,10 @@ export function renderDashboard(container, state, actions) {
 
   container.querySelectorAll('[data-open-goal-modal]').forEach((el) => {
     el.addEventListener('click', () => actions.openGoalModal());
+  });
+
+  container.querySelectorAll('[data-open-pdf-report]').forEach((el) => {
+    el.addEventListener('click', () => actions.openPdfReportModal());
   });
 
   container.querySelectorAll('[data-quick-review-row]').forEach((btn) => {

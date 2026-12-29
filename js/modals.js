@@ -3,6 +3,12 @@ import { formatPct } from './charts.js';
 import { MAX_GOAL_WEEKS, computeStudyGoal, normalizeStudyGoal } from './goal.js';
 import { colIndexToLetter, formatDateBR } from './parser.js';
 import {
+  buildMentorshipReportHtml,
+  loadMentorNotes,
+  saveMentorNotes,
+  triggerMentorshipPdfPrint
+} from './pdf-report.js';
+import {
   buildSyllabusTree,
   computeSyllabusDiff,
   editorTextToSubjects,
@@ -943,6 +949,10 @@ export function setupModals(getState, actions) {
     }
   });
 
+  document.getElementById('btn-export-pdf-settings')?.addEventListener('click', () => {
+    closeModal('modal-settings');
+    actions.openPdfReportModal();
+  });
   document.getElementById('btn-export-csv').addEventListener('click', () => actions.exportCsv());
   document.getElementById('btn-discard-pending').addEventListener('click', () => {
     actions.discardPending();
@@ -1837,6 +1847,82 @@ export function setupModals(getState, actions) {
     }
   });
 
+  // =========================================================================
+  // Modal 6: Relatório Executivo de Mentoria — Exportar PDF (#modal-pdf-report)
+  // =========================================================================
+  const formPdf = document.getElementById('form-pdf-report');
+  const selPdfPaper = document.getElementById('pdf-paper-size');
+  const inpPdfPeriod = document.getElementById('pdf-period-label');
+  const txtPdfAttention = document.getElementById('pdf-note-attention');
+  const txtPdfPace = document.getElementById('pdf-note-pace');
+  const txtPdfSteps = document.getElementById('pdf-note-steps');
+  const pdfContextStrip = document.getElementById('pdf-context-strip');
+  const pdfPreviewStage = document.getElementById('pdf-preview-stage');
+  let pdfActiveTab = 'config';
+
+  function collectPdfNotesFromForm() {
+    return {
+      paperSize: selPdfPaper?.value === 'Letter' ? 'Letter' : 'A4',
+      periodLabel: (inpPdfPeriod?.value || '').trim(),
+      attentionPoints: (txtPdfAttention?.value || '').trim(),
+      paceAdjustment: (txtPdfPace?.value || '').trim(),
+      nextSteps: (txtPdfSteps?.value || '').trim()
+    };
+  }
+
+  function renderPdfModalPreview() {
+    if (!pdfPreviewStage) return;
+    const state = getState();
+    const notes = collectPdfNotesFromForm();
+    pdfPreviewStage.innerHTML = buildMentorshipReportHtml(state, window.ESTUDO_CONFIG || {}, notes, new Date());
+  }
+
+  function setPdfModalTab(tab) {
+    pdfActiveTab = tab === 'preview' ? 'preview' : 'config';
+    document.querySelectorAll('[data-pdf-tab]').forEach((btn) => {
+      const active = btn.dataset.pdfTab === pdfActiveTab;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-selected', String(active));
+    });
+    document.getElementById('pdf-panel-config')?.classList.toggle('hidden', pdfActiveTab !== 'config');
+    document.getElementById('pdf-panel-preview')?.classList.toggle('hidden', pdfActiveTab !== 'preview');
+    if (pdfActiveTab === 'preview') renderPdfModalPreview();
+  }
+
+  document.querySelectorAll('[data-pdf-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => setPdfModalTab(btn.dataset.pdfTab));
+  });
+
+  [selPdfPaper, inpPdfPeriod, txtPdfAttention, txtPdfPace, txtPdfSteps].forEach((el) => {
+    el?.addEventListener('input', () => {
+      saveMentorNotes(window.ESTUDO_CONFIG?.id, collectPdfNotesFromForm());
+    });
+    el?.addEventListener('change', () => {
+      saveMentorNotes(window.ESTUDO_CONFIG?.id, collectPdfNotesFromForm());
+    });
+  });
+
+  document.getElementById('btn-pdf-clear-notes')?.addEventListener('click', () => {
+    if (inpPdfPeriod) inpPdfPeriod.value = '';
+    if (txtPdfAttention) txtPdfAttention.value = '';
+    if (txtPdfPace) txtPdfPace.value = '';
+    if (txtPdfSteps) txtPdfSteps.value = '';
+    saveMentorNotes(window.ESTUDO_CONFIG?.id, collectPdfNotesFromForm());
+    if (pdfActiveTab === 'preview') renderPdfModalPreview();
+    actions.toast('Anotações da mentoria limpas (o PDF exibirá linhas pautadas).', 'info');
+  });
+
+  formPdf?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const state = getState();
+    const notes = saveMentorNotes(window.ESTUDO_CONFIG?.id, collectPdfNotesFromForm());
+    closeModal('modal-pdf-report');
+    const ok = triggerMentorshipPdfPrint(state, window.ESTUDO_CONFIG || {}, notes);
+    if (!ok) {
+      actions.toast('Não foi possível preparar a impressão do PDF.', 'danger');
+    }
+  });
+
   return {
     openCycleModal({ rowNumber, cycleNum } = {}) {
       const state = getState();
@@ -2028,6 +2114,38 @@ export function setupModals(getState, actions) {
       renderStudentModeSection();
       renderProfilesList();
       openModal('modal-settings');
+    },
+
+    openPdfReportModal() {
+      const state = getState();
+      const cfg = window.ESTUDO_CONFIG || {};
+      const goal = normalizeStudyGoal(cfg.studyGoal);
+      const saved = loadMentorNotes(cfg.id);
+
+      if (selPdfPaper) selPdfPaper.value = saved.paperSize || 'A4';
+      if (inpPdfPeriod) inpPdfPeriod.value = saved.periodLabel || '';
+      if (txtPdfAttention) txtPdfAttention.value = saved.attentionPoints || '';
+      if (txtPdfPace) txtPdfPace.value = saved.paceAdjustment || '';
+      if (txtPdfSteps) txtPdfSteps.value = saved.nextSteps || '';
+
+      const studentDisplay = state.studentName || cfg.studentName || 'Não informado';
+      const structDisplay = goal.structureMode === 'enxuto' ? 'Enxuto (bloco único)' : 'Completo (Blocos A, B e C)';
+      const courseDisplay = String(cfg.appTitle || cfg.id || '')
+        .replace(/^Painel de Estudo\s*[—–-]\s*/i, '')
+        .trim();
+
+      if (pdfContextStrip) {
+        pdfContextStrip.innerHTML = `
+          <span>
+            <strong>${escapeHtml(courseDisplay)}</strong> · ${escapeHtml(studentDisplay)} ·
+            Meta: <strong>${goal.targetWeeks} sem.</strong> (${goal.daysPerWeek}d/sem · ${String(goal.hoursPerDay).replace('.', ',')}h/dia · ${goal.blockMinutes} min/bl.) ·
+            Estrutura: <strong>${escapeHtml(structDisplay)}</strong>
+          </span>
+        `;
+      }
+
+      setPdfModalTab('config');
+      openModal('modal-pdf-report');
     }
   };
 }

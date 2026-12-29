@@ -1308,6 +1308,14 @@ const actions = {
     }
   },
 
+  openPdfReportModal() {
+    if (!state.analytics) {
+      toast('Aguarde os dados da planilha carregarem para gerar o relatório.', 'warning');
+      return;
+    }
+    modals.openPdfReportModal();
+  },
+
   exportCsv() {
     if (!state.analytics) return;
     exportRegistroCsv(state.analytics.rawEnrichedItems || state.analytics.enrichedItems);
@@ -1366,6 +1374,7 @@ function init() {
     tabBtn.addEventListener('click', () => actions.switchTab(tabBtn.dataset.tab));
   });
 
+  document.getElementById('btn-export-pdf')?.addEventListener('click', () => actions.openPdfReportModal());
   document.getElementById('btn-pomodoro')?.addEventListener('click', () => pomodoro.openPomodoroModal());
   document.getElementById('btn-new-hours')?.addEventListener('click', () => modals.openHoursModal({}));
   document.getElementById('btn-new-entry').addEventListener('click', () => modals.openCycleModal({}));

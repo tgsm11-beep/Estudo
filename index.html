@@ -52,6 +52,11 @@
           <svg id="theme-icon-moon" class="hidden" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
         </button>
 
+        <button id="btn-export-pdf" class="btn btn-secondary btn-header-pdf" type="button" title="Exportar relatório de desempenho em PDF para mentoria">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>
+          <span>Exportar PDF (Mentoria)</span>
+        </button>
+
         <button id="btn-pomodoro" class="btn btn-secondary btn-header-pomodoro" type="button" title="Abrir cronômetro Pomodoro integrado ao Log de Horas">
           <span id="header-pomo-dot" class="pomo-live-dot hidden" aria-hidden="true"></span>
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="10" x2="14" y1="2" y2="2"/><line x1="12" x2="15" y1="14" y2="11"/><circle cx="12" cy="14" r="8"/></svg>
@@ -772,6 +777,7 @@
             <p class="field-hint">Baixe seus dados consolidados (incluindo lançamentos pendentes) a qualquer momento.</p>
           </div>
           <div class="export-buttons">
+            <button id="btn-export-pdf-settings" class="btn btn-primary btn-sm" type="button">Exportar PDF (Mentoria)</button>
             <button id="btn-export-csv" class="btn btn-secondary btn-sm" type="button">Exportar CSV</button>
             <button id="btn-discard-pending" class="btn btn-danger-ghost btn-sm hidden" type="button">Descartar fila local</button>
           </div>
@@ -1028,6 +1034,85 @@
       <button type="button" class="btn btn-primary btn-xs" id="btn-pomo-mini-finish" title="Concluir e salvar tempo estudado">Salvar</button>
     </div>
   </div>
+
+  <!-- Modal: Relatório Executivo de Mentoria (Exportar PDF) -->
+  <div id="modal-pdf-report" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-pdf-report-title">
+    <div class="modal-dialog modal-dialog-lg">
+      <div class="modal-header">
+        <div>
+          <h2 id="modal-pdf-report-title">Exportar PDF (Mentoria)</h2>
+          <p class="modal-subtitle" id="pdf-modal-subtitle">Relatório executivo em alta resolução (vetorial A4/Carta) com KPIs, gráficos, diagnósticos e encaminhamentos.</p>
+        </div>
+        <button class="btn btn-ghost btn-icon modal-close" type="button" data-close-modal="modal-pdf-report" aria-label="Fechar">✕</button>
+      </div>
+
+      <form id="form-pdf-report" class="modal-body">
+        <div class="syl-tabs" role="tablist" aria-label="Visualização do relatório PDF">
+          <button type="button" class="syl-tab is-active" role="tab" aria-selected="true" data-pdf-tab="config">
+            Configurar &amp; Encaminhamento
+          </button>
+          <button type="button" class="syl-tab" role="tab" aria-selected="false" data-pdf-tab="preview">
+            Prévia do Relatório
+          </button>
+        </div>
+
+        <div id="pdf-panel-config" class="pdf-modal-panel">
+          <div id="pdf-context-strip" class="info-banner"></div>
+
+          <div class="form-grid-2">
+            <div class="form-field">
+              <label for="pdf-paper-size">Formato da página</label>
+              <select id="pdf-paper-size">
+                <option value="A4">A4 (210 × 297 mm — padrão Brasil)</option>
+                <option value="Letter">Carta / Letter (216 × 279 mm)</option>
+              </select>
+            </div>
+            <div class="form-field">
+              <label for="pdf-period-label">Período analisado (opcional)</label>
+              <input id="pdf-period-label" type="text" maxlength="140" placeholder="Automático (ex.: 28/12/2026 a 19/04/2027)">
+            </div>
+          </div>
+
+          <div class="pdf-notes-fieldset">
+            <div class="pdf-notes-head">
+              <h3>Encaminhamento da Mentoria</h3>
+              <small class="field-hint">Opcional: preencha antes de exportar ou deixe em branco para imprimir linhas pautadas de anotação manual.</small>
+            </div>
+
+            <div class="form-field">
+              <label for="pdf-note-attention">Pontos de atenção</label>
+              <textarea id="pdf-note-attention" rows="2" maxlength="1500" placeholder="Ex.: Reforçar revisão de erros em Direito Administrativo e reduzir taxa de dúvida no Ciclo 2…"></textarea>
+            </div>
+
+            <div class="form-field">
+              <label for="pdf-note-pace">Ajuste de meta / ritmo</label>
+              <textarea id="pdf-note-pace" rows="2" maxlength="1500" placeholder="Ex.: Manter 1h/dia em modo enxuto (6d/sem) ou ampliar para 1,5h nos finais de semana…"></textarea>
+            </div>
+
+            <div class="form-field">
+              <label for="pdf-note-steps">Próximos passos da semana</label>
+              <textarea id="pdf-note-steps" rows="2" maxlength="1500" placeholder="Ex.: Fechar 4 tópicos novos + bateria de 40 questões de revisão dos 3 itens prioritários…"></textarea>
+            </div>
+          </div>
+        </div>
+
+        <div id="pdf-panel-preview" class="pdf-modal-panel hidden">
+          <div id="pdf-preview-stage" class="pdf-preview-stage"></div>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-pdf-clear-notes">Limpar anotações</button>
+          <div class="modal-footer-right">
+            <button class="btn btn-ghost" type="button" data-close-modal="modal-pdf-report">Fechar</button>
+            <button id="btn-pdf-print" class="btn btn-primary" type="submit">Gerar / Salvar PDF</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Raiz dedicada para impressão nativa em PDF (visível somente em @media print) -->
+  <div id="pdf-print-root" class="pdf-print-root" aria-hidden="true"></div>
 
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
