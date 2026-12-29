@@ -227,8 +227,20 @@ async function writeViaAppsScript(scriptUrl, payload) {
     );
   }
 
-  if (!response.ok || parsed.ok === false) {
-    throw new Error(parsed.error || `Erro no Apps Script (HTTP ${response.status})`);
+  if (!response.ok) {
+    const err = new Error(parsed.error || `Erro no Apps Script (HTTP ${response.status})`);
+    err.code = parsed.code || '';
+    throw err;
+  }
+
+  if (parsed.ok === false) {
+    if (parsed.code === 'HAS_HISTORY' || parsed.code === 'CONFIRM_REDUCE') {
+      return { ...parsed, mode: 'apps_script' };
+    }
+    const err = new Error(parsed.error || `Erro no Apps Script (HTTP ${response.status})`);
+    err.code = parsed.code || '';
+    err.isAppError = true;
+    throw err;
   }
 
   return { ...parsed, ok: true, mode: 'apps_script' };
@@ -304,6 +316,11 @@ export default async function handler(req, res) {
       'renameSyllabusItem',
       'deleteSyllabusItem',
       'syncSyllabus',
+      'setSheetStructure',
+      'createBlocksLegendSheet',
+      'upsertBlocksLegend',
+      'checkSheetHealth',
+      'repairSheetHealth',
       'getEmailConfig',
       'configureEmail',
       'sendEmailNow',
@@ -317,7 +334,7 @@ export default async function handler(req, res) {
           ok: false,
           code: 'WRITE_NOT_CONFIGURED',
           error:
-            'Conecte a URL do Google Apps Script em "⚙ Sincronização & Perfis" para gerenciar disparos de e-mail, log de horas, editor de edital, autenticação de aluno ou criar planilhas no Google Sheets.'
+            'Conecte a URL do Google Apps Script em "⚙ Sincronização & Perfis" para gerenciar disparos de e-mail, log de horas, editor de edital, saúde da planilha, autenticação de aluno ou criar planilhas no Google Sheets.'
         });
         return;
       }
@@ -338,7 +355,9 @@ export default async function handler(req, res) {
         'items',
         'targetType',
         'materia',
+        'sigla',
         'oldMateria',
+        'oldSigla',
         'newMateria',
         'newSigla',
         'topico',
@@ -349,6 +368,14 @@ export default async function handler(req, res) {
         'syllabusText',
         'text',
         'blocksMode',
+        'structureMode',
+        'mode',
+        'blockMinutes',
+        'minutesPerBlock',
+        'confirmReduce',
+        'applyToSheet',
+        'examTitle',
+        'studentName',
         'sheetName'
       ];
       for (const f of passthroughFields) {
@@ -391,8 +418,10 @@ export default async function handler(req, res) {
         'Escrita na planilha ainda não conectada. Configure a URL do Google Apps Script em "Sincronização" (ou a variável APPS_SCRIPT_URL na Vercel).'
     });
   } catch (err) {
-    res.status(500).json({
+    const status = err && err.isAppError ? 400 : 500;
+    res.status(status).json({
       ok: false,
+      code: (err && err.code) || '',
       error: err instanceof Error ? err.message : 'Erro interno ao gravar na planilha'
     });
   }

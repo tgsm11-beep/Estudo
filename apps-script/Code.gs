@@ -2212,18 +2212,23 @@ function ensureCycleFormulasForRows_(sheet, startRow, numRows, optCycleCols) {
       if (writeApr) aprR.setFormulas(aprF);
     }
 
-    // Limpa eventuais fórmulas soltas/quebradas na coluna Data (ex.: linha separadora do template)
+    // Limpa eventuais fórmulas soltas/quebradas na coluna Data em lote (evita timeout em planilhas grandes)
     var dateRange = sheet.getRange(startRow, cd.dateCol + 1, numRows, 1);
     var dateForms = dateRange.getFormulas();
     var dateDisps = dateRange.getDisplayValues();
+    var dateColL = colIndexToLetter_(cd.dateCol);
+    var strayDateA1s = [];
     for (var dIdx = 0; dIdx < numRows; dIdx++) {
       if (
         (!isDataFlags[dIdx] && dateForms[dIdx][0]) ||
         isSheetErrorToken_(dateDisps[dIdx][0])
       ) {
-        sheet.getRange(startRow + dIdx, cd.dateCol + 1).clearContent();
+        strayDateA1s.push(dateColL + (startRow + dIdx));
         clearedStrayCells++;
       }
+    }
+    if (strayDateA1s.length > 0) {
+      sheet.getRangeList(strayDateA1s).clearContent();
     }
   }
 
