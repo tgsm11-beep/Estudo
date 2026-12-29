@@ -1622,7 +1622,7 @@ export function setupModals(getState, actions) {
         }
       }
 
-      const subjects = state.analytics?.subjects || [];
+      const subjects = state.analytics?.subjectsSummary || [];
       if (selHoursMateria) {
         const opts = subjects.map((s) => {
           const label = s.materia && s.materia !== s.sigla ? `${s.sigla} — ${s.materia}` : s.sigla;

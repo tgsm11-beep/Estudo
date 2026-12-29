@@ -2703,6 +2703,9 @@ body {
 @media (max-width: 1024px) {
   .header-actions {
     flex-wrap: wrap;
+    flex-shrink: 1;
+    max-width: 100%;
+    min-width: 0;
   }
   .kpi-grid, .skeleton-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -2717,7 +2720,8 @@ body {
 
 @media (max-width: 720px) {
   .container { padding: 0 14px; }
-  .header-inner { padding-top: 12px; }
+  .header-inner { padding-top: 12px; gap: 10px; }
+  .header-actions { width: 100%; gap: 6px; }
   .brand-text h1 { font-size: 1.12rem; }
   .status-indicator { display: none; }
   .donut-layout { grid-template-columns: 1fr; justify-items: center; }
