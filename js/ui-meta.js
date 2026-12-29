@@ -150,6 +150,9 @@ export function renderMetaView(container, state, actions) {
         <button class="btn btn-primary btn-sm" type="button" id="btn-open-hours-meta">
           + Lançar Horas
         </button>
+        <button class="btn btn-secondary btn-sm" type="button" id="btn-open-syllabus-meta">
+          Gerenciar Edital / Matérias
+        </button>
         <button class="btn btn-secondary btn-sm" type="button" id="btn-open-wizard-meta">
           + Novo Cronograma / Planilha
         </button>
@@ -289,6 +292,10 @@ export function renderMetaView(container, state, actions) {
 
   container.querySelector('#btn-open-hours-meta')?.addEventListener('click', () => {
     actions.openHoursModal({});
+  });
+
+  container.querySelector('#btn-open-syllabus-meta')?.addEventListener('click', () => {
+    actions.openSyllabusModal();
   });
 
   container.querySelector('#btn-open-goal-modal')?.addEventListener('click', () => {

@@ -409,6 +409,122 @@
     </div>
   </div>
 
+  <!-- Modal: Editor de Cronograma / Edital em Tempo Real -->
+  <div id="modal-syllabus" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-syllabus-title">
+    <div class="modal-dialog modal-dialog-lg">
+      <div class="modal-header">
+        <div>
+          <h2 id="modal-syllabus-title">Gerenciar Edital / Matérias</h2>
+          <p class="modal-subtitle" id="syl-modal-subtitle">Inclua, renomeie ou remova matérias e tópicos direto em "Registro de Questões" sem afetar lançamentos existentes nem a área BX:CF.</p>
+        </div>
+        <button class="btn btn-ghost btn-icon modal-close" type="button" data-close-modal="modal-syllabus" aria-label="Fechar">✕</button>
+      </div>
+
+      <div class="modal-body">
+        <div id="syl-pending-banner" class="info-banner hidden">
+          <span id="syl-pending-label">Há alterações salvas localmente aguardando sincronização.</span>
+          <button type="button" class="btn btn-warning btn-xs" id="btn-syl-sync-pending">Sincronizar pendentes</button>
+        </div>
+
+        <div id="syl-confirm-box" class="syl-confirm-box hidden" role="alert"></div>
+
+        <div class="syl-tabs" role="tablist" aria-label="Modos do editor de edital">
+          <button type="button" class="syl-tab is-active" role="tab" aria-selected="true" id="syl-tab-btn-visual" data-syl-tab="visual">
+            Edição rápida (visual)
+          </button>
+          <button type="button" class="syl-tab" role="tab" aria-selected="false" id="syl-tab-btn-batch" data-syl-tab="batch">
+            Importar / Atualizar em lote
+          </button>
+        </div>
+
+        <!-- Aba 1: Edição rápida (visual) -->
+        <div id="syl-panel-visual" class="syl-panel">
+          <div class="syl-toolbar">
+            <input id="syl-search" type="search" class="syl-search-input" placeholder="Filtrar matéria ou tópico…">
+            <button type="button" class="btn btn-primary btn-sm" id="btn-syl-toggle-new-subj">+ Nova Matéria</button>
+          </div>
+
+          <form id="form-syl-new-subject" class="syl-inline-form hidden">
+            <div class="form-grid-3">
+              <div class="form-field">
+                <label for="syl-new-materia">Nome da matéria</label>
+                <input id="syl-new-materia" type="text" placeholder="Ex.: Medicina Legal" maxlength="140" required>
+              </div>
+              <div class="form-field">
+                <label for="syl-new-sigla">Sigla (opcional)</label>
+                <input id="syl-new-sigla" type="text" placeholder="Ex.: MLE" maxlength="8">
+              </div>
+              <div class="form-field">
+                <label for="syl-new-blocks">Estrutura de blocos</label>
+                <select id="syl-new-blocks">
+                  <option value="abc">Blocos A, B e C (3 blocos)</option>
+                  <option value="single">Enxuto (1 bloco)</option>
+                </select>
+              </div>
+            </div>
+            <div class="form-field" style="margin-top:8px;">
+              <label for="syl-new-first-topic">Primeiro(s) tópico(s) — um por linha</label>
+              <textarea id="syl-new-first-topic" rows="3" placeholder="Traumatologia Forense&#10;Tanatologia Forense&#10;Toxicologia Forense" required></textarea>
+            </div>
+            <div class="settings-actions-row" style="margin-top:8px;">
+              <button type="button" class="btn btn-ghost btn-sm" id="btn-syl-cancel-new-subj">Cancelar</button>
+              <button type="submit" class="btn btn-primary btn-sm" id="btn-syl-save-new-subj">Adicionar Matéria</button>
+            </div>
+          </form>
+
+          <div id="syl-subjects-list" class="syl-subjects-list"></div>
+        </div>
+
+        <!-- Aba 2: Importar / Atualizar em lote -->
+        <div id="syl-panel-batch" class="syl-panel hidden">
+          <div class="syl-batch-head">
+            <div class="form-field" style="flex:1;min-width:200px;">
+              <label for="syl-batch-blocks">Estrutura dos novos tópicos</label>
+              <select id="syl-batch-blocks">
+                <option value="abc">Blocos A, B e C (3 blocos por tópico)</option>
+                <option value="single">Enxuto (1 bloco por tópico)</option>
+              </select>
+            </div>
+            <div class="syl-batch-tools">
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-syl-load-current">Carregar edital atual</button>
+              <button type="button" class="btn btn-ghost btn-sm" id="btn-syl-clear-batch">Limpar</button>
+            </div>
+          </div>
+
+          <div class="form-field" style="margin-top:10px;">
+            <label for="syl-batch-text">Texto estruturado (<code># Matéria [SIGLA]</code> e <code>- Tópico</code>)</label>
+            <textarea id="syl-batch-text" rows="8" placeholder="# Direito Penal [DPE]&#10;- Teoria Geral do Crime&#10;- Crimes contra a Administração Pública&#10;&#10;# Medicina Legal [MLE]&#10;- Traumatologia Forense"></textarea>
+            <small class="field-hint">Apenas tópicos novos serão adicionados à planilha; tópicos já existentes são ignorados automaticamente para evitar duplicação.</small>
+          </div>
+
+          <div class="cycle-preview-bar" id="syl-diff-summary" style="margin-top:10px;">
+            <div>
+              <span class="preview-label">Novos tópicos</span>
+              <strong id="syl-diff-new-topics">0 tópicos</strong>
+            </div>
+            <div>
+              <span class="preview-label">Novos blocos (C1)</span>
+              <strong id="syl-diff-new-blocks">0 blocos</strong>
+            </div>
+            <div>
+              <span class="preview-label">Já existentes (ignorados)</span>
+              <strong id="syl-diff-duplicates">0 duplicados</strong>
+            </div>
+          </div>
+
+          <div id="syl-diff-list" class="syl-diff-list"></div>
+
+          <div class="modal-footer" style="padding-top:12px;">
+            <div class="modal-footer-right" style="margin-left:auto;">
+              <button class="btn btn-ghost" type="button" data-close-modal="modal-syllabus">Fechar</button>
+              <button id="btn-syl-sync-batch" class="btn btn-primary" type="button" disabled>Sincronizar novos itens</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Modal: Configurações de Sincronização, Perfis & Apps Script -->
   <div id="modal-settings" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-settings-title">
     <div class="modal-dialog modal-dialog-lg">
@@ -511,6 +627,7 @@
               <p id="profiles-section-desc" class="guide-steps">Alterne entre concursos no seletor do topo ou via URL (<code>?perfil=id</code>). Crie um novo cronograma + planilha do zero ou importe um JSON abaixo.</p>
             </div>
             <div id="profiles-admin-actions" style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button id="btn-open-syllabus-settings" class="btn btn-secondary btn-sm" type="button">Gerenciar Edital / Matérias</button>
               <button id="btn-open-wizard-settings" class="btn btn-primary btn-sm" type="button">+ Criar Cronograma / Planilha</button>
               <button id="btn-copy-profile-json" class="btn btn-secondary btn-sm" type="button">Copiar perfil atual (JSON)</button>
             </div>

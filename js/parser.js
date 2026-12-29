@@ -26,17 +26,33 @@ export function normalizeText(str) {
 }
 
 export function matchSubjectMeta(rawName) {
-  const norm = normalizeText(rawName);
+  const rawStr = String(rawName || '').trim();
+  const explicitMatch = rawStr.match(/^(.+?)\s*\[([A-Za-z0-9/]{1,8})\]\s*$/);
+  const cleanName = explicitMatch ? explicitMatch[1].trim() : rawStr;
+  const explicitSigla = explicitMatch ? explicitMatch[2].toUpperCase() : null;
+
+  const norm = normalizeText(cleanName);
   if (!norm) return null;
   for (const meta of SUBJECT_META) {
     const metaNorm = normalizeText(meta.key);
     const labelNorm = normalizeText(meta.label);
-    if (norm === metaNorm || norm === labelNorm) return meta;
-    if (norm.includes('PORTUGUES') && meta.sigla === 'LPO') return meta;
-    if (norm.includes('ADMINISTRACAO GERAL') && meta.sigla === 'AG/GP') return meta;
-    if (norm.includes('LEGISLAC') && meta.sigla === 'LC') return meta;
-    if (norm.includes('RACIOCINIO') && meta.sigla === 'RLM') return meta;
-    if (norm.includes('INFORMATICA') && meta.sigla === 'INF') return meta;
+    if (norm === metaNorm || norm === labelNorm) {
+      return explicitSigla ? { ...meta, sigla: explicitSigla, label: cleanName } : meta;
+    }
+    if (norm.includes('PORTUGUES') && meta.sigla === 'LPO') return explicitSigla ? { ...meta, sigla: explicitSigla } : meta;
+    if (norm.includes('ADMINISTRACAO GERAL') && meta.sigla === 'AG/GP') return explicitSigla ? { ...meta, sigla: explicitSigla } : meta;
+    if (norm.includes('LEGISLAC') && meta.sigla === 'LC') return explicitSigla ? { ...meta, sigla: explicitSigla } : meta;
+    if (norm.includes('RACIOCINIO') && meta.sigla === 'RLM') return explicitSigla ? { ...meta, sigla: explicitSigla } : meta;
+    if (norm.includes('INFORMATICA') && meta.sigla === 'INF') return explicitSigla ? { ...meta, sigla: explicitSigla } : meta;
+  }
+
+  if (explicitSigla) {
+    return {
+      key: cleanName,
+      sigla: explicitSigla,
+      label: cleanName,
+      group: 'Específicas'
+    };
   }
 
   const EXTRA_SUBJECTS = [

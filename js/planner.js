@@ -92,6 +92,160 @@ export function editorTextToSubjects(text) {
   return subjects.filter((s) => s.topics.length > 0);
 }
 
+export function normalizeSyllabusSubjectKey(raw) {
+  return String(raw || '')
+    .replace(/\s*\[[A-Za-z0-9/]{1,8}\]\s*$/, '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toUpperCase();
+}
+
+export function normalizeSyllabusTopicKey(raw) {
+  return String(raw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toUpperCase();
+}
+
+function stripSyllabusFiltroPrefix(normTopic) {
+  return String(normTopic || '').replace(/^FILTRO\s*0*\d+\s*[-–:]\s*/, '').trim();
+}
+
+/**
+ * Agrupa os itens de Registro de Questões em árvore Matéria -> Tópicos -> Blocos/Histórico
+ * para o Editor Visual de Edital.
+ */
+export function buildSyllabusTree(enrichedItems = []) {
+  const subjectMap = new Map();
+
+  for (const item of enrichedItems || []) {
+    const subjKey = normalizeSyllabusSubjectKey(item.materiaRaw || item.materia);
+    if (!subjKey) continue;
+
+    if (!subjectMap.has(subjKey)) {
+      subjectMap.set(subjKey, {
+        key: subjKey,
+        sigla: item.sigla || '',
+        materia: item.materia || item.materiaRaw || '',
+        materiaRaw: item.materiaRaw || item.materia || '',
+        totalBlocks: 0,
+        totalQuestions: 0,
+        blocksWithHistory: 0,
+        topicMap: new Map()
+      });
+    }
+
+    const subj = subjectMap.get(subjKey);
+    subj.totalBlocks += 1;
+    const itemQ = Number(item.totalQuestoes) || 0;
+    subj.totalQuestions += itemQ;
+    const hasHist = Boolean(item.cycleCount > 0 || itemQ > 0);
+    if (hasHist) subj.blocksWithHistory += 1;
+
+    const topKey = normalizeSyllabusTopicKey(item.filtro);
+    if (!subj.topicMap.has(topKey)) {
+      subj.topicMap.set(topKey, {
+        key: topKey,
+        topico: item.filtro || '',
+        blocos: [],
+        totalQuestions: 0,
+        blocksWithHistory: 0,
+        rowNumbers: []
+      });
+    }
+    const top = subj.topicMap.get(topKey);
+    top.blocos.push(item.bloco || 'A');
+    top.totalQuestions += itemQ;
+    if (hasHist) top.blocksWithHistory += 1;
+    top.rowNumbers.push(item.rowNumber);
+  }
+
+  return Array.from(subjectMap.values()).map((s) => ({
+    key: s.key,
+    sigla: s.sigla,
+    materia: s.materia,
+    materiaRaw: s.materiaRaw,
+    totalBlocks: s.totalBlocks,
+    totalQuestions: s.totalQuestions,
+    blocksWithHistory: s.blocksWithHistory,
+    topics: Array.from(s.topicMap.values())
+  }));
+}
+
+/**
+ * Calcula o diff em tempo real entre o texto estruturado (# Matéria [SIGLA] / - Tópico)
+ * e os itens atualmente presentes na planilha, evitando duplicações.
+ */
+export function computeSyllabusDiff(rawText, existingItems = [], blocksMode = 'abc') {
+  const parsedSubjects = editorTextToSubjects(rawText);
+  const blocks =
+    blocksMode === 'single' || blocksMode === 1 || blocksMode === '1'
+      ? ['A']
+      : ['A', 'B', 'C'];
+
+  const existingSubjKeys = new Set();
+  const existingTopicKeys = new Set();
+  const existingTopicCoreKeys = new Set();
+
+  for (const item of existingItems || []) {
+    const sk = normalizeSyllabusSubjectKey(item.materiaRaw || item.materia);
+    const tk = normalizeSyllabusTopicKey(item.filtro);
+    const tck = stripSyllabusFiltroPrefix(tk) || tk;
+    if (sk) existingSubjKeys.add(sk);
+    if (sk && tk) {
+      existingTopicKeys.add(`${sk}::${tk}`);
+      existingTopicCoreKeys.add(`${sk}::${tck}`);
+    }
+  }
+
+  const seenFull = new Set(existingTopicKeys);
+  const seenCore = new Set(existingTopicCoreKeys);
+  const newSubjectsSet = new Set();
+
+  const toAdd = [];
+  const duplicates = [];
+
+  for (const subj of parsedSubjects) {
+    const sk = normalizeSyllabusSubjectKey(subj.materia);
+    for (const topico of subj.topics || []) {
+      const tk = normalizeSyllabusTopicKey(topico);
+      const tck = stripSyllabusFiltroPrefix(tk) || tk;
+      const fullKey = `${sk}::${tk}`;
+      const coreKey = `${sk}::${tck}`;
+
+      if (seenFull.has(fullKey) || seenCore.has(coreKey)) {
+        duplicates.push({ materia: subj.materia, sigla: subj.sigla, topico });
+        continue;
+      }
+
+      seenFull.add(fullKey);
+      seenCore.add(coreKey);
+      if (!existingSubjKeys.has(sk)) newSubjectsSet.add(sk);
+
+      toAdd.push({
+        materia: subj.materia,
+        sigla: subj.sigla,
+        topico,
+        blocos: blocks
+      });
+    }
+  }
+
+  return {
+    parsedSubjectsCount: parsedSubjects.length,
+    parsedTopicsCount: toAdd.length + duplicates.length,
+    newSubjectsCount: newSubjectsSet.size,
+    addedBlocksCount: toAdd.length * blocks.length,
+    blocksPerTopic: blocks.length,
+    toAdd,
+    duplicates
+  };
+}
+
 /**
  * Calcula automaticamente o prazo de conclusão do edital (semanas e data final)
  * com base nos tópicos extraídos do PDF e no tempo diário disponível.

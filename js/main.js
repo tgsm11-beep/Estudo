@@ -1,4 +1,5 @@
 import {
+  applyPendingSyllabusOpsToRegistro,
   applyPendingToPlano,
   applyPendingToRegistro,
   computeAnalytics
@@ -13,11 +14,13 @@ import {
 } from './parser.js';
 import {
   authenticateStudentToken,
+  callSyllabusAction,
   clearAllPendingOps,
   clearStudentSession,
   configureRemoteEmail,
   createRemoteSpreadsheet,
   deleteRemoteHoursLog,
+  enqueuePendingSyllabusOp,
   exportRegistroCsv,
   fetchAllSheetTabs,
   fetchRemoteHoursLog,
@@ -25,6 +28,7 @@ import {
   loadEmailPrefs,
   loadHoursLogLocal,
   loadPendingOps,
+  loadPendingSyllabusOps,
   loadSettings,
   mergeHoursLogEntries,
   normalizeHoursLogEntry,
@@ -32,6 +36,7 @@ import {
   pushOperationsToSheet,
   removeCustomProfile,
   removePendingOp,
+  removePendingSyllabusOp,
   resetStudyGoal,
   saveCustomProfile,
   saveEmailPrefs,
@@ -71,6 +76,7 @@ const state = {
   settings: loadSettings(),
   emailPrefs: loadEmailPrefs(),
   pendingOps: loadPendingOps(),
+  pendingSyllabusOps: loadPendingSyllabusOps(config.id),
   hoursLog: loadHoursLogLocal(config.id),
   hoursSummary: null,
   hoursRemoteSynced: false,
@@ -178,7 +184,8 @@ function renderProfileSelector() {
 
 function recomputeAndRender(focusOptions = null) {
   state.studentName = resolveActiveStudentName(config, state.inicio);
-  const mergedRegistro = applyPendingToRegistro(state.baseRegistro, state.pendingOps);
+  const withSyllabus = applyPendingSyllabusOpsToRegistro(state.baseRegistro, state.pendingSyllabusOps);
+  const mergedRegistro = applyPendingToRegistro(withSyllabus, state.pendingOps);
   state.weeks = applyPendingToPlano(state.baseWeeks, state.pendingOps);
   state.analytics = computeAnalytics(mergedRegistro, state.controle, state.weeks, config);
   state.goal = computeStudyGoal(state.analytics, config.studyGoal, state.controle?.semFiltroMap);
@@ -191,6 +198,7 @@ function recomputeAndRender(focusOptions = null) {
 
   updateHeaderIndicators();
   renderActiveView();
+  modals?.refreshSyllabusModal();
 
   if (focusOptions?.preserveFocus) {
     const el = document.getElementById(focusOptions.preserveFocus);
@@ -516,6 +524,113 @@ const actions = {
       state.hoursRemoteSynced = true;
       recomputeAndRender();
       toast(`${synced} lançamento(s) de horas sincronizado(s) com "Log de Horas"!`, 'success');
+    }
+  },
+
+  openSyllabusModal(defaultTab = 'visual') {
+    modals.openSyllabusModal(defaultTab);
+  },
+
+  async _runSyllabusMutation(action, payload, label, successFallback) {
+    const canRemote = Boolean(state.writeConfiguredServer || state.settings?.appsScriptUrl);
+    if (!canRemote) {
+      state.pendingSyllabusOps = enqueuePendingSyllabusOp({ action, payload, label }, config.id);
+      recomputeAndRender();
+      toast('Alteração salva localmente! Conecte o Apps Script para sincronizar com a planilha.', 'warning');
+      return { ok: true, syncedRemote: false };
+    }
+
+    try {
+      const res = await callSyllabusAction(action, payload, config, state.settings);
+      if (res && res.ok === false && res.code === 'HAS_HISTORY') {
+        toast(res.error || 'Este item possui histórico de questões.', 'warning');
+        return res;
+      }
+      await loadData({ silent: false }).catch(() => {});
+      modals?.refreshSyllabusModal();
+      toast(res.message || successFallback, 'success');
+      return { ...res, ok: true, syncedRemote: true };
+    } catch (err) {
+      state.pendingSyllabusOps = enqueuePendingSyllabusOp({ action, payload, label }, config.id);
+      recomputeAndRender();
+      toast(
+        `Salvo localmente (fallback offline): ${err instanceof Error ? err.message : 'erro de rede'}`,
+        'warning'
+      );
+      return { ok: true, syncedRemote: false };
+    }
+  },
+
+  async addSyllabusItems(items, blocksMode = 'abc') {
+    return actions._runSyllabusMutation(
+      'addSyllabusItems',
+      { items, blocksMode },
+      `Adicionar ${items.length} tópico(s)`,
+      'Itens adicionados ao edital!'
+    );
+  },
+
+  async renameSyllabusItem(payload) {
+    return actions._runSyllabusMutation(
+      'renameSyllabusItem',
+      payload,
+      `Renomear ${payload.targetType}`,
+      'Item renomeado na planilha!'
+    );
+  },
+
+  async deleteSyllabusItem(payload) {
+    return actions._runSyllabusMutation(
+      'deleteSyllabusItem',
+      payload,
+      `Remover ${payload.targetType}`,
+      'Item removido da estrutura!'
+    );
+  },
+
+  async syncSyllabusBatch(syllabusText, blocksMode = 'abc') {
+    return actions._runSyllabusMutation(
+      'syncSyllabus',
+      { syllabusText, blocksMode },
+      'Sincronizar edital em lote',
+      'Edital sincronizado com a planilha!'
+    );
+  },
+
+  async syncPendingSyllabusOps() {
+    const ops = [...(state.pendingSyllabusOps || [])];
+    if (ops.length === 0) return;
+
+    const canRemote = Boolean(state.writeConfiguredServer || state.settings?.appsScriptUrl);
+    if (!canRemote) {
+      modals.openSettingsModal();
+      toast('Configure o Apps Script em "⚙ Sincronização" para enviar as alterações do edital.', 'warning');
+      return;
+    }
+
+    let synced = 0;
+    for (const op of ops) {
+      try {
+        const res = await callSyllabusAction(op.action, op.payload, config, state.settings);
+        if (res && res.ok === false && res.code === 'HAS_HISTORY') {
+          toast(res.error || 'Operação pendente bloqueada por histórico.', 'warning');
+          break;
+        }
+        state.pendingSyllabusOps = removePendingSyllabusOp(op.id, config.id);
+        synced += 1;
+      } catch (err) {
+        toast(
+          `Erro ao sincronizar edital (${synced}/${ops.length}): ${err instanceof Error ? err.message : 'falha'}`,
+          'danger'
+        );
+        break;
+      }
+    }
+
+    if (synced > 0) {
+      await loadData({ silent: false }).catch(() => {});
+      modals?.refreshSyllabusModal();
+      toast(`${synced} alteração(ões) do edital sincronizada(s) com a planilha!`, 'success');
     }
   },
 

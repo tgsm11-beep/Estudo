@@ -1,10 +1,122 @@
 import {
   SUBJECT_META,
   colIndexToLetter,
+  matchSubjectMeta,
   parseDateBR,
   parseDurationMinutes,
   parseIntBR
 } from './parser.js';
+import {
+  computeSyllabusDiff,
+  normalizeSyllabusSubjectKey,
+  normalizeSyllabusTopicKey
+} from './planner.js';
+
+/**
+ * Aplica operações locais pendentes do Editor de Edital sobre os itens base,
+ * garantindo que contagens de tópicos, blocos (C1) e horas estimadas atualizem mesmo offline.
+ */
+export function applyPendingSyllabusOpsToRegistro(baseItems, syllabusOps = []) {
+  const ops = Array.isArray(syllabusOps) ? syllabusOps : [];
+  if (ops.length === 0) return baseItems;
+
+  let list = (baseItems || []).map((it) => ({ ...it }));
+  let synthSeq = 900000;
+
+  for (const op of ops) {
+    const p = op?.payload || {};
+
+    if (op.action === 'addSyllabusItems' || op.action === 'syncSyllabus') {
+      const toAdd =
+        op.action === 'syncSyllabus'
+          ? computeSyllabusDiff(p.syllabusText || p.text || '', list, p.blocksMode || 'abc').toAdd
+          : (Array.isArray(p.items) ? p.items : []).flatMap((it) => {
+              const rawText = `# ${it.materia || ''}${it.sigla ? ` [${it.sigla}]` : ''}\n- ${it.topico || ''}`;
+              const mode = Array.isArray(it.blocos) && it.blocos.length === 1 ? 'single' : it.blocos === 1 ? 'single' : 'abc';
+              return computeSyllabusDiff(rawText, list, mode).toAdd.map((x) => ({
+                ...x,
+                blocos: Array.isArray(it.blocos) && it.blocos.length > 0 ? it.blocos : x.blocos
+              }));
+            });
+
+      for (const item of toAdd) {
+        const formattedMat = item.sigla ? `${item.materia} [${item.sigla}]` : item.materia;
+        const meta = matchSubjectMeta(formattedMat) || {
+          sigla: item.sigla || 'MAT',
+          label: item.materia,
+          group: 'Específicas'
+        };
+        const blocks = Array.isArray(item.blocos) && item.blocos.length > 0 ? item.blocos : ['A', 'B', 'C'];
+        for (const blk of blocks) {
+          synthSeq += 1;
+          list.push({
+            id: `local-row-${synthSeq}`,
+            rowNumber: synthSeq,
+            materia: meta.label,
+            materiaRaw: formattedMat,
+            sigla: meta.sigla,
+            group: meta.group,
+            filtro: item.topico,
+            bloco: String(blk).replace(/^bloco[\s\-–]*/i, '').toUpperCase() || 'A',
+            cycles: {},
+            localPending: true
+          });
+        }
+      }
+      continue;
+    }
+
+    if (op.action === 'renameSyllabusItem') {
+      if (p.targetType === 'materia') {
+        const oldKey = normalizeSyllabusSubjectKey(p.oldMateria || p.materia);
+        const formattedNew = p.newSigla ? `${p.newMateria} [${p.newSigla}]` : p.newMateria;
+        const nextMeta = matchSubjectMeta(formattedNew);
+        if (oldKey && nextMeta) {
+          list = list.map((it) => {
+            if (normalizeSyllabusSubjectKey(it.materiaRaw || it.materia) !== oldKey) return it;
+            return {
+              ...it,
+              materia: nextMeta.label,
+              materiaRaw: formattedNew,
+              sigla: nextMeta.sigla,
+              group: nextMeta.group
+            };
+          });
+        }
+      } else if (p.targetType === 'topico') {
+        const matKey = normalizeSyllabusSubjectKey(p.materia || p.oldMateria);
+        const oldTopKey = normalizeSyllabusTopicKey(p.oldTopico || p.topico);
+        if (matKey && oldTopKey && p.newTopico) {
+          list = list.map((it) => {
+            if (
+              normalizeSyllabusSubjectKey(it.materiaRaw || it.materia) === matKey &&
+              normalizeSyllabusTopicKey(it.filtro) === oldTopKey
+            ) {
+              return { ...it, filtro: p.newTopico };
+            }
+            return it;
+          });
+        }
+      }
+      continue;
+    }
+
+    if (op.action === 'deleteSyllabusItem') {
+      const matKey = normalizeSyllabusSubjectKey(p.materia);
+      const topKey = p.targetType === 'topico' ? normalizeSyllabusTopicKey(p.topico) : '';
+      const onlyEmpty = Boolean(p.onlyEmpty);
+      list = list.filter((it) => {
+        if (normalizeSyllabusSubjectKey(it.materiaRaw || it.materia) !== matKey) return true;
+        if (p.targetType === 'topico' && normalizeSyllabusTopicKey(it.filtro) !== topKey) return true;
+        const hasHistory = Object.keys(it.cycles || {}).length > 0;
+        if (onlyEmpty && hasHistory) return true;
+        return false;
+      });
+    }
+  }
+
+  return list;
+}
 
 /**
  * Aplica edições locais pendentes sobre os itens da planilha para atualização reativa imediata.

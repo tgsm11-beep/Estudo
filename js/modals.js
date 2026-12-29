@@ -3,6 +3,8 @@ import { formatPct } from './charts.js';
 import { computeStudyGoal, normalizeStudyGoal } from './goal.js';
 import { colIndexToLetter, formatDateBR } from './parser.js';
 import {
+  buildSyllabusTree,
+  computeSyllabusDiff,
   editorTextToSubjects,
   estimateScheduleFromDailyTime,
   generateStudyPlanWeeks,
@@ -12,8 +14,10 @@ import {
 import {
   downloadFile,
   isBuiltinProfile,
+  loadSyllabusDraft,
   parseEditalPdfFile,
-  parseEditalTextRemote
+  parseEditalTextRemote,
+  saveSyllabusDraft
 } from './sync.js';
 
 function escapeHtml(str) {
@@ -684,9 +688,631 @@ export function setupModals(getState, actions) {
     closeModal('modal-settings');
   });
 
+  document.getElementById('btn-open-syllabus-settings')?.addEventListener('click', () => {
+    closeModal('modal-settings');
+    actions.openSyllabusModal();
+  });
+
   document.getElementById('btn-open-wizard-settings')?.addEventListener('click', () => {
     closeModal('modal-settings');
     actions.openCreatePlanModal();
+  });
+
+  // =========================================================================
+  // Modal 4b: Editor de Cronograma / Edital em Tempo Real (#modal-syllabus)
+  // =========================================================================
+  const sylExpanded = new Set();
+  let sylActiveTab = 'visual'; // 'visual' | 'batch'
+  let sylAddingTopicFor = null; // subject.key
+  let sylEditingTarget = null;  // { type: 'materia'|'topico', key, materia, sigla, topico }
+  let sylPendingConfirm = null; // { targetType, materia, topico, blocksWithHistory, totalBlocks }
+
+  const sylSearchInp = document.getElementById('syl-search');
+  const sylNewSubjForm = document.getElementById('form-syl-new-subject');
+  const sylBatchText = document.getElementById('syl-batch-text');
+  const sylBatchBlocks = document.getElementById('syl-batch-blocks');
+  const sylSyncBatchBtn = document.getElementById('btn-syl-sync-batch');
+
+  function setSyllabusTab(tab) {
+    sylActiveTab = tab === 'batch' ? 'batch' : 'visual';
+    document.querySelectorAll('[data-syl-tab]').forEach((btn) => {
+      const active = btn.dataset.sylTab === sylActiveTab;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-selected', String(active));
+    });
+    document.getElementById('syl-panel-visual')?.classList.toggle('hidden', sylActiveTab !== 'visual');
+    document.getElementById('syl-panel-batch')?.classList.toggle('hidden', sylActiveTab !== 'batch');
+    if (sylActiveTab === 'batch') updateSyllabusBatchPreview();
+  }
+
+  document.querySelectorAll('[data-syl-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => setSyllabusTab(btn.dataset.sylTab));
+  });
+
+  function renderSyllabusConfirmBox() {
+    const box = document.getElementById('syl-confirm-box');
+    if (!box) return;
+    if (!sylPendingConfirm) {
+      box.classList.add('hidden');
+      box.innerHTML = '';
+      return;
+    }
+
+    const c = sylPendingConfirm;
+    const label =
+      c.targetType === 'materia'
+        ? `a matéria "${c.materia}"`
+        : `o tópico "${c.topico}" (${c.materia})`;
+    const hasHist = c.blocksWithHistory > 0;
+
+    box.innerHTML = `
+      <div class="syl-confirm-text">
+        <strong>Confirmar remoção de ${escapeHtml(label)}</strong>
+        <p>${
+          hasHist
+            ? `Este item possui <strong>${c.blocksWithHistory} bloco(s) com lançamentos de questões</strong> (de ${c.totalBlocks} bloco(s)). Você pode remover apenas os blocos vazios ou excluir tudo (sem afetar BX:CF).`
+            : `Serão limpos ${c.totalBlocks} bloco(s) sem lançamentos em "Registro de Questões" (a área BX:CF permanece intacta).`
+        }</p>
+      </div>
+      <div class="syl-confirm-actions">
+        ${
+          hasHist
+            ? `<button type="button" class="btn btn-secondary btn-xs" id="btn-syl-confirm-empty">Remover só blocos vazios</button>
+               <button type="button" class="btn btn-danger btn-xs" id="btn-syl-confirm-force">Excluir com histórico</button>`
+            : `<button type="button" class="btn btn-danger btn-xs" id="btn-syl-confirm-force">Confirmar remoção</button>`
+        }
+        <button type="button" class="btn btn-ghost btn-xs" id="btn-syl-confirm-cancel">Cancelar</button>
+      </div>
+    `;
+    box.classList.remove('hidden');
+
+    box.querySelector('#btn-syl-confirm-cancel')?.addEventListener('click', () => {
+      sylPendingConfirm = null;
+      renderSyllabusConfirmBox();
+    });
+    box.querySelector('#btn-syl-confirm-empty')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      btn.textContent = 'Removendo…';
+      const target = sylPendingConfirm;
+      sylPendingConfirm = null;
+      renderSyllabusConfirmBox();
+      await actions.deleteSyllabusItem({
+        targetType: target.targetType,
+        materia: target.materiaRaw || target.materia,
+        topico: target.topico,
+        onlyEmpty: true,
+        force: false
+      });
+    });
+    box.querySelector('#btn-syl-confirm-force')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      btn.textContent = 'Excluindo…';
+      const target = sylPendingConfirm;
+      sylPendingConfirm = null;
+      renderSyllabusConfirmBox();
+      await actions.deleteSyllabusItem({
+        targetType: target.targetType,
+        materia: target.materiaRaw || target.materia,
+        topico: target.topico,
+        force: true,
+        onlyEmpty: false
+      });
+    });
+  }
+
+  function renderSyllabusVisualList() {
+    const state = getState();
+    const listEl = document.getElementById('syl-subjects-list');
+    const subEl = document.getElementById('syl-modal-subtitle');
+    const pendingBanner = document.getElementById('syl-pending-banner');
+    const pendingLabel = document.getElementById('syl-pending-label');
+    if (!listEl) return;
+
+    const items = state.analytics?.enrichedItems || [];
+    const tree = buildSyllabusTree(items);
+    const totalTopics = tree.reduce((s, m) => s + m.topics.length, 0);
+    const totalBlocks = tree.reduce((s, m) => s + m.totalBlocks, 0);
+
+    if (subEl) {
+      subEl.textContent = `Perfil ativo: ${window.ESTUDO_CONFIG?.id || 'trt-rs'} · ${tree.length} matérias · ${totalTopics} tópicos · ${totalBlocks} blocos (C1) — área BX:CF protegida.`;
+    }
+
+    const pendingCount = (state.pendingSyllabusOps || []).length;
+    if (pendingBanner && pendingLabel) {
+      pendingBanner.classList.toggle('hidden', pendingCount === 0);
+      pendingLabel.textContent = `${pendingCount} alteração(ões) do edital salva(s) localmente aguardando envio à planilha.`;
+    }
+
+    const q = (sylSearchInp?.value || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .trim();
+
+    const filtered = tree
+      .map((subj) => {
+        if (!q) return subj;
+        const normMat = `${subj.sigla} ${subj.materia}`
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .toLowerCase();
+        if (normMat.includes(q)) return subj;
+        const matchingTopics = subj.topics.filter((t) =>
+          t.topico
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .toLowerCase()
+            .includes(q)
+        );
+        if (matchingTopics.length > 0) return { ...subj, topics: matchingTopics };
+        return null;
+      })
+      .filter(Boolean);
+
+    if (filtered.length === 0) {
+      listEl.innerHTML = `<div class="hours-empty-state"><p>${
+        q
+          ? 'Nenhuma matéria ou tópico corresponde ao filtro.'
+          : 'Nenhuma matéria cadastrada ainda. Clique em "+ Nova Matéria" ou importe em lote.'
+      }</p></div>`;
+      return;
+    }
+
+    listEl.innerHTML = filtered
+      .map((subj) => {
+        const isOpen = Boolean(q) || sylExpanded.has(subj.key);
+        const isEditingSubj =
+          sylEditingTarget && sylEditingTarget.type === 'materia' && sylEditingTarget.key === subj.key;
+        const isAddingTopic = sylAddingTopicFor === subj.key;
+
+        const editSubjHtml = isEditingSubj
+          ? `
+            <form class="syl-inline-edit" data-syl-rename-subj-form="${escapeHtml(subj.key)}">
+              <input type="text" name="newMateria" value="${escapeHtml(subj.materia)}" placeholder="Novo nome da matéria" maxlength="140" required>
+              <input type="text" name="newSigla" value="${escapeHtml(subj.sigla)}" placeholder="Sigla" maxlength="8" style="max-width:90px;">
+              <button type="submit" class="btn btn-primary btn-xs">Salvar</button>
+              <button type="button" class="btn btn-ghost btn-xs" data-syl-cancel-inline="1">Cancelar</button>
+            </form>
+          `
+          : '';
+
+        const addTopicHtml = isAddingTopic
+          ? `
+            <form class="syl-inline-form syl-inline-topic-form" data-syl-add-topic-form="${escapeHtml(subj.key)}">
+              <div class="syl-inline-topic-grid">
+                <textarea name="topics" rows="2" placeholder="Digite 1 ou mais tópicos (um por linha)…" required></textarea>
+                <select name="blocksMode">
+                  <option value="abc">Blocos A, B e C</option>
+                  <option value="single">Enxuto (1 bloco)</option>
+                </select>
+              </div>
+              <div class="settings-actions-row" style="margin-top:6px;">
+                <button type="button" class="btn btn-ghost btn-xs" data-syl-cancel-inline="1">Cancelar</button>
+                <button type="submit" class="btn btn-primary btn-xs">Adicionar Tópico(s)</button>
+              </div>
+            </form>
+          `
+          : '';
+
+        const topicsHtml = isOpen
+          ? `
+            <div class="syl-topics-body">
+              ${addTopicHtml}
+              ${subj.topics
+                .map((t) => {
+                  const isEditingTopic =
+                    sylEditingTarget &&
+                    sylEditingTarget.type === 'topico' &&
+                    sylEditingTarget.subjectKey === subj.key &&
+                    sylEditingTarget.key === t.key;
+
+                  if (isEditingTopic) {
+                    return `
+                      <div class="syl-topic-row">
+                        <form class="syl-inline-edit" style="width:100%;" data-syl-rename-topic-form="${escapeHtml(subj.key)}" data-old-topic="${escapeHtml(t.topico)}">
+                          <input type="text" name="newTopico" value="${escapeHtml(t.topico)}" maxlength="260" required>
+                          <button type="submit" class="btn btn-primary btn-xs">Salvar</button>
+                          <button type="button" class="btn btn-ghost btn-xs" data-syl-cancel-inline="1">Cancelar</button>
+                        </form>
+                      </div>
+                    `;
+                  }
+
+                  return `
+                    <div class="syl-topic-row">
+                      <div class="syl-topic-info">
+                        <span class="syl-topic-name">${escapeHtml(t.topico)}</span>
+                        <span class="syl-topic-meta">
+                          <span class="badge badge-neutral">${t.blocos.length} bl.</span>
+                          ${t.totalQuestions > 0 ? `<span class="badge badge-info">${t.totalQuestions} q.</span>` : ''}
+                        </span>
+                      </div>
+                      <div class="syl-row-actions">
+                        <button type="button" class="btn btn-ghost btn-xs" data-syl-edit-topic="${escapeHtml(subj.key)}" data-topic-key="${escapeHtml(t.key)}" data-topic-name="${escapeHtml(t.topico)}" title="Renomear tópico">✎</button>
+                        <button type="button" class="btn btn-danger-ghost btn-xs" data-syl-del-topic="${escapeHtml(subj.key)}" data-topic-name="${escapeHtml(t.topico)}" data-hist="${t.blocksWithHistory}" data-total="${t.blocos.length}" title="Remover tópico">🗑</button>
+                      </div>
+                    </div>
+                  `;
+                })
+                .join('')}
+            </div>
+          `
+          : '';
+
+        return `
+          <div class="syl-subj-card">
+            <div class="syl-subj-head">
+              <button type="button" class="syl-subj-toggle" data-syl-toggle-subj="${escapeHtml(subj.key)}" aria-expanded="${isOpen}">
+                <span class="goal-week-chevron">${isOpen ? '▾' : '▸'}</span>
+                <span class="sigla-tag">${escapeHtml(subj.sigla || 'MAT')}</span>
+                <strong class="syl-subj-name">${escapeHtml(subj.materia)}</strong>
+                <span class="field-hint">${subj.topics.length} tóp. · ${subj.totalBlocks} bl.</span>
+              </button>
+              <div class="syl-row-actions">
+                <button type="button" class="btn btn-secondary btn-xs" data-syl-open-add-topic="${escapeHtml(subj.key)}">+ Tópico</button>
+                <button type="button" class="btn btn-ghost btn-xs" data-syl-edit-subj="${escapeHtml(subj.key)}" title="Renomear matéria">✎</button>
+                <button type="button" class="btn btn-danger-ghost btn-xs" data-syl-del-subj="${escapeHtml(subj.key)}" title="Remover matéria">🗑</button>
+              </div>
+            </div>
+            ${editSubjHtml}
+            ${topicsHtml}
+          </div>
+        `;
+      })
+      .join('');
+
+    const subjByKey = new Map(tree.map((s) => [s.key, s]));
+
+    listEl.querySelectorAll('[data-syl-toggle-subj]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const k = btn.dataset.sylToggleSubj;
+        if (sylExpanded.has(k)) sylExpanded.delete(k);
+        else sylExpanded.add(k);
+        renderSyllabusVisualList();
+      });
+    });
+
+    listEl.querySelectorAll('[data-syl-open-add-topic]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const k = btn.dataset.sylOpenAddTopic;
+        sylExpanded.add(k);
+        sylAddingTopicFor = sylAddingTopicFor === k ? null : k;
+        sylEditingTarget = null;
+        renderSyllabusVisualList();
+        listEl.querySelector(`[data-syl-add-topic-form="${k}"] textarea`)?.focus();
+      });
+    });
+
+    listEl.querySelectorAll('[data-syl-edit-subj]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const subj = subjByKey.get(btn.dataset.sylEditSubj);
+        if (!subj) return;
+        sylEditingTarget = { type: 'materia', key: subj.key, materia: subj.materia, sigla: subj.sigla };
+        sylAddingTopicFor = null;
+        renderSyllabusVisualList();
+        listEl.querySelector(`[data-syl-rename-subj-form="${subj.key}"] input[name="newMateria"]`)?.focus();
+      });
+    });
+
+    listEl.querySelectorAll('[data-syl-edit-topic]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const sk = btn.dataset.sylEditTopic;
+        sylExpanded.add(sk);
+        sylEditingTarget = {
+          type: 'topico',
+          subjectKey: sk,
+          key: btn.dataset.topicKey,
+          topico: btn.dataset.topicName
+        };
+        sylAddingTopicFor = null;
+        renderSyllabusVisualList();
+        listEl.querySelector('[data-syl-rename-topic-form] input[name="newTopico"]')?.focus();
+      });
+    });
+
+    listEl.querySelectorAll('[data-syl-cancel-inline]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        sylEditingTarget = null;
+        sylAddingTopicFor = null;
+        renderSyllabusVisualList();
+      });
+    });
+
+    listEl.querySelectorAll('[data-syl-del-subj]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const subj = subjByKey.get(btn.dataset.sylDelSubj);
+        if (!subj) return;
+        sylPendingConfirm = {
+          targetType: 'materia',
+          materia: subj.materia,
+          materiaRaw: subj.materiaRaw,
+          topico: '',
+          blocksWithHistory: subj.blocksWithHistory,
+          totalBlocks: subj.totalBlocks
+        };
+        renderSyllabusConfirmBox();
+      });
+    });
+
+    listEl.querySelectorAll('[data-syl-del-topic]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const subj = subjByKey.get(btn.dataset.sylDelTopic);
+        if (!subj) return;
+        sylPendingConfirm = {
+          targetType: 'topico',
+          materia: subj.materia,
+          materiaRaw: subj.materiaRaw,
+          topico: btn.dataset.topicName,
+          blocksWithHistory: Number(btn.dataset.hist || 0),
+          totalBlocks: Number(btn.dataset.total || 0)
+        };
+        renderSyllabusConfirmBox();
+      });
+    });
+
+    listEl.querySelectorAll('[data-syl-add-topic-form]').forEach((form) => {
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const subj = subjByKey.get(form.dataset.sylAddTopicForm);
+        if (!subj) return;
+        const lines = String(form.elements.topics?.value || '')
+          .split(/\r?\n/)
+          .map((l) => l.replace(/^[-•*]\s*/, '').trim())
+          .filter(Boolean);
+        if (lines.length === 0) return;
+
+        const mode = form.elements.blocksMode?.value || 'abc';
+        const blocos = mode === 'single' ? ['A'] : ['A', 'B', 'C'];
+        const submitBtn = form.querySelector('button[type="submit"]');
+        if (submitBtn) {
+          submitBtn.disabled = true;
+          submitBtn.textContent = 'Salvando…';
+        }
+        try {
+          await actions.addSyllabusItems(
+            lines.map((topico) => ({
+              materia: subj.materiaRaw || subj.materia,
+              sigla: subj.sigla,
+              topico,
+              blocos
+            })),
+            mode
+          );
+          sylAddingTopicFor = null;
+        } finally {
+          renderSyllabusVisualList();
+        }
+      });
+    });
+
+    listEl.querySelectorAll('[data-syl-rename-subj-form]').forEach((form) => {
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const subj = subjByKey.get(form.dataset.sylRenameSubjForm);
+        if (!subj) return;
+        const newMateria = String(form.elements.newMateria?.value || '').trim();
+        const newSigla = String(form.elements.newSigla?.value || '').trim().toUpperCase();
+        if (!newMateria) return;
+
+        const submitBtn = form.querySelector('button[type="submit"]');
+        if (submitBtn) {
+          submitBtn.disabled = true;
+          submitBtn.textContent = 'Salvando…';
+        }
+        try {
+          await actions.renameSyllabusItem({
+            targetType: 'materia',
+            oldMateria: subj.materiaRaw || subj.materia,
+            newMateria,
+            newSigla
+          });
+          sylEditingTarget = null;
+        } finally {
+          renderSyllabusVisualList();
+        }
+      });
+    });
+
+    listEl.querySelectorAll('[data-syl-rename-topic-form]').forEach((form) => {
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const subj = subjByKey.get(form.dataset.sylRenameTopicForm);
+        const oldTopico = form.dataset.oldTopic || '';
+        const newTopico = String(form.elements.newTopico?.value || '').trim();
+        if (!subj || !oldTopico || !newTopico) return;
+
+        const submitBtn = form.querySelector('button[type="submit"]');
+        if (submitBtn) {
+          submitBtn.disabled = true;
+          submitBtn.textContent = 'Salvando…';
+        }
+        try {
+          await actions.renameSyllabusItem({
+            targetType: 'topico',
+            materia: subj.materiaRaw || subj.materia,
+            oldTopico,
+            newTopico
+          });
+          sylEditingTarget = null;
+        } finally {
+          renderSyllabusVisualList();
+        }
+      });
+    });
+  }
+
+  function updateSyllabusBatchPreview() {
+    const state = getState();
+    const rawText = sylBatchText?.value || '';
+    const mode = sylBatchBlocks?.value || 'abc';
+    saveSyllabusDraft(rawText, window.ESTUDO_CONFIG?.id);
+
+    const diff = computeSyllabusDiff(rawText, state.analytics?.enrichedItems || [], mode);
+
+    const elNewTopics = document.getElementById('syl-diff-new-topics');
+    const elNewBlocks = document.getElementById('syl-diff-new-blocks');
+    const elDups = document.getElementById('syl-diff-duplicates');
+    const diffList = document.getElementById('syl-diff-list');
+
+    if (elNewTopics) {
+      elNewTopics.textContent = `${diff.toAdd.length} tópico${diff.toAdd.length === 1 ? '' : 's'}${
+        diff.newSubjectsCount > 0 ? ` (${diff.newSubjectsCount} nova${diff.newSubjectsCount === 1 ? '' : 's'} mat.)` : ''
+      }`;
+    }
+    if (elNewBlocks) {
+      elNewBlocks.textContent = `${diff.addedBlocksCount} bloco${diff.addedBlocksCount === 1 ? '' : 's'}`;
+    }
+    if (elDups) {
+      elDups.textContent = `${diff.duplicates.length} duplicado${diff.duplicates.length === 1 ? '' : 's'}`;
+    }
+
+    if (sylSyncBatchBtn) {
+      sylSyncBatchBtn.disabled = diff.toAdd.length === 0;
+      sylSyncBatchBtn.textContent =
+        diff.toAdd.length > 0
+          ? `Sincronizar ${diff.toAdd.length} novo${diff.toAdd.length === 1 ? '' : 's'} tópico${diff.toAdd.length === 1 ? '' : 's'}`
+          : 'Nenhum tópico novo para sincronizar';
+    }
+
+    if (diffList) {
+      if (diff.toAdd.length === 0) {
+        diffList.innerHTML =
+          rawText.trim().length > 0
+            ? `<p class="field-hint" style="margin:8px 0 0;">Todos os ${diff.duplicates.length} tópico(s) digitados já existem na planilha — nenhuma duplicação será criada.</p>`
+            : '';
+      } else {
+        const previewItems = diff.toAdd.slice(0, 20);
+        diffList.innerHTML = `
+          <div class="syl-diff-box">
+            <strong>Pré-visualização do que será adicionado:</strong>
+            <ul>
+              ${previewItems
+                .map(
+                  (it) =>
+                    `<li><span class="badge badge-success">+ Novo</span> <strong>${escapeHtml(it.materia)}${it.sigla ? ` [${escapeHtml(it.sigla)}]` : ''}:</strong> ${escapeHtml(it.topico)} <span class="field-hint">(${it.blocos.length} bl.)</span></li>`
+                )
+                .join('')}
+              ${
+                diff.toAdd.length > previewItems.length
+                  ? `<li class="field-hint">… e mais ${diff.toAdd.length - previewItems.length} tópico(s).</li>`
+                  : ''
+              }
+            </ul>
+          </div>
+        `;
+      }
+    }
+  }
+
+  sylSearchInp?.addEventListener('input', renderSyllabusVisualList);
+
+  document.getElementById('btn-syl-toggle-new-subj')?.addEventListener('click', () => {
+    sylNewSubjForm?.classList.toggle('hidden');
+    if (sylNewSubjForm && !sylNewSubjForm.classList.contains('hidden')) {
+      document.getElementById('syl-new-materia')?.focus();
+    }
+  });
+
+  document.getElementById('btn-syl-cancel-new-subj')?.addEventListener('click', () => {
+    sylNewSubjForm?.classList.add('hidden');
+  });
+
+  sylNewSubjForm?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const materia = (document.getElementById('syl-new-materia')?.value || '').trim();
+    const sigla = (document.getElementById('syl-new-sigla')?.value || '').trim().toUpperCase();
+    const mode = document.getElementById('syl-new-blocks')?.value || 'abc';
+    const topicLines = (document.getElementById('syl-new-first-topic')?.value || '')
+      .split(/\r?\n/)
+      .map((l) => l.replace(/^[-•*]\s*/, '').trim())
+      .filter(Boolean);
+
+    if (!materia || topicLines.length === 0) {
+      actions.toast('Informe o nome da matéria e ao menos um tópico.', 'warning');
+      return;
+    }
+
+    const btn = document.getElementById('btn-syl-save-new-subj');
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Adicionando…';
+    }
+    try {
+      const blocos = mode === 'single' ? ['A'] : ['A', 'B', 'C'];
+      await actions.addSyllabusItems(
+        topicLines.map((topico) => ({ materia, sigla, topico, blocos })),
+        mode
+      );
+      sylNewSubjForm.reset();
+      sylNewSubjForm.classList.add('hidden');
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = 'Adicionar Matéria';
+      }
+      renderSyllabusVisualList();
+    }
+  });
+
+  sylBatchText?.addEventListener('input', updateSyllabusBatchPreview);
+  sylBatchBlocks?.addEventListener('change', updateSyllabusBatchPreview);
+
+  document.getElementById('btn-syl-load-current')?.addEventListener('click', () => {
+    const state = getState();
+    const tree = buildSyllabusTree(state.analytics?.enrichedItems || []);
+    const text = subjectsToEditorText(
+      tree.map((s) => ({
+        materia: s.materia,
+        sigla: s.sigla,
+        topics: s.topics.map((t) => t.topico)
+      }))
+    );
+    if (sylBatchText) {
+      sylBatchText.value = text;
+      updateSyllabusBatchPreview();
+    }
+    actions.toast('Edital atual carregado no editor. Adicione novos tópicos abaixo das matérias!', 'default');
+  });
+
+  document.getElementById('btn-syl-clear-batch')?.addEventListener('click', () => {
+    if (sylBatchText) {
+      sylBatchText.value = '';
+      updateSyllabusBatchPreview();
+    }
+  });
+
+  sylSyncBatchBtn?.addEventListener('click', async () => {
+    const rawText = (sylBatchText?.value || '').trim();
+    const mode = sylBatchBlocks?.value || 'abc';
+    if (!rawText) return;
+    sylSyncBatchBtn.disabled = true;
+    sylSyncBatchBtn.textContent = 'Sincronizando…';
+    try {
+      const res = await actions.syncSyllabusBatch(rawText, mode);
+      if (res && res.ok && res.syncedRemote && sylBatchText) {
+        sylBatchText.value = '';
+        saveSyllabusDraft('', window.ESTUDO_CONFIG?.id);
+      }
+    } finally {
+      renderSyllabusVisualList();
+      updateSyllabusBatchPreview();
+    }
+  });
+
+  document.getElementById('btn-syl-sync-pending')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.textContent = 'Sincronizando…';
+    try {
+      await actions.syncPendingSyllabusOps();
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Sincronizar pendentes';
+      renderSyllabusVisualList();
+      updateSyllabusBatchPreview();
+    }
   });
 
   // =========================================================================
@@ -1027,6 +1653,31 @@ export function setupModals(getState, actions) {
       updateHoursPreview();
       openModal('modal-hours');
       setTimeout(() => inpHoursConteudo?.focus(), 60);
+    },
+
+    openSyllabusModal(defaultTab = 'visual') {
+      sylPendingConfirm = null;
+      sylEditingTarget = null;
+      sylAddingTopicFor = null;
+      renderSyllabusConfirmBox();
+
+      if (sylBatchText && !sylBatchText.value) {
+        const draft = loadSyllabusDraft(window.ESTUDO_CONFIG?.id);
+        if (draft) sylBatchText.value = draft;
+      }
+
+      setSyllabusTab(defaultTab);
+      renderSyllabusVisualList();
+      updateSyllabusBatchPreview();
+      openModal('modal-syllabus');
+    },
+
+    refreshSyllabusModal() {
+      const modal = document.getElementById('modal-syllabus');
+      if (!modal || modal.classList.contains('hidden')) return;
+      renderSyllabusConfirmBox();
+      renderSyllabusVisualList();
+      if (sylActiveTab === 'batch') updateSyllabusBatchPreview();
     },
 
     openCreatePlanModal() {

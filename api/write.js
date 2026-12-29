@@ -300,6 +300,10 @@ export default async function handler(req, res) {
       'hoursLog',
       'logHours',
       'deleteHoursLog',
+      'addSyllabusItems',
+      'renameSyllabusItem',
+      'deleteSyllabusItem',
+      'syncSyllabus',
       'getEmailConfig',
       'configureEmail',
       'sendEmailNow',
@@ -313,7 +317,7 @@ export default async function handler(req, res) {
           ok: false,
           code: 'WRITE_NOT_CONFIGURED',
           error:
-            'Conecte a URL do Google Apps Script em "⚙ Sincronização & Perfis" para gerenciar disparos de e-mail, log de horas, autenticação de aluno ou criar planilhas no Google Sheets.'
+            'Conecte a URL do Google Apps Script em "⚙ Sincronização & Perfis" para gerenciar disparos de e-mail, log de horas, editor de edital, autenticação de aluno ou criar planilhas no Google Sheets.'
         });
         return;
       }
@@ -324,12 +328,32 @@ export default async function handler(req, res) {
         studentToken: body.studentToken || body.token || '',
         secret: body.secret || process.env.APPS_SCRIPT_SECRET || ''
       };
-      if (body.templateSpreadsheetId !== undefined) forwardPayload.templateSpreadsheetId = body.templateSpreadsheetId;
-      if (body.emailConfig !== undefined) forwardPayload.emailConfig = body.emailConfig;
-      if (body.spec !== undefined) forwardPayload.spec = body.spec;
-      if (body.entry !== undefined) forwardPayload.entry = body.entry;
-      if (body.rowNumber !== undefined) forwardPayload.rowNumber = body.rowNumber;
-      if (body.criadoEm !== undefined) forwardPayload.criadoEm = body.criadoEm;
+      const passthroughFields = [
+        'templateSpreadsheetId',
+        'emailConfig',
+        'spec',
+        'entry',
+        'rowNumber',
+        'criadoEm',
+        'items',
+        'targetType',
+        'materia',
+        'oldMateria',
+        'newMateria',
+        'newSigla',
+        'topico',
+        'oldTopico',
+        'newTopico',
+        'force',
+        'onlyEmpty',
+        'syllabusText',
+        'text',
+        'blocksMode',
+        'sheetName'
+      ];
+      for (const f of passthroughFields) {
+        if (body[f] !== undefined) forwardPayload[f] = body[f];
+      }
 
       const result = await writeViaAppsScript(effectiveScriptUrl, forwardPayload);
       res.status(200).json(result);

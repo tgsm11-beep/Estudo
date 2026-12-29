@@ -876,6 +876,126 @@ export async function deleteRemoteHoursLog(entry, config, settings) {
   return data;
 }
 
+/* ==================== Editor de Edital / Cronograma (Apps Script + fallback local) ==================== */
+
+function syllabusOpsKey(id) {
+  return `estudo_syllabus_ops_${id}`;
+}
+
+function syllabusDraftKey(id) {
+  return `estudo_syllabus_draft_${id}`;
+}
+
+export function loadPendingSyllabusOps(profileId = getActiveProfileId()) {
+  try {
+    const raw = localStorage.getItem(syllabusOpsKey(profileId));
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function savePendingSyllabusOps(ops, profileId = getActiveProfileId()) {
+  const list = Array.isArray(ops) ? ops : [];
+  try {
+    localStorage.setItem(syllabusOpsKey(profileId), JSON.stringify(list));
+  } catch {
+    // ignore storage quota errors
+  }
+  return list;
+}
+
+export function enqueuePendingSyllabusOp(op, profileId = getActiveProfileId()) {
+  const current = loadPendingSyllabusOps(profileId);
+  const next = [
+    ...current,
+    {
+      id: op.id || `syl-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      action: op.action,
+      payload: op.payload || {},
+      label: op.label || op.action,
+      savedAt: new Date().toISOString()
+    }
+  ];
+  return savePendingSyllabusOps(next, profileId);
+}
+
+export function removePendingSyllabusOp(id, profileId = getActiveProfileId()) {
+  const current = loadPendingSyllabusOps(profileId);
+  return savePendingSyllabusOps(
+    current.filter((o) => o.id !== id),
+    profileId
+  );
+}
+
+export function loadSyllabusDraft(profileId = getActiveProfileId()) {
+  try {
+    return localStorage.getItem(syllabusDraftKey(profileId)) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function saveSyllabusDraft(text, profileId = getActiveProfileId()) {
+  try {
+    if (text) localStorage.setItem(syllabusDraftKey(profileId), text);
+    else localStorage.removeItem(syllabusDraftKey(profileId));
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * Envia uma ação do Editor de Edital (addSyllabusItems, renameSyllabusItem, deleteSyllabusItem, syncSyllabus)
+ * via POST com Content-Type: text/plain;charset=utf-8 para o Apps Script (ou proxy /api/write).
+ */
+export async function callSyllabusAction(action, extraPayload, config, settings) {
+  const payload = {
+    action,
+    profileId: config.id || '',
+    studentToken: config.studentToken || '',
+    spreadsheetId: config.spreadsheetId,
+    sheetName: config.sheetName || 'Registro de Questões',
+    secret: settings?.secret || '',
+    ...extraPayload
+  };
+
+  const scriptUrl = (settings?.appsScriptUrl || '').trim();
+  const targetUrl = scriptUrl || `${config.apiBase || '/api'}/write`;
+
+  const res = await fetch(targetUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    redirect: 'follow',
+    body: JSON.stringify(payload)
+  });
+
+  const rawText = await res.text();
+  let data = {};
+  try {
+    data = JSON.parse(rawText);
+  } catch {
+    throw new Error(
+      res.ok
+        ? 'O Apps Script não retornou JSON válido. Verifique se a versão v5 do Code.gs está implantada.'
+        : `Erro HTTP ${res.status} ao atualizar edital.`
+    );
+  }
+
+  // Preserva retorno estruturado HAS_HISTORY para confirmação interativa no modal
+  if (data.ok === false && data.code === 'HAS_HISTORY') {
+    return data;
+  }
+
+  if (!res.ok || data.ok === false) {
+    const err = new Error(data.error || `Erro HTTP ${res.status} ao atualizar edital.`);
+    err.code = data.code || '';
+    throw err;
+  }
+  return data;
+}
+
 export function downloadFile(filename, content, mimeType) {
   const blob = new Blob([content], { type: mimeType });
   const url = URL.createObjectURL(blob);

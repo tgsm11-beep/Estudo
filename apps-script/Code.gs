@@ -104,9 +104,9 @@ function doGet(e) {
     var dir = loadAccessDirectory_(masterSs);
     return jsonResponse({
       ok: true,
-      service: 'Painel de Estudo (Apps Script v4)',
+      service: 'Painel de Estudo (Apps Script v5)',
       authRequired: dir.authConfigured,
-      features: ['write', 'email_schedule', 'create_spreadsheet', 'student_auth', 'hours_log'],
+      features: ['write', 'email_schedule', 'create_spreadsheet', 'student_auth', 'hours_log', 'syllabus_editor'],
       timestamp: new Date().toISOString()
     });
   } catch (err) {
@@ -214,13 +214,29 @@ function doPost(e) {
       return jsonResponse(deleteHoursLogEntry_(ss, payload));
     }
 
+    if (action === 'addSyllabusItems') {
+      return jsonResponse(addSyllabusItems_(ss, payload));
+    }
+
+    if (action === 'renameSyllabusItem') {
+      return jsonResponse(renameSyllabusItem_(ss, payload));
+    }
+
+    if (action === 'deleteSyllabusItem') {
+      return jsonResponse(deleteSyllabusItem_(ss, payload));
+    }
+
+    if (action === 'syncSyllabus') {
+      return jsonResponse(syncSyllabus_(ss, payload));
+    }
+
     if (action === 'ping') {
       return jsonResponse({
         ok: true,
         spreadsheetTitle: ss.getName(),
         authActive: auth.authActive,
         student: auth.entry ? formatStudentPayload_(auth.entry) : null,
-        features: ['write', 'email_schedule', 'create_spreadsheet', 'student_auth', 'hours_log'],
+        features: ['write', 'email_schedule', 'create_spreadsheet', 'student_auth', 'hours_log', 'syllabus_editor'],
         message: 'Conexão verificada com sucesso!'
       });
     }
@@ -1532,6 +1548,622 @@ function deleteHoursLogEntry_(ss, payload) {
       entries: readHoursLog_(ss).entries,
       timestamp: new Date().toISOString()
     };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/* ============================================================================
+   Editor de Cronograma / Edital em tempo real na aba "Registro de Questões"
+   - Nunca chama deleteRow() nem insertRow() para preservar 100% da área BX:CF
+   - Preserva lançamentos existentes e fórmulas de Total e Apr. (%) em F:BV
+   - Protegido por LockService contra gravação simultânea
+   ============================================================================ */
+
+function normalizeSubjectKey_(str) {
+  var cleaned = String(str || '').replace(/\s*\[[A-Za-z0-9/]{1,8}\]\s*$/, '').trim();
+  return normalizeSheetKey_(cleaned);
+}
+
+function normalizeTopicKey_(str) {
+  return normalizeSheetKey_(str);
+}
+
+function stripFiltroPrefix_(normTopic) {
+  return String(normTopic || '').replace(/^FILTRO\s*0*\d+\s*[-–:]\s*/, '').trim();
+}
+
+function normalizeBlocoLetter_(raw) {
+  var s = String(raw || '').trim();
+  var m = s.match(/bloco[\s\-–]*([A-Z0-9])/i);
+  if (m) return m[1].toUpperCase();
+  if (/^[A-Z0-9]$/i.test(s)) return s.toUpperCase();
+  return s ? s.toUpperCase() : 'A';
+}
+
+function formatBlocoLabel_(letter) {
+  return 'Bloco - ' + normalizeBlocoLetter_(letter);
+}
+
+function normalizeBlocksList_(blocos, fallbackMode) {
+  if (Array.isArray(blocos) && blocos.length > 0) {
+    var out = [];
+    for (var i = 0; i < blocos.length; i++) {
+      var l = normalizeBlocoLetter_(blocos[i]);
+      if (out.indexOf(l) === -1) out.push(l);
+    }
+    return out.length ? out : ['A'];
+  }
+  if (blocos === 1 || blocos === '1' || blocos === 'single' || blocos === 'enxuto') {
+    return ['A'];
+  }
+  if (blocos === 3 || blocos === '3' || blocos === 'abc') {
+    return ['A', 'B', 'C'];
+  }
+  if (fallbackMode === 1 || fallbackMode === '1' || fallbackMode === 'single' || fallbackMode === 'enxuto') {
+    return ['A'];
+  }
+  return ['A', 'B', 'C'];
+}
+
+function formatSubjectCell_(materia, sigla) {
+  var cleanName = String(materia || '').replace(/\s*\[[A-Za-z0-9/]{1,8}\]\s*$/, '').trim();
+  var cleanSigla = String(sigla || '').trim().toUpperCase();
+  if (!cleanName) return '';
+  return cleanSigla ? cleanName + ' [' + cleanSigla + ']' : cleanName;
+}
+
+function rowHasCycleHistory_(rowValues) {
+  for (var c = 0; c < CYCLE_BLOCKS.length; c++) {
+    var sc = CYCLE_BLOCKS[c].startCol;
+    if (sc >= rowValues.length) break;
+    if (
+      String(rowValues[sc] || '').trim() ||
+      String(rowValues[sc + 1] || '').trim() ||
+      String(rowValues[sc + 2] || '').trim() ||
+      String(rowValues[sc + 3] || '').trim()
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function scanRegistroRows_(sheet) {
+  var lastRow = Math.max(4, sheet.getLastRow());
+  var maxCols = Math.min(74, Math.max(4, sheet.getLastColumn())); // estritamente A..BV (nunca lê/altera BX:CF)
+  var values = lastRow >= 5 ? sheet.getRange(5, 1, lastRow - 4, maxCols).getDisplayValues() : [];
+
+  var rowsMeta = [];
+  var existingTopicKeys = {};
+  var existingTopicCoreKeys = {};
+  var existingBlockKeys = {};
+  var lastContentRow = 4;
+  var lastSubjectKey = '';
+  var currentMateriaRaw = '';
+  var currentSubjectKey = '';
+  var currentTopicoRaw = '';
+  var currentTopicKey = '';
+  var currentTopicCore = '';
+
+  for (var i = 0; i < values.length; i++) {
+    var rowNum = i + 5;
+    var r = values[i];
+    var matCell = String(r[1] || '').trim();
+    var fltCell = String(r[2] || '').trim();
+    var blkCell = String(r[3] || '').trim();
+
+    if (matCell || fltCell || blkCell) {
+      lastContentRow = rowNum;
+    }
+
+    if (matCell) {
+      currentMateriaRaw = matCell.replace(/\s+/g, ' ').trim();
+      currentSubjectKey = normalizeSubjectKey_(currentMateriaRaw);
+      currentTopicoRaw = '';
+      currentTopicKey = '';
+      currentTopicCore = '';
+      lastSubjectKey = currentSubjectKey;
+    }
+
+    if (fltCell) {
+      currentTopicoRaw = fltCell.replace(/\s+/g, ' ').trim();
+      currentTopicKey = normalizeTopicKey_(currentTopicoRaw);
+      currentTopicCore = stripFiltroPrefix_(currentTopicKey);
+    }
+
+    var isSubjectHeaderOnly = Boolean(matCell && !fltCell && !blkCell);
+    var isDataRow = Boolean(blkCell && currentSubjectKey && currentTopicKey);
+    var blocoLetter = isDataRow ? normalizeBlocoLetter_(blkCell) : '';
+    var hasHistory = isDataRow ? rowHasCycleHistory_(r) : false;
+
+    if (isDataRow) {
+      var tk = currentSubjectKey + '::' + currentTopicKey;
+      var tck = currentSubjectKey + '::' + (currentTopicCore || currentTopicKey);
+      existingTopicKeys[tk] = true;
+      existingTopicCoreKeys[tck] = true;
+      existingBlockKeys[tk + '::' + blocoLetter] = rowNum;
+      existingBlockKeys[tck + '::' + blocoLetter] = rowNum;
+    }
+
+    rowsMeta.push({
+      rowNumber: rowNum,
+      matCell: matCell,
+      fltCell: fltCell,
+      blkCell: blkCell,
+      subjectRaw: currentMateriaRaw,
+      subjectKey: currentSubjectKey,
+      topicRaw: currentTopicoRaw,
+      topicKey: currentTopicKey,
+      topicCore: currentTopicCore,
+      bloco: blocoLetter,
+      isSubjectHeaderOnly: isSubjectHeaderOnly,
+      isDataRow: isDataRow,
+      hasHistory: hasHistory
+    });
+  }
+
+  return {
+    rowsMeta: rowsMeta,
+    existingTopicKeys: existingTopicKeys,
+    existingTopicCoreKeys: existingTopicCoreKeys,
+    existingBlockKeys: existingBlockKeys,
+    lastContentRow: lastContentRow,
+    lastSubjectKey: lastSubjectKey
+  };
+}
+
+function ensureCycleFormulasForRows_(sheet, startRow, numRows) {
+  if (numRows <= 0) return;
+  for (var c = 0; c < CYCLE_BLOCKS.length; c++) {
+    var sc = CYCLE_BLOCKS[c].startCol; // 0-based (ex.: 5 = F)
+    var segL = colIndexToLetter_(sc + 1);
+    var duvL = colIndexToLetter_(sc + 2);
+    var errL = colIndexToLetter_(sc + 3);
+    var totL = colIndexToLetter_(sc + 4);
+    var totCol1 = sc + 5; // 1-based (ex.: 10 = J), estritamente dentro de F:BV
+
+    var targetRange = sheet.getRange(startRow, totCol1, numRows, 2);
+    var existingFormulas = targetRange.getFormulas();
+    var needsWrite = false;
+    var nextFormulas = [];
+
+    for (var i = 0; i < numRows; i++) {
+      var rNum = startRow + i;
+      var fTot = existingFormulas[i][0];
+      var fApr = existingFormulas[i][1];
+      if (!fTot) {
+        // Apps Script setFormulas usa vírgula em sintaxe inglesa (independente do locale da planilha)
+        fTot = '=IF(COUNTA(' + segL + rNum + ':' + errL + rNum + ')=0,"",SUM(' + segL + rNum + ':' + errL + rNum + '))';
+        needsWrite = true;
+      }
+      if (!fApr) {
+        fApr = '=IF(' + totL + rNum + '="","",IF(' + totL + rNum + '=0,0,((' + segL + rNum + '+' + duvL + rNum + ')/' + totL + rNum + ')*100))';
+        needsWrite = true;
+      }
+      nextFormulas.push([fTot, fApr]);
+    }
+
+    if (needsWrite) {
+      targetRange.setFormulas(nextFormulas);
+    }
+  }
+}
+
+function addSyllabusItemsLocked_(ss, items, sheetName, fallbackBlocksMode) {
+  var sheet = ss.getSheetByName(sheetName || DEFAULT_SHEET_NAME);
+  if (!sheet) {
+    return { ok: false, error: 'Aba não encontrada: ' + (sheetName || DEFAULT_SHEET_NAME) };
+  }
+
+  var list = Array.isArray(items) ? items : [];
+  if (list.length === 0) {
+    return { ok: false, error: 'Nenhum item de edital informado.' };
+  }
+
+  var scan = scanRegistroRows_(sheet);
+  var seenTopicKeys = Object.assign({}, scan.existingTopicKeys);
+  var seenTopicCoreKeys = Object.assign({}, scan.existingTopicCoreKeys);
+
+  var rowsToWrite = []; // cada entrada: [colB, colC, colD]
+  var addedList = [];
+  var addedTopics = 0;
+  var skippedDuplicates = 0;
+  var runningSubjectKey = scan.lastSubjectKey;
+
+  for (var i = 0; i < list.length; i++) {
+    var it = list[i] || {};
+    var materia = String(it.materia || '').trim().slice(0, 140);
+    var sigla = String(it.sigla || '').trim().toUpperCase().slice(0, 8);
+    var topico = String(it.topico || it.filtro || '').trim().slice(0, 260);
+    if (!materia || !topico) continue;
+
+    var subjKey = normalizeSubjectKey_(materia);
+    var topicKey = normalizeTopicKey_(topico);
+    var topicCore = stripFiltroPrefix_(topicKey) || topicKey;
+    var fullKey = subjKey + '::' + topicKey;
+    var coreKey = subjKey + '::' + topicCore;
+
+    if (seenTopicKeys[fullKey] || seenTopicCoreKeys[coreKey]) {
+      skippedDuplicates++;
+      continue;
+    }
+
+    seenTopicKeys[fullKey] = true;
+    seenTopicCoreKeys[coreKey] = true;
+
+    var blocks = normalizeBlocksList_(it.blocos, fallbackBlocksMode);
+
+    // Se mudou de matéria em relação à última linha preenchida, escreve cabeçalho da matéria em B
+    if (subjKey !== runningSubjectKey) {
+      if (scan.lastContentRow >= 5 || rowsToWrite.length > 0) {
+        rowsToWrite.push(['', '', '']);
+      }
+      rowsToWrite.push([formatSubjectCell_(materia, sigla), '', '']);
+      runningSubjectKey = subjKey;
+    } else if (rowsToWrite.length > 0) {
+      rowsToWrite.push(['', '', '']);
+    }
+
+    for (var b = 0; b < blocks.length; b++) {
+      rowsToWrite.push(['', b === 0 ? topico : '', formatBlocoLabel_(blocks[b])]);
+    }
+
+    addedTopics++;
+    addedList.push({
+      materia: materia,
+      sigla: sigla,
+      topico: topico,
+      blocos: blocks
+    });
+  }
+
+  if (rowsToWrite.length === 0) {
+    return {
+      ok: true,
+      addedTopics: 0,
+      addedRows: 0,
+      skippedDuplicates: skippedDuplicates,
+      addedList: [],
+      message: skippedDuplicates > 0
+        ? 'Todos os tópicos informados já existem na planilha (' + skippedDuplicates + ' duplicado(s) ignorado(s)).'
+        : 'Nenhum item novo para adicionar.'
+    };
+  }
+
+  var startRow = scan.lastContentRow + 1;
+  if (scan.lastContentRow >= 5 && rowsToWrite[0][0] === '' && rowsToWrite[0][1] !== '') {
+    // Espaçador antes do primeiro tópico caso continue na mesma matéria
+    rowsToWrite.unshift(['', '', '']);
+  }
+
+  var endRow = startRow + rowsToWrite.length - 1;
+  var maxRows = sheet.getMaxRows();
+  if (endRow > maxRows) {
+    sheet.insertRowsAfter(maxRows, endRow - maxRows);
+  }
+
+  // Grava ESTRITAMENTE nas colunas B:D (cols 2..4); nunca toca em F:BV existentes nem BX:CF
+  sheet.getRange(startRow, 2, rowsToWrite.length, 3).setValues(rowsToWrite);
+
+  // Garante fórmulas de Total e Apr. (%) nas linhas de dados recém-criadas (estritamente em F:BV)
+  ensureCycleFormulasForRows_(sheet, startRow, rowsToWrite.length);
+  SpreadsheetApp.flush();
+
+  return {
+    ok: true,
+    addedTopics: addedTopics,
+    addedRows: rowsToWrite.length,
+    skippedDuplicates: skippedDuplicates,
+    addedList: addedList,
+    startRow: startRow,
+    message:
+      addedTopics +
+      ' tópico(s) adicionado(s) com sucesso' +
+      (skippedDuplicates > 0 ? ' (' + skippedDuplicates + ' duplicado(s) ignorado(s)).' : '.')
+  };
+}
+
+function addSyllabusItems_(ss, payload) {
+  payload = payload || {};
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    return addSyllabusItemsLocked_(
+      ss,
+      payload.items,
+      payload.sheetName || DEFAULT_SHEET_NAME,
+      payload.blocksMode
+    );
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function renameSyllabusItem_(ss, payload) {
+  payload = payload || {};
+  var targetType = String(payload.targetType || '').trim().toLowerCase();
+  var sheetName = payload.sheetName || DEFAULT_SHEET_NAME;
+
+  if (targetType !== 'materia' && targetType !== 'topico') {
+    return { ok: false, error: 'targetType deve ser "materia" ou "topico".' };
+  }
+
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    var sheet = ss.getSheetByName(sheetName);
+    if (!sheet) return { ok: false, error: 'Aba não encontrada: ' + sheetName };
+
+    var scan = scanRegistroRows_(sheet);
+    var updatedRows = 0;
+
+    if (targetType === 'materia') {
+      var oldMat = String(payload.oldMateria || payload.materia || '').trim();
+      var newMat = String(payload.newMateria || '').trim().slice(0, 140);
+      var newSigla = String(payload.newSigla || '').trim().toUpperCase().slice(0, 8);
+      if (!oldMat || !newMat) {
+        return { ok: false, error: 'Informe oldMateria e newMateria para renomear a matéria.' };
+      }
+      var oldKey = normalizeSubjectKey_(oldMat);
+      var formattedMat = formatSubjectCell_(newMat, newSigla);
+
+      for (var i = 0; i < scan.rowsMeta.length; i++) {
+        var rm = scan.rowsMeta[i];
+        if (rm.matCell && normalizeSubjectKey_(rm.matCell) === oldKey) {
+          sheet.getRange(rm.rowNumber, 2).setValue(formattedMat);
+          updatedRows++;
+        }
+      }
+    } else {
+      var matRef = String(payload.materia || payload.oldMateria || '').trim();
+      var oldTop = String(payload.oldTopico || payload.topico || '').trim();
+      var newTop = String(payload.newTopico || '').trim().slice(0, 260);
+      if (!matRef || !oldTop || !newTop) {
+        return { ok: false, error: 'Informe materia, oldTopico e newTopico para renomear o tópico.' };
+      }
+      var matKey = normalizeSubjectKey_(matRef);
+      var oldTopKey = normalizeTopicKey_(oldTop);
+
+      for (var j = 0; j < scan.rowsMeta.length; j++) {
+        var rt = scan.rowsMeta[j];
+        if (rt.subjectKey === matKey && rt.fltCell && normalizeTopicKey_(rt.fltCell) === oldTopKey) {
+          sheet.getRange(rt.rowNumber, 3).setValue(newTop);
+          updatedRows++;
+        }
+      }
+    }
+
+    if (updatedRows === 0) {
+      return { ok: false, error: 'Nenhum item correspondente encontrado em "' + sheetName + '".' };
+    }
+
+    SpreadsheetApp.flush();
+    return {
+      ok: true,
+      targetType: targetType,
+      updatedRows: updatedRows,
+      message: 'Renomeado com sucesso (' + updatedRows + ' linha(s) atualizada(s)).'
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function clearCycleInputsForRow_(sheet, rowNumber) {
+  var ranges = [];
+  for (var c = 0; c < CYCLE_BLOCKS.length; c++) {
+    var sc = CYCLE_BLOCKS[c].startCol;
+    ranges.push(colIndexToLetter_(sc) + rowNumber + ':' + colIndexToLetter_(sc + 3) + rowNumber);
+  }
+  if (ranges.length > 0) {
+    sheet.getRangeList(ranges).clearContent();
+  }
+}
+
+function deleteSyllabusItem_(ss, payload) {
+  payload = payload || {};
+  var targetType = String(payload.targetType || '').trim().toLowerCase();
+  var materia = String(payload.materia || '').trim();
+  var topico = String(payload.topico || '').trim();
+  var force = Boolean(payload.force);
+  var onlyEmpty = Boolean(payload.onlyEmpty);
+  var sheetName = payload.sheetName || DEFAULT_SHEET_NAME;
+
+  if (targetType !== 'materia' && targetType !== 'topico') {
+    return { ok: false, error: 'targetType deve ser "materia" ou "topico".' };
+  }
+  if (!materia || (targetType === 'topico' && !topico)) {
+    return { ok: false, error: 'Informe a matéria' + (targetType === 'topico' ? ' e o tópico' : '') + ' a remover.' };
+  }
+
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    var sheet = ss.getSheetByName(sheetName);
+    if (!sheet) return { ok: false, error: 'Aba não encontrada: ' + sheetName };
+
+    var scan = scanRegistroRows_(sheet);
+    var matKey = normalizeSubjectKey_(materia);
+    var topKey = targetType === 'topico' ? normalizeTopicKey_(topico) : '';
+
+    var matching = [];
+    for (var i = 0; i < scan.rowsMeta.length; i++) {
+      var r = scan.rowsMeta[i];
+      if (r.subjectKey !== matKey) continue;
+      if (targetType === 'materia') {
+        if (r.isSubjectHeaderOnly || r.isDataRow) matching.push(r);
+      } else {
+        if (r.isDataRow && r.topicKey === topKey) matching.push(r);
+      }
+    }
+
+    if (matching.length === 0) {
+      return { ok: false, error: 'Item não encontrado em "' + sheetName + '".' };
+    }
+
+    var withHistory = matching.filter(function (m) { return m.hasHistory; });
+    if (withHistory.length > 0 && !force && !onlyEmpty) {
+      return {
+        ok: false,
+        code: 'HAS_HISTORY',
+        hasHistory: true,
+        rowsWithHistory: withHistory.length,
+        totalRows: matching.length,
+        error:
+          'Este item possui ' +
+          withHistory.length +
+          ' bloco(s) com questões já lançadas. Confirme para excluir também o histórico ou remova apenas os blocos sem lançamentos.'
+      };
+    }
+
+    var toRemoveSet = {};
+    var keptRows = [];
+    for (var k = 0; k < matching.length; k++) {
+      var item = matching[k];
+      if (onlyEmpty && item.hasHistory) {
+        keptRows.push(item);
+      } else if (onlyEmpty && item.isSubjectHeaderOnly && withHistory.length > 0) {
+        keptRows.push(item);
+      } else {
+        toRemoveSet[item.rowNumber] = item;
+      }
+    }
+
+    // Garante que nenhuma linha restante perca seu rótulo de Matéria (col B) ou Tópico (col C)
+    if (targetType === 'topico') {
+      // Se vamos remover uma linha que tinha matCell em B, transfere matCell para próxima linha restante da mesma matéria
+      var removedMatHeader = null;
+      for (var mIdx = 0; mIdx < matching.length; mIdx++) {
+        if (toRemoveSet[matching[mIdx].rowNumber] && matching[mIdx].matCell) {
+          removedMatHeader = matching[mIdx].matCell;
+          break;
+        }
+      }
+      if (removedMatHeader) {
+        for (var sIdx = 0; sIdx < scan.rowsMeta.length; sIdx++) {
+          var cand = scan.rowsMeta[sIdx];
+          if (cand.subjectKey === matKey && !toRemoveSet[cand.rowNumber] && cand.isDataRow) {
+            if (!cand.matCell) sheet.getRange(cand.rowNumber, 2).setValue(removedMatHeader);
+            break;
+          }
+        }
+      }
+      // Se onlyEmpty manteve blocos do tópico mas removeu a primeira linha (que tinha fltCell), preserva fltCell na primeira linha mantida
+      if (keptRows.length > 0 && !keptRows[0].fltCell) {
+        sheet.getRange(keptRows[0].rowNumber, 3).setValue(keptRows[0].topicRaw);
+      }
+    } else if (onlyEmpty && keptRows.length > 0) {
+      // Preserva rótulos de tópico nos blocos mantidos com histórico
+      var seenKeptTopics = {};
+      for (var kr = 0; kr < keptRows.length; kr++) {
+        var kept = keptRows[kr];
+        if (kept.isDataRow && !seenKeptTopics[kept.topicKey]) {
+          seenKeptTopics[kept.topicKey] = true;
+          if (!kept.fltCell) sheet.getRange(kept.rowNumber, 3).setValue(kept.topicRaw);
+        }
+      }
+    }
+
+    // Limpa SOMENTE B:D (e entradas de ciclos F:BV se force=true) — NUNCA chama deleteRow() e NUNCA altera BX:CF
+    var removedCount = 0;
+    var clearedHistory = 0;
+    var rowNums = Object.keys(toRemoveSet);
+    for (var d = 0; d < rowNums.length; d++) {
+      var rObj = toRemoveSet[rowNums[d]];
+      sheet.getRange(rObj.rowNumber, 2, 1, 3).clearContent();
+      if (force && rObj.hasHistory) {
+        clearCycleInputsForRow_(sheet, rObj.rowNumber);
+        clearedHistory++;
+      }
+      removedCount++;
+    }
+
+    SpreadsheetApp.flush();
+    return {
+      ok: true,
+      targetType: targetType,
+      removedRows: removedCount,
+      keptWithHistory: keptRows.filter(function (x) { return x.isDataRow; }).length,
+      clearedHistory: clearedHistory,
+      message:
+        removedCount > 0
+          ? removedCount + ' linha(s) removida(s) da estrutura' +
+            (keptRows.length > 0 ? ' (blocos com histórico preservados).' : '.')
+          : 'Nenhuma linha sem histórico encontrada para remover.'
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function parseSyllabusText_(text) {
+  var lines = String(text || '')
+    .replace(/\r/g, '\n')
+    .split('\n');
+
+  var items = [];
+  var currentMateria = '';
+  var currentSigla = '';
+  var subjectsSeen = {};
+
+  for (var i = 0; i < lines.length; i++) {
+    var line = String(lines[i] || '').trim();
+    if (!line) continue;
+
+    if (line.charAt(0) === '#') {
+      var rawHead = line.replace(/^#+\s*/, '').trim();
+      var m = rawHead.match(/^(.+?)\s*\[([A-Za-z0-9/]{1,8})\]\s*$/);
+      currentMateria = (m ? m[1] : rawHead).trim();
+      currentSigla = m ? m[2].toUpperCase() : '';
+      if (currentMateria) subjectsSeen[normalizeSubjectKey_(currentMateria)] = true;
+      continue;
+    }
+
+    var topico = line.replace(/^[-•*]\s*/, '').trim();
+    if (!topico) continue;
+    if (!currentMateria) {
+      currentMateria = 'Conteúdo Geral';
+      currentSigla = 'GER';
+      subjectsSeen[normalizeSubjectKey_(currentMateria)] = true;
+    }
+    items.push({
+      materia: currentMateria,
+      sigla: currentSigla,
+      topico: topico
+    });
+  }
+
+  return {
+    subjectsCount: Object.keys(subjectsSeen).length,
+    items: items
+  };
+}
+
+function syncSyllabus_(ss, payload) {
+  payload = payload || {};
+  var rawText = String(payload.syllabusText || payload.text || '').trim();
+  if (!rawText) {
+    return { ok: false, error: 'Informe o texto do edital (# Matéria [SIGLA] e - Tópico).' };
+  }
+
+  var parsed = parseSyllabusText_(rawText);
+  if (parsed.items.length === 0) {
+    return { ok: false, error: 'Nenhum tópico encontrado. Use "# Matéria [SIGLA]" e linhas "- Tópico".' };
+  }
+
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    var result = addSyllabusItemsLocked_(
+      ss,
+      parsed.items,
+      payload.sheetName || DEFAULT_SHEET_NAME,
+      payload.blocksMode
+    );
+    result.parsedSubjects = parsed.subjectsCount;
+    result.parsedTopics = parsed.items.length;
+    return result;
   } finally {
     lock.releaseLock();
   }
