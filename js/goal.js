@@ -5,17 +5,63 @@ export const GOAL_DEFAULTS = {
   targetWeeks: 16,
   daysPerWeek: 6,
   hoursPerDay: 3,
-  minutesPerQuestion: 3
+  minutesPerQuestion: 3,
+  structureMode: 'completo', // 'completo' (A, B e C) | 'enxuto' (1 bloco por tópico)
+  blockMinutes: 75,          // Tempo médio por bloco (min): 45, 60, 75, 90...
+  autoWeeks: false           // Ajustar semanas automaticamente pelo tempo diário
 };
 
 export const MAX_GOAL_WEEKS = 192;
 
 export const GOAL_WEEK_PRESETS = [8, 12, 16, 20, 24, 48];
 
+export const BLOCK_MINUTE_PRESETS = [45, 60, 75, 90];
+
+export const BLOCKS_LEGEND = [
+  {
+    key: 'A',
+    label: 'Bloco A',
+    badgeTone: 'info',
+    role: 'Núcleo / lei seca, conceitos centrais e recorte principal do tópico.',
+    whatToLog: 'Questões essenciais do núcleo teórico e literalidade legal.',
+    whenToUse: 'Primeiro contato com o tópico no Ciclo 1.'
+  },
+  {
+    key: 'B',
+    label: 'Bloco B',
+    badgeTone: 'neutral',
+    role: 'Complemento / jurisprudência, súmulas, doutrina ou recorte extra.',
+    whatToLog: 'Questões de julgados (STF/STJ/TST), súmulas e aprofundamento.',
+    whenToUse: 'Consolidação intermediária após concluir o núcleo.'
+  },
+  {
+    key: 'C',
+    label: 'Bloco C',
+    badgeTone: 'warning',
+    role: 'Ajuste fino / questões mistas, pegadinhas, simulados e revisão de erros.',
+    whatToLog: 'Baterias mistas, exceções, pegadinhas de banca e caderno de erros.',
+    whenToUse: 'Reta final, revisão de alto rendimento e fechamento de lacunas.'
+  },
+  {
+    key: 'ENXUTO',
+    label: 'Enxuto',
+    badgeTone: 'success',
+    role: '1 bloco único consolidado (ideal para carga reduzida, ex.: 1h/dia, ou revisão rápida).',
+    whatToLog: 'Todas as questões do tópico reunidas em um único bloco por ciclo.',
+    whenToUse: 'Rotina enxuta (1h/dia), pós-edital curto ou revisão acelerada.'
+  }
+];
+
 function clamp(val, min, max, fallback) {
   const n = Number(val);
   if (!Number.isFinite(n)) return fallback;
   return Math.min(max, Math.max(min, n));
+}
+
+export function normalizeStructureMode(raw) {
+  const v = String(raw || '').trim().toLowerCase();
+  if (v === 'enxuto' || v === 'single' || v === '1') return 'enxuto';
+  return 'completo';
 }
 
 export function normalizeStudyGoal(raw = {}) {
@@ -25,13 +71,20 @@ export function normalizeStudyGoal(raw = {}) {
       ? src.startDate.trim()
       : GOAL_DEFAULTS.startDate;
 
+  const rawBlockMinutes = src.blockMinutes ?? src.minutesPerBlock;
+  const blockMinutes = Math.round(clamp(rawBlockMinutes, 15, 240, GOAL_DEFAULTS.blockMinutes));
+
   return {
     startDate,
     targetWeeks: Math.round(clamp(src.targetWeeks, 1, MAX_GOAL_WEEKS, GOAL_DEFAULTS.targetWeeks)),
     daysPerWeek: Math.round(clamp(src.daysPerWeek, 1, 7, GOAL_DEFAULTS.daysPerWeek)),
     hoursPerDay: Math.round(clamp(src.hoursPerDay, 0.5, 16, GOAL_DEFAULTS.hoursPerDay) * 10) / 10,
     minutesPerQuestion:
-      Math.round(clamp(src.minutesPerQuestion, 1, 15, GOAL_DEFAULTS.minutesPerQuestion) * 10) / 10
+      Math.round(clamp(src.minutesPerQuestion, 1, 15, GOAL_DEFAULTS.minutesPerQuestion) * 10) / 10,
+    structureMode: normalizeStructureMode(src.structureMode ?? src.blocksMode),
+    blockMinutes,
+    minutesPerBlock: blockMinutes,
+    autoWeeks: Boolean(src.autoWeeks)
   };
 }
 
@@ -132,9 +185,123 @@ export function calcularMetaEdital(totalTopicosEdital, topicosEstudados, goal, t
  * cobertura restante por matéria e cronograma semanal sugerido.
  */
 export function computeStudyGoal(analytics, rawGoal, semFiltroMap = {}, today = new Date()) {
-  const goal = normalizeStudyGoal(rawGoal);
+  const baseGoal = normalizeStudyGoal(rawGoal);
   const todayMs = toUtcMidnight(today) ?? toUtcMidnight(new Date());
-  const startMs = parseISODateUTC(goal.startDate) ?? todayMs;
+  const startMs = parseISODateUTC(baseGoal.startDate) ?? todayMs;
+
+  const allItems = analytics?.enrichedItems || [];
+  const sfMap = semFiltroMap || {};
+  const rawEligible = allItems.filter((item) => {
+    const isSemFiltro = Boolean(sfMap[`${item.sigla}:${item.bloco}`]);
+    return item.cycleCount > 0 || !isSemFiltro;
+  });
+
+  // Estatísticas reais da planilha para confirmação ao reduzir de Completo -> Enxuto
+  let sheetBCTotal = 0;
+  let sheetBCWithHistory = 0;
+  let sheetBCEmpty = 0;
+  for (const it of allItems) {
+    if (it.bloco === 'B' || it.bloco === 'C') {
+      sheetBCTotal += 1;
+      if (it.cycleCount > 0) sheetBCWithHistory += 1;
+      else sheetBCEmpty += 1;
+    }
+  }
+
+  // Aplica a estrutura selecionada ('enxuto' = 1 bloco por tópico | 'completo' = Blocos A, B e C)
+  let eligibleItems = rawEligible;
+  if (baseGoal.structureMode === 'enxuto') {
+    const byTopic = new Map();
+    for (const item of rawEligible) {
+      const key = `${item.sigla}::${item.filtro}`;
+      if (!byTopic.has(key)) byTopic.set(key, []);
+      byTopic.get(key).push(item);
+    }
+    eligibleItems = [];
+    for (const list of byTopic.values()) {
+      const started = list.find((it) => it.cycleCount > 0);
+      const primary = started || list.find((it) => it.bloco === 'A') || list[0];
+      if (primary) eligibleItems.push(primary);
+    }
+  } else if (baseGoal.structureMode === 'completo' && rawEligible.length > 0 && sheetBCTotal === 0) {
+    // Planilha atual está no modo enxuto (só Bloco A): projeta Blocos B e C para prévia/ritmo real
+    const expanded = [];
+    let synthRow = 950000;
+    for (const item of rawEligible) {
+      expanded.push(item);
+      for (const extraBk of ['B', 'C']) {
+        synthRow += 1;
+        expanded.push({
+          ...item,
+          id: `${item.id || item.rowNumber}-proj-${extraBk}`,
+          rowNumber: synthRow,
+          bloco: extraBk,
+          cycleCount: 0,
+          cycleList: [],
+          projected: true
+        });
+      }
+    }
+    eligibleItems = expanded;
+  }
+
+  const startedItems = [];
+  const remainingItems = [];
+  let doneSinceStart = 0;
+  let firstCycleQSum = 0;
+  let firstCycleQCount = 0;
+
+  for (const item of eligibleItems) {
+    if (item.cycleCount > 0) {
+      startedItems.push(item);
+      const firstCycle = item.cycleList?.[0];
+      if (firstCycle && firstCycle.total > 0) {
+        firstCycleQSum += firstCycle.total;
+        firstCycleQCount += 1;
+      }
+      const firstMs = toUtcMidnight(firstCycle?.parsedDate);
+      if (firstMs !== null && firstMs >= startMs) {
+        doneSinceStart += 1;
+      }
+    } else {
+      remainingItems.push(item);
+    }
+  }
+
+  const totalBlocks = eligibleItems.length;
+  const startedBlocks = startedItems.length;
+  const remainingBlocks = remainingItems.length;
+
+  const avgQuestionsPerBlock =
+    firstCycleQCount > 0 ? firstCycleQSum / firstCycleQCount : 25;
+
+  const remainingQuestionsEst = Math.round(remainingBlocks * avgQuestionsPerBlock);
+  const reviewQueue = analytics?.review?.queue || [];
+  const reviewQuestionsEst = Math.round(
+    reviewQueue.reduce(
+      (sum, item) => sum + (item.latestCycle?.total > 0 ? item.latestCycle.total : avgQuestionsPerBlock),
+      0
+    )
+  );
+
+  // Horas estimadas para novos blocos C1 vinculadas a blockMinutes / minutesPerBlock
+  const hoursForNew = (remainingBlocks * baseGoal.blockMinutes) / 60;
+  const hoursForReview = (reviewQuestionsEst * baseGoal.minutesPerQuestion) / 60;
+  const hoursNeeded = hoursForNew + hoursForReview;
+
+  const hoursPerWeekBudget = baseGoal.daysPerWeek * baseGoal.hoursPerDay;
+  const suggestedWeeks =
+    hoursPerWeekBudget > 0
+      ? Math.min(MAX_GOAL_WEEKS, Math.max(1, Math.ceil(hoursNeeded / (hoursPerWeekBudget * 0.9))))
+      : baseGoal.targetWeeks;
+
+  // Se "Ajustar semanas automaticamente pelo tempo diário" estiver ativo, adota suggestedWeeks (até 192 sem.)
+  const goal = {
+    ...baseGoal,
+    targetWeeks:
+      baseGoal.autoWeeks && remainingBlocks > 0 ? suggestedWeeks : baseGoal.targetWeeks
+  };
+
   const totalDays = goal.targetWeeks * 7;
   const endMs = startMs + (totalDays - 1) * DAY_MS;
 
@@ -166,42 +333,8 @@ export function computeStudyGoal(analytics, rawGoal, semFiltroMap = {}, today = 
   const weeksRemaining = daysRemaining > 0 ? daysRemaining / 7 : 0;
   const studyDaysRemaining =
     daysRemaining > 0 ? Math.max(1, Math.round(weeksRemaining * goal.daysPerWeek)) : 0;
-  const hoursPerWeekBudget = goal.daysPerWeek * goal.hoursPerDay;
   const hoursAvailable = studyDaysRemaining * goal.hoursPerDay;
 
-  const allItems = analytics?.enrichedItems || [];
-  const sfMap = semFiltroMap || {};
-  const eligibleItems = allItems.filter((item) => {
-    const isSemFiltro = Boolean(sfMap[`${item.sigla}:${item.bloco}`]);
-    return item.cycleCount > 0 || !isSemFiltro;
-  });
-
-  const startedItems = [];
-  const remainingItems = [];
-  let doneSinceStart = 0;
-  let firstCycleQSum = 0;
-  let firstCycleQCount = 0;
-
-  for (const item of eligibleItems) {
-    if (item.cycleCount > 0) {
-      startedItems.push(item);
-      const firstCycle = item.cycleList?.[0];
-      if (firstCycle && firstCycle.total > 0) {
-        firstCycleQSum += firstCycle.total;
-        firstCycleQCount += 1;
-      }
-      const firstMs = toUtcMidnight(firstCycle?.parsedDate);
-      if (firstMs !== null && firstMs >= startMs) {
-        doneSinceStart += 1;
-      }
-    } else {
-      remainingItems.push(item);
-    }
-  }
-
-  const totalBlocks = eligibleItems.length;
-  const startedBlocks = startedItems.length;
-  const remainingBlocks = remainingItems.length;
   const baselineToClose = remainingBlocks + doneSinceStart;
   const expectedDone = baselineToClose * elapsedFraction;
   const paceDelta = doneSinceStart - expectedDone;
@@ -210,21 +343,6 @@ export function computeStudyGoal(analytics, rawGoal, semFiltroMap = {}, today = 
   const windowDonePct = baselineToClose > 0 ? (doneSinceStart / baselineToClose) * 100 : 100;
   const windowExpectedPct = elapsedFraction * 100;
 
-  const avgQuestionsPerBlock =
-    firstCycleQCount > 0 ? firstCycleQSum / firstCycleQCount : 25;
-
-  const remainingQuestionsEst = Math.round(remainingBlocks * avgQuestionsPerBlock);
-  const reviewQueue = analytics?.review?.queue || [];
-  const reviewQuestionsEst = Math.round(
-    reviewQueue.reduce(
-      (sum, item) => sum + (item.latestCycle?.total > 0 ? item.latestCycle.total : avgQuestionsPerBlock),
-      0
-    )
-  );
-
-  const hoursForNew = (remainingQuestionsEst * goal.minutesPerQuestion) / 60;
-  const hoursForReview = (reviewQuestionsEst * goal.minutesPerQuestion) / 60;
-  const hoursNeeded = hoursForNew + hoursForReview;
   const utilization =
     hoursAvailable > 0 ? hoursNeeded / hoursAvailable : hoursNeeded > 0 ? Infinity : 0;
 
@@ -236,11 +354,6 @@ export function computeStudyGoal(analytics, rawGoal, semFiltroMap = {}, today = 
     effectiveWeeks > 0
       ? (remainingQuestionsEst + reviewQuestionsEst) / effectiveWeeks
       : remainingQuestionsEst + reviewQuestionsEst;
-
-  const suggestedWeeks =
-    hoursPerWeekBudget > 0
-      ? Math.min(MAX_GOAL_WEEKS, Math.max(1, Math.ceil(hoursNeeded / (hoursPerWeekBudget * 0.9))))
-      : goal.targetWeeks;
 
   let feasibility;
   if (remainingBlocks === 0) {
@@ -371,7 +484,7 @@ export function computeStudyGoal(analytics, rawGoal, semFiltroMap = {}, today = 
           (timeStatus === 'ended' && idx === 0),
         blocks: slice,
         estimatedQuestions: Math.round(slice.length * avgQuestionsPerBlock),
-        estimatedHours: (slice.length * avgQuestionsPerBlock * goal.minutesPerQuestion) / 60,
+        estimatedHours: (slice.length * goal.blockMinutes) / 60,
         subjectBadges: [...subjectsCount.entries()].sort((a, b) => b[1] - a[1])
       });
     }
@@ -380,6 +493,15 @@ export function computeStudyGoal(analytics, rawGoal, semFiltroMap = {}, today = 
   return {
     goal,
     edital,
+    structure: {
+      mode: goal.structureMode,
+      label: goal.structureMode === 'enxuto' ? 'Enxuto (1 bloco/tóp)' : 'Padrão (Blocos A, B e C)',
+      blockMinutes: goal.blockMinutes,
+      sheetBlocksTotal: rawEligible.length,
+      sheetBCTotal,
+      sheetBCWithHistory,
+      sheetBCEmpty
+    },
     timeline: {
       startMs,
       endMs,

@@ -686,8 +686,8 @@ export function extendPlanWeeksToGoal(sheetWeeks = [], goalData = null, extended
   const startMs = parseISODateUTC(goal?.startDate) ?? anchorFromSheetMs ?? Date.UTC(2026, 11, 28);
   const daysPerWeek = Math.max(1, Math.min(7, Math.round(Number(goal?.daysPerWeek) || 6)));
   const avgQuestions = Math.max(1, Math.round(Number(goalData?.counts?.avgQuestionsPerBlock) || 25));
-  const minPerQ = Math.max(1, Number(goal?.minutesPerQuestion) || 3);
-  const estTimeStr = formatMinutesHHMM(avgQuestions * minPerQ);
+  const blockMins = Math.max(15, Math.round(Number(goal?.blockMinutes ?? goal?.minutesPerBlock) || 75));
+  const estTimeStr = formatMinutesHHMM(blockMins);
 
   const schedByWeekNum = new Map();
   for (const sw of goalData?.weeklySchedule || []) {

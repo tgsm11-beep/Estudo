@@ -8,6 +8,7 @@ import {
 } from './analytics.js';
 import { computeHoursLogSummary, computeStudyGoal, normalizeStudyGoal } from './goal.js';
 import { setupModals } from './modals.js';
+import { setupPomodoroUI } from './pomodoro-ui.js';
 import {
   parseControlePorBloco,
   parseInicio,
@@ -35,7 +36,9 @@ import {
   loadSettings,
   mergeHoursLogEntries,
   normalizeHoursLogEntry,
+  postCreateBlocksLegend,
   postRemoteHoursLog,
+  postSheetStructure,
   pushOperationsToSheet,
   removeCustomProfile,
   removePendingOp,
@@ -100,6 +103,7 @@ const state = {
 };
 
 let modals = null;
+let pomodoro = null;
 
 function resolveActiveStudentName(cfg, inicio) {
   const explicit = typeof cfg?.studentName === 'string' ? cfg.studentName.trim() : '';
@@ -210,6 +214,7 @@ function recomputeAndRender(focusOptions = null) {
   updateHeaderIndicators();
   renderActiveView();
   modals?.refreshSyllabusModal();
+  pomodoro?.refreshSubjects();
 
   if (focusOptions?.preserveFocus) {
     const el = document.getElementById(focusOptions.preserveFocus);
@@ -291,6 +296,7 @@ function renderActiveView() {
   else if (state.activeTab === 'revisao') renderRevisao(targetEl, state, actions);
   else if (state.activeTab === 'blocos') renderBlocos(targetEl, state, actions);
   else if (state.activeTab === 'plano') renderPlano(targetEl, state, actions);
+  pomodoro?.syncUI();
 }
 
 async function loadData({ silent = false } = {}) {
@@ -422,6 +428,10 @@ const actions = {
 
   openHoursModal(prefill = {}) {
     modals.openHoursModal(prefill);
+  },
+
+  openPomodoroModal() {
+    pomodoro?.openPomodoroModal();
   },
 
   async saveHoursEntry(draft) {
@@ -763,8 +773,26 @@ const actions = {
     }
   },
 
+  _refreshGoalLinkedViews() {
+    if (!state.analytics) return;
+    if (state.activeTab !== 'dashboard') {
+      const dashEl = document.getElementById('view-dashboard');
+      if (dashEl) renderDashboard(dashEl, state, actions);
+    }
+    if (state.activeTab !== 'meta') {
+      const metaEl = document.getElementById('view-meta');
+      if (metaEl) renderMetaView(metaEl, state, actions);
+    }
+    if (state.activeTab !== 'plano') {
+      const planoEl = document.getElementById('view-plano');
+      if (planoEl) renderPlano(planoEl, state, actions);
+    }
+    modals?.refreshSyllabusModal();
+    pomodoro?.syncUI();
+  },
+
   quickSetGoalWeeks(weeks) {
-    const nextGoal = normalizeStudyGoal({ ...config.studyGoal, targetWeeks: weeks });
+    const nextGoal = normalizeStudyGoal({ ...config.studyGoal, targetWeeks: weeks, autoWeeks: false });
     saveStudyGoal(nextGoal, config.id);
     config.studyGoal = nextGoal;
     if (state.emailPrefs?.syncedRemote) {
@@ -772,14 +800,12 @@ const actions = {
     }
     state.expandedGoalWeeks.clear();
     recomputeAndRender();
-    if (state.activeTab !== 'plano') {
-      const planoEl = document.getElementById('view-plano');
-      if (planoEl && state.analytics) renderPlano(planoEl, state, actions);
-    }
+    actions._refreshGoalLinkedViews();
     toast(`Meta ajustada para ${nextGoal.targetWeeks} semanas (salva neste navegador).`, 'success');
   },
 
-  saveGoal(goalObj) {
+  async saveGoal(goalObj, options = {}) {
+    const prevGoal = normalizeStudyGoal(config.studyGoal);
     const nextGoal = normalizeStudyGoal(goalObj);
     saveStudyGoal(nextGoal, config.id);
     config.studyGoal = nextGoal;
@@ -788,11 +814,72 @@ const actions = {
     }
     state.expandedGoalWeeks.clear();
     recomputeAndRender();
-    if (state.activeTab !== 'plano') {
-      const planoEl = document.getElementById('view-plano');
-      if (planoEl && state.analytics) renderPlano(planoEl, state, actions);
+    actions._refreshGoalLinkedViews();
+
+    const prevMode = options.previousStructureMode || prevGoal.structureMode;
+    const structureChanged = prevMode !== nextGoal.structureMode;
+    const blockMinChanged = prevGoal.blockMinutes !== nextGoal.blockMinutes;
+    const canRemote = Boolean(state.writeConfiguredServer || state.settings?.appsScriptUrl);
+
+    if (canRemote && (structureChanged || blockMinChanged)) {
+      try {
+        const res = await postSheetStructure(
+          {
+            structureMode: nextGoal.structureMode,
+            blockMinutes: nextGoal.blockMinutes,
+            confirmReduce: Boolean(options.confirmReduce),
+            applyToSheet: structureChanged
+          },
+          config,
+          state.settings
+        );
+        if (res && res.ok === false && res.code === 'CONFIRM_REDUCE') {
+          toast(res.error || 'Confirme a redução de blocos para aplicar na planilha.', 'warning');
+          return;
+        }
+        if (structureChanged && (res.clearedEmptyBC > 0 || res.addedBlocks > 0)) {
+          await loadData({ silent: false }).catch(() => {});
+          actions._refreshGoalLinkedViews();
+        }
+        toast(
+          res.message ||
+            `Meta (${nextGoal.targetWeeks} sem. · ${nextGoal.structureMode === 'enxuto' ? 'Enxuto' : 'A/B/C'} · ${nextGoal.blockMinutes} min/bl) sincronizada com a planilha!`,
+          'success'
+        );
+        return;
+      } catch (err) {
+        toast(
+          `Meta de ${nextGoal.targetWeeks} semanas salva localmente (${nextGoal.structureMode === 'enxuto' ? 'Enxuto' : 'A/B/C'} · ${nextGoal.blockMinutes} min/bl). Aviso na planilha: ${err instanceof Error ? err.message : 'atualize o Apps Script para v6'}.`,
+          'warning'
+        );
+        return;
+      }
     }
-    toast(`Meta de ${nextGoal.targetWeeks} semanas salva! Plano de Estudos atualizado.`, 'success');
+
+    toast(
+      `Meta de ${nextGoal.targetWeeks} semanas salva (${nextGoal.structureMode === 'enxuto' ? 'Enxuto' : 'A/B/C'} · ${nextGoal.blockMinutes} min/bl)! Painel atualizado.`,
+      'success'
+    );
+  },
+
+  async createBlocksLegendSheet() {
+    const canRemote = Boolean(state.writeConfiguredServer || state.settings?.appsScriptUrl);
+    if (!canRemote) {
+      modals.openSettingsModal();
+      toast('Conecte a URL do Apps Script (v6) em "⚙ Sincronização" para criar a aba Legenda_Blocos na planilha.', 'warning');
+      return null;
+    }
+    try {
+      const res = await postCreateBlocksLegend(config, state.settings);
+      toast(res.message || 'Aba "Legenda_Blocos" criada/atualizada na planilha!', 'success');
+      return res;
+    } catch (err) {
+      toast(
+        err instanceof Error ? err.message : 'Erro ao criar aba Legenda_Blocos na planilha (verifique Apps Script v6).',
+        'danger'
+      );
+      return null;
+    }
   },
 
   resetGoal() {
@@ -800,10 +887,7 @@ const actions = {
     config.studyGoal = base;
     state.expandedGoalWeeks.clear();
     recomputeAndRender();
-    if (state.activeTab !== 'plano') {
-      const planoEl = document.getElementById('view-plano');
-      if (planoEl && state.analytics) renderPlano(planoEl, state, actions);
-    }
+    actions._refreshGoalLinkedViews();
     toast('Meta restaurada para o padrão do perfil.', 'default');
   },
 
@@ -1133,6 +1217,7 @@ function init() {
   }
 
   modals = setupModals(() => state, actions);
+  pomodoro = setupPomodoroUI(() => state, actions);
 
   document.getElementById('profile-select')?.addEventListener('change', (e) => {
     actions.switchProfile(e.target.value);
@@ -1142,6 +1227,7 @@ function init() {
     tabBtn.addEventListener('click', () => actions.switchTab(tabBtn.dataset.tab));
   });
 
+  document.getElementById('btn-pomodoro')?.addEventListener('click', () => pomodoro.openPomodoroModal());
   document.getElementById('btn-new-hours')?.addEventListener('click', () => modals.openHoursModal({}));
   document.getElementById('btn-new-entry').addEventListener('click', () => modals.openCycleModal({}));
   document.getElementById('btn-refresh').addEventListener('click', () => loadData({ silent: true }));

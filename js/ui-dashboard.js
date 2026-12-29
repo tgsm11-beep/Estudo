@@ -179,6 +179,7 @@ export function renderDashboard(container, state, actions) {
           <div class="goal-strip-text">
             <strong>Meta de ${state.goal.goal.targetWeeks} semanas</strong>
             <span>
+              · ${state.goal.goal.structureMode === 'enxuto' ? 'Enxuto (1 bl/tóp)' : 'Padrão (A/B/C)'} · ${state.goal.goal.blockMinutes} min/bl
               · Fim em ${state.goal.timeline.endDateBR}
               · <strong>${state.goal.edital.topicosEstudados}/${state.goal.edital.totalTopicosEdital}</strong> tópicos (${state.goal.edital.pctConcluido.toFixed(1).replace('.', ',')}% · <strong>${state.goal.edital.topicosPorSemana.toFixed(1).replace('.', ',')}</strong> tóp/sem)
               · <strong>${state.goal.counts.remainingBlocks}</strong> blocos rest. (${state.goal.pace.blocksPerWeek.toFixed(1).replace('.', ',')}/sem)

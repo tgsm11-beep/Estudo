@@ -147,6 +147,9 @@ export function renderMetaView(container, state, actions) {
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
         <div class="chip-row" style="margin:0;">${presetChipsHtml}</div>
+        <button class="btn btn-secondary btn-sm" type="button" id="btn-open-pomodoro-meta">
+          ⏱ Pomodoro
+        </button>
         <button class="btn btn-primary btn-sm" type="button" id="btn-open-hours-meta">
           + Lançar Horas
         </button>
@@ -224,16 +227,16 @@ export function renderMetaView(container, state, actions) {
         </div>
         <div class="goal-bar-legend">
           <span>Edital: <strong>${edital.topicosEstudados} de ${edital.totalTopicosEdital} tópicos</strong> (${fmtDec(edital.pctConcluido)}%) · meta de <strong>${fmtDec(edital.topicosPorSemana)} tópicos/sem</strong></span>
-          <span>Blocos desde ${timeline.startDateBR}: <strong>${counts.doneSinceStart}</strong> (esp.: ${fmtDec(counts.expectedDone)})</span>
+          <span>Estrutura: <strong>${goal.structureMode === 'enxuto' ? 'Enxuto (1 bloco/tóp)' : 'Padrão (A, B e C)'}</strong> · <strong>${goal.blockMinutes} min/bloco</strong></span>
           <span>Carga: <strong>${goal.daysPerWeek}d/sem × ${fmtDec(goal.hoursPerDay)}h = ${fmtDec(pace.hoursPerWeekBudget)}h/sem</strong> (${fmtDec(goal.minutesPerQuestion)} min/q)</span>
         </div>
       </div>
 
       <div class="goal-breakdown-row">
         <div class="goal-breakdown-pill">
-          <span>Novos blocos (C1)</span>
-          <strong>~${formatInt(counts.remainingQuestionsEst)} q · ${fmtDec(pace.hoursForNew)}h</strong>
-          <small>Média de ${fmtDec(counts.avgQuestionsPerBlock)} q/bloco</small>
+          <span>Novos blocos (C1 · ${goal.structureMode === 'enxuto' ? 'Enxuto' : 'A/B/C'})</span>
+          <strong>${counts.remainingBlocks} bl · ${fmtDec(pace.hoursForNew)}h</strong>
+          <small>${goal.blockMinutes} min/bloco · ~${formatInt(counts.remainingQuestionsEst)} q</small>
         </div>
         <div class="goal-breakdown-pill">
           <span>Fila de revisão (${counts.reviewQueueCount})</span>
@@ -289,6 +292,10 @@ export function renderMetaView(container, state, actions) {
       </section>
     </div>
   `;
+
+  container.querySelector('#btn-open-pomodoro-meta')?.addEventListener('click', () => {
+    actions.openPomodoroModal();
+  });
 
   container.querySelector('#btn-open-hours-meta')?.addEventListener('click', () => {
     actions.openHoursModal({});
@@ -712,6 +719,7 @@ function renderHoursComparisonCard(state, goalData) {
               ? `<button type="button" class="btn btn-warning btn-sm" id="btn-sync-hours-pending">Sincronizar horas (${summary.pendingCount})</button>`
               : ''
           }
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-open-pomodoro-card">⏱ Pomodoro</button>
           <button type="button" class="btn btn-primary btn-sm" id="btn-open-hours-card">+ Lançar Horas</button>
         </div>
       </div>
@@ -768,6 +776,9 @@ function renderHoursComparisonCard(state, goalData) {
 }
 
 function bindHoursLogEvents(container, actions) {
+  container.querySelector('#btn-open-pomodoro-card')?.addEventListener('click', () => {
+    actions.openPomodoroModal();
+  });
   container.querySelector('#btn-open-hours-card')?.addEventListener('click', () => {
     actions.openHoursModal({});
   });

@@ -52,6 +52,12 @@
           <svg id="theme-icon-moon" class="hidden" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
         </button>
 
+        <button id="btn-pomodoro" class="btn btn-secondary btn-header-pomodoro" type="button" title="Abrir cronômetro Pomodoro integrado ao Log de Horas">
+          <span id="header-pomo-dot" class="pomo-live-dot hidden" aria-hidden="true"></span>
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="10" x2="14" y1="2" y2="2"/><line x1="12" x2="15" y1="14" y2="11"/><circle cx="12" cy="14" r="8"/></svg>
+          <span id="header-pomo-label">Pomodoro</span>
+        </button>
+
         <button id="btn-new-hours" class="btn btn-secondary btn-header-hours" type="button" title="Lançar horas de estudo executadas hoje">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
           <span>+ Horas</span>
@@ -257,11 +263,11 @@
 
   <!-- Modal: Ajustar Meta de Estudo -->
   <div id="modal-goal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-goal-title">
-    <div class="modal-dialog">
+    <div class="modal-dialog modal-dialog-md">
       <div class="modal-header">
         <div>
           <h2 id="modal-goal-title">Ajustar Meta de Estudo</h2>
-          <p class="modal-subtitle">Salva apenas neste navegador (por perfil), sem precisar publicar novamente.</p>
+          <p class="modal-subtitle">Configure prazo, carga diária, estrutura dos blocos (A/B/C ou Enxuto) e tempo médio por bloco.</p>
         </div>
         <button class="btn btn-ghost btn-icon modal-close" type="button" data-close-modal="modal-goal" aria-label="Fechar">✕</button>
       </div>
@@ -276,6 +282,11 @@
             <input id="goal-target-weeks" type="number" min="1" max="192" step="1" required>
           </div>
         </div>
+
+        <label class="checkbox-field goal-auto-weeks-row" for="goal-auto-weeks">
+          <input id="goal-auto-weeks" type="checkbox">
+          <span>Ajustar semanas automaticamente pelo tempo diário (até 192 semanas)</span>
+        </label>
 
         <div class="chip-row" id="goal-modal-presets" style="margin:0;">
           <button type="button" class="chip" data-goal-modal-preset="8">8 sem</button>
@@ -301,14 +312,79 @@
           </div>
         </div>
 
-        <div class="cycle-preview-bar" id="goal-preview-bar">
+        <div class="form-grid-2">
+          <div class="form-field">
+            <label for="goal-structure-mode">Estrutura da planilha</label>
+            <select id="goal-structure-mode">
+              <option value="completo">Padrão — Blocos A, B e C</option>
+              <option value="enxuto">Enxuto — 1 bloco por tópico</option>
+            </select>
+          </div>
+          <div class="form-field">
+            <label for="goal-block-minutes">Tempo médio por bloco (min)</label>
+            <input id="goal-block-minutes" type="number" min="15" max="240" step="5" value="75" required>
+            <div class="hours-quick-chips" style="margin-top:6px;" aria-label="Atalhos de tempo por bloco">
+              <button type="button" class="chip chip-sm" data-goal-block-min="45">45 min</button>
+              <button type="button" class="chip chip-sm" data-goal-block-min="60">60 min</button>
+              <button type="button" class="chip chip-sm" data-goal-block-min="75">75 min</button>
+              <button type="button" class="chip chip-sm" data-goal-block-min="90">90 min</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="goal-reduce-confirm" class="goal-reduce-confirm hidden" role="alert">
+          <div class="goal-reduce-text">
+            <strong>Confirmação ao reduzir de Padrão (A/B/C) para Enxuto</strong>
+            <p id="goal-reduce-desc">Os lançamentos já registrados e a área protegida BX:CF nunca são apagados. Confirme para aplicar o modo Enxuto na planilha (remove apenas linhas B/C sem histórico).</p>
+          </div>
+          <label class="checkbox-field" for="goal-confirm-reduce-chk">
+            <input id="goal-confirm-reduce-chk" type="checkbox">
+            <span>Confirmo a redução para Enxuto preservando todo o histórico existente</span>
+          </label>
+        </div>
+
+        <div class="blocks-legend-card" id="goal-blocks-legend">
+          <div class="blocks-legend-head">
+            <div>
+              <strong>Legenda dos Blocos</strong>
+              <span class="field-hint">Referência rápida para organizar os ciclos de estudo</span>
+            </div>
+            <button type="button" class="btn btn-secondary btn-xs" id="btn-goal-create-legend">
+              Criar/Atualizar aba Legenda na planilha
+            </button>
+          </div>
+          <div class="blocks-legend-grid">
+            <div class="blocks-legend-item">
+              <span class="badge badge-info">Bloco A</span>
+              <span><strong>Núcleo:</strong> lei seca, conceitos centrais e recorte principal do tópico.</span>
+            </div>
+            <div class="blocks-legend-item">
+              <span class="badge badge-neutral">Bloco B</span>
+              <span><strong>Complemento:</strong> jurisprudência, súmulas, doutrina ou recorte extra.</span>
+            </div>
+            <div class="blocks-legend-item">
+              <span class="badge badge-warning">Bloco C</span>
+              <span><strong>Ajuste fino:</strong> questões mistas, pegadinhas, simulados e revisão de erros.</span>
+            </div>
+            <div class="blocks-legend-item">
+              <span class="badge badge-success">Enxuto</span>
+              <span><strong>1 bloco único consolidado:</strong> ideal para carga reduzida (ex.: 1h/dia) ou revisão rápida.</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="cycle-preview-bar goal-preview-grid" id="goal-preview-bar">
           <div>
-            <span class="preview-label">Data final</span>
-            <strong id="goal-preview-end">—</strong>
+            <span class="preview-label">Total estimado (C1)</span>
+            <strong id="goal-preview-blocks">—</strong>
           </div>
           <div>
-            <span class="preview-label">Ritmo necessário</span>
+            <span class="preview-label">Ritmo (bl/dia · bl/sem)</span>
             <strong id="goal-preview-pace">—</strong>
+          </div>
+          <div>
+            <span class="preview-label">Prazo &amp; Data final</span>
+            <strong id="goal-preview-end">—</strong>
           </div>
           <div>
             <span class="preview-label">Horas est. / disp.</span>
@@ -816,6 +892,121 @@
           </div>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- Modal: Cronômetro Pomodoro integrado ao Log de Horas -->
+  <div id="modal-pomodoro" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-pomodoro-title">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <div>
+          <h2 id="modal-pomodoro-title">Cronômetro Pomodoro</h2>
+          <p class="modal-subtitle">Cronômetro com precisão real (mesmo com tela bloqueada) e lançamento automático na aba "Log de Horas".</p>
+        </div>
+        <button class="btn btn-ghost btn-icon modal-close" type="button" data-close-modal="modal-pomodoro" aria-label="Fechar">✕</button>
+      </div>
+
+      <div class="modal-body">
+        <div id="pomo-unsaved-banner" class="pomo-unsaved-banner hidden" role="status">
+          <span id="pomo-unsaved-text">Sessão concluída!</span>
+          <div class="pomo-unsaved-actions">
+            <button type="button" class="btn btn-primary btn-xs" id="btn-pomo-save-unsaved">Salvar no Log de Horas</button>
+            <button type="button" class="btn btn-ghost btn-xs" id="btn-pomo-discard-unsaved">Descartar</button>
+          </div>
+        </div>
+
+        <div id="pomo-timer-stage" class="pomo-timer-stage">
+          <div class="pomo-phase-row">
+            <span id="pomo-phase-badge" class="badge badge-info">Foco</span>
+            <span id="pomo-studied-label" class="field-hint">Tempo focado: 0 min · Ciclos hoje: 0</span>
+          </div>
+
+          <div class="pomo-ring-wrap">
+            <svg class="pomo-ring-svg" viewBox="0 0 180 180" aria-hidden="true">
+              <circle class="pomo-ring-track" cx="90" cy="90" r="80"></circle>
+              <circle id="pomo-ring-progress" class="pomo-ring-progress" cx="90" cy="90" r="80" stroke-dasharray="502.65" stroke-dashoffset="0"></circle>
+            </svg>
+            <div class="pomo-ring-center">
+              <div id="pomo-time-display" class="pomo-time-display">25:00</div>
+              <div id="pomo-status-sub" class="pomo-status-sub">Pronto para iniciar</div>
+            </div>
+          </div>
+
+          <div class="pomo-presets-row" role="group" aria-label="Presets de duração Pomodoro">
+            <button type="button" class="chip is-active" data-pomo-preset="25-5">25/5</button>
+            <button type="button" class="chip" data-pomo-preset="50-10">50/10</button>
+            <button type="button" class="chip" data-pomo-preset="60-0">60/0</button>
+            <button type="button" class="chip" data-pomo-preset="custom">Personalizado</button>
+          </div>
+
+          <div id="pomo-custom-grid" class="form-grid-2 pomo-custom-grid hidden">
+            <div class="form-field">
+              <label for="pomo-custom-focus">Foco (min)</label>
+              <input id="pomo-custom-focus" type="number" min="1" max="240" step="1" value="30">
+            </div>
+            <div class="form-field">
+              <label for="pomo-custom-break">Pausa (min)</label>
+              <input id="pomo-custom-break" type="number" min="0" max="60" step="1" value="5">
+            </div>
+          </div>
+
+          <div class="pomo-controls-row">
+            <button type="button" class="btn btn-primary" id="btn-pomo-start">Iniciar</button>
+            <button type="button" class="btn btn-warning hidden" id="btn-pomo-pause">Pausar</button>
+            <button type="button" class="btn btn-primary hidden" id="btn-pomo-resume">Retomar</button>
+            <button type="button" class="btn btn-secondary" id="btn-pomo-reset">Zerar</button>
+            <button type="button" class="btn btn-secondary" id="btn-pomo-finish">Concluir e salvar tempo</button>
+          </div>
+        </div>
+
+        <div class="form-grid-2">
+          <div class="form-field">
+            <label for="pomo-materia">Matéria</label>
+            <select id="pomo-materia"></select>
+          </div>
+          <div class="form-field">
+            <label for="pomo-tipo">Tipo de estudo</label>
+            <select id="pomo-tipo"></select>
+          </div>
+        </div>
+
+        <div class="form-field hidden" id="pomo-materia-custom-wrap">
+          <label for="pomo-materia-custom">Nome da matéria</label>
+          <input id="pomo-materia-custom" type="text" placeholder="Ex.: Medicina Legal" maxlength="140">
+        </div>
+
+        <div class="form-field">
+          <label for="pomo-conteudo">Conteúdo trabalhado</label>
+          <input id="pomo-conteudo" type="text" placeholder="Ex.: Inquérito Policial · arts. 4º a 23 do CPP" maxlength="300">
+        </div>
+
+        <div class="pomo-options-row">
+          <label class="checkbox-field" for="pomo-auto-save">
+            <input id="pomo-auto-save" type="checkbox" checked>
+            <span>Salvar automaticamente no Log de Horas ao concluir o foco</span>
+          </label>
+          <label class="checkbox-field" for="pomo-sound-enabled">
+            <input id="pomo-sound-enabled" type="checkbox" checked>
+            <span>Aviso sonoro discreto</span>
+          </label>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Mini-barra flutuante compacta (exibida enquanto o Pomodoro estiver ativo com o modal fechado) -->
+  <div id="pomodoro-mini-bar" class="pomo-mini-bar hidden" role="region" aria-label="Cronômetro Pomodoro em andamento">
+    <div id="pomo-mini-open" class="pomo-mini-info" role="button" tabindex="0" title="Abrir painel do Pomodoro">
+      <span class="pomo-live-dot" aria-hidden="true"></span>
+      <span id="pomo-mini-time" class="pomo-mini-time">25:00</span>
+      <div class="pomo-mini-meta">
+        <span id="pomo-mini-phase" class="pomo-mini-phase">Foco</span>
+        <span id="pomo-mini-subject" class="pomo-mini-subject">Geral</span>
+      </div>
+    </div>
+    <div class="pomo-mini-actions">
+      <button type="button" class="btn btn-secondary btn-xs" id="btn-pomo-mini-toggle">Pausar</button>
+      <button type="button" class="btn btn-primary btn-xs" id="btn-pomo-mini-finish" title="Concluir e salvar tempo estudado">Salvar</button>
     </div>
   </div>
 

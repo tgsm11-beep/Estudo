@@ -265,9 +265,18 @@ export function setupModals(getState, actions) {
   const formGoal = document.getElementById('form-goal');
   const inpGoalStart = document.getElementById('goal-start-date');
   const inpGoalWeeks = document.getElementById('goal-target-weeks');
+  const chkGoalAutoWeeks = document.getElementById('goal-auto-weeks');
   const inpGoalDays = document.getElementById('goal-days-week');
   const inpGoalHours = document.getElementById('goal-hours-day');
   const inpGoalMinQ = document.getElementById('goal-min-question');
+  const selGoalStructure = document.getElementById('goal-structure-mode');
+  const inpGoalBlockMin = document.getElementById('goal-block-minutes');
+  const boxGoalReduceConfirm = document.getElementById('goal-reduce-confirm');
+  const txtGoalReduceDesc = document.getElementById('goal-reduce-desc');
+  const chkGoalConfirmReduce = document.getElementById('goal-confirm-reduce-chk');
+  const btnGoalCreateLegend = document.getElementById('btn-goal-create-legend');
+
+  let goalModalInitialStructure = 'completo';
 
   function readGoalForm() {
     return normalizeStudyGoal({
@@ -275,11 +284,15 @@ export function setupModals(getState, actions) {
       targetWeeks: inpGoalWeeks.value,
       daysPerWeek: inpGoalDays.value,
       hoursPerDay: inpGoalHours.value,
-      minutesPerQuestion: inpGoalMinQ.value
+      minutesPerQuestion: inpGoalMinQ.value,
+      structureMode: selGoalStructure?.value || 'completo',
+      blockMinutes: inpGoalBlockMin?.value || 75,
+      autoWeeks: Boolean(chkGoalAutoWeeks?.checked)
     });
   }
 
   const goalModalPresets = document.querySelectorAll('[data-goal-modal-preset]');
+  const goalBlockMinChips = document.querySelectorAll('[data-goal-block-min]');
 
   function syncGoalModalPresetChips(weeks) {
     const val = Number(weeks);
@@ -288,37 +301,148 @@ export function setupModals(getState, actions) {
     });
   }
 
+  function syncGoalBlockMinChips(mins) {
+    const val = Number(mins);
+    goalBlockMinChips.forEach((btn) => {
+      btn.classList.toggle('is-active', Number(btn.dataset.goalBlockMin) === val);
+    });
+  }
+
+  function needsReduceConfirmation(draft, preview) {
+    const hasSheetBC = (preview?.structure?.sheetBCTotal || 0) > 0;
+    return draft.structureMode === 'enxuto' && goalModalInitialStructure !== 'enxuto' && hasSheetBC;
+  }
+
   function updateGoalPreview() {
     const state = getState();
     const draft = readGoalForm();
-    syncGoalModalPresetChips(draft.targetWeeks);
     const preview = computeStudyGoal(state.analytics, draft, state.controle?.semFiltroMap);
-    document.getElementById('goal-preview-end').textContent = preview.timeline.endDateBR;
-    document.getElementById('goal-preview-pace').textContent =
-      `${preview.edital.topicosPorSemana.toFixed(1).replace('.', ',')} tóp/sem · ${preview.pace.blocksPerWeek.toFixed(1).replace('.', ',')} bl/sem`;
-    document.getElementById('goal-preview-hours').textContent =
-      `${Math.round(preview.pace.hoursNeeded)}h / ${Math.round(preview.pace.hoursAvailable)}h (${preview.feasibility.label})`;
+
+    if (chkGoalAutoWeeks?.checked && inpGoalWeeks) {
+      inpGoalWeeks.value = String(preview.goal.targetWeeks);
+      inpGoalWeeks.readOnly = true;
+    } else if (inpGoalWeeks) {
+      inpGoalWeeks.readOnly = false;
+    }
+
+    syncGoalModalPresetChips(preview.goal.targetWeeks);
+    syncGoalBlockMinChips(preview.goal.blockMinutes);
+
+    const showReduceConfirm = needsReduceConfirmation(draft, preview);
+    if (boxGoalReduceConfirm) {
+      boxGoalReduceConfirm.classList.toggle('hidden', !showReduceConfirm);
+      if (showReduceConfirm && txtGoalReduceDesc) {
+        const hist = preview.structure.sheetBCWithHistory;
+        const empty = preview.structure.sheetBCEmpty;
+        txtGoalReduceDesc.textContent =
+          `Sua planilha possui ${preview.structure.sheetBCTotal} bloco(s) B/C (${hist} com histórico preservado e ${empty} sem lançamentos). Nenhum lançamento existente nem a área BX:CF serão alterados.`;
+      }
+    }
+
+    const blocksEl = document.getElementById('goal-preview-blocks');
+    if (blocksEl) {
+      const modeTag = preview.goal.structureMode === 'enxuto' ? 'Enxuto' : 'A/B/C';
+      blocksEl.textContent = `${preview.counts.totalBlocks} blocos (${modeTag}) · ${preview.counts.remainingBlocks} rest.`;
+    }
+    const paceEl = document.getElementById('goal-preview-pace');
+    if (paceEl) {
+      paceEl.textContent =
+        `${preview.pace.blocksPerStudyDay.toFixed(2).replace('.', ',')} bl/dia · ${preview.pace.blocksPerWeek.toFixed(1).replace('.', ',')} bl/sem`;
+    }
+    const endEl = document.getElementById('goal-preview-end');
+    if (endEl) {
+      endEl.textContent = `${preview.goal.targetWeeks} sem. · ${preview.timeline.endDateBR}`;
+    }
+    const hoursEl = document.getElementById('goal-preview-hours');
+    if (hoursEl) {
+      hoursEl.textContent =
+        `${Math.round(preview.pace.hoursNeeded)}h / ${Math.round(preview.pace.hoursAvailable)}h (${preview.feasibility.label})`;
+    }
+
+    return { draft, preview };
   }
 
   goalModalPresets.forEach((btn) => {
     btn.addEventListener('click', () => {
       const w = Number(btn.dataset.goalModalPreset);
       if (Number.isFinite(w) && inpGoalWeeks) {
+        if (chkGoalAutoWeeks) chkGoalAutoWeeks.checked = false;
+        inpGoalWeeks.readOnly = false;
         inpGoalWeeks.value = String(w);
         updateGoalPreview();
       }
     });
   });
 
-  [inpGoalStart, inpGoalWeeks, inpGoalDays, inpGoalHours, inpGoalMinQ].forEach((el) => {
+  goalBlockMinChips.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const mins = Number(btn.dataset.goalBlockMin);
+      if (Number.isFinite(mins) && inpGoalBlockMin) {
+        inpGoalBlockMin.value = String(mins);
+        updateGoalPreview();
+      }
+    });
+  });
+
+  [
+    inpGoalStart,
+    inpGoalWeeks,
+    chkGoalAutoWeeks,
+    inpGoalDays,
+    inpGoalHours,
+    inpGoalMinQ,
+    selGoalStructure,
+    inpGoalBlockMin
+  ].forEach((el) => {
     el?.addEventListener('input', updateGoalPreview);
     el?.addEventListener('change', updateGoalPreview);
   });
 
-  formGoal?.addEventListener('submit', (e) => {
+  btnGoalCreateLegend?.addEventListener('click', async () => {
+    const prevText = btnGoalCreateLegend.textContent;
+    btnGoalCreateLegend.disabled = true;
+    btnGoalCreateLegend.textContent = 'Atualizando planilha…';
+    try {
+      await actions.createBlocksLegendSheet();
+    } finally {
+      btnGoalCreateLegend.disabled = false;
+      btnGoalCreateLegend.textContent = prevText;
+    }
+  });
+
+  formGoal?.addEventListener('submit', async (e) => {
     e.preventDefault();
-    actions.saveGoal(readGoalForm());
-    closeModal('modal-goal');
+    const { draft, preview } = updateGoalPreview();
+    const requireConfirm = needsReduceConfirmation(draft, preview);
+    if (requireConfirm && !chkGoalConfirmReduce?.checked) {
+      actions.toast(
+        'Marque a caixa de confirmação para reduzir de Padrão (A/B/C) para Enxuto preservando seu histórico.',
+        'warning'
+      );
+      chkGoalConfirmReduce?.focus();
+      return;
+    }
+
+    const submitBtn = document.getElementById('btn-goal-submit');
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Salvando…';
+    }
+    try {
+      await actions.saveGoal(
+        { ...draft, targetWeeks: preview.goal.targetWeeks },
+        {
+          confirmReduce: Boolean(chkGoalConfirmReduce?.checked),
+          previousStructureMode: goalModalInitialStructure
+        }
+      );
+      closeModal('modal-goal');
+    } finally {
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = 'Salvar Meta';
+      }
+    }
   });
 
   document.getElementById('btn-goal-reset')?.addEventListener('click', () => {
@@ -1617,11 +1741,16 @@ export function setupModals(getState, actions) {
 
     openGoalModal() {
       const g = normalizeStudyGoal(window.ESTUDO_CONFIG?.studyGoal);
+      goalModalInitialStructure = g.structureMode;
       inpGoalStart.value = g.startDate;
       inpGoalWeeks.value = g.targetWeeks;
+      if (chkGoalAutoWeeks) chkGoalAutoWeeks.checked = Boolean(g.autoWeeks);
       inpGoalDays.value = g.daysPerWeek;
       inpGoalHours.value = g.hoursPerDay;
       inpGoalMinQ.value = g.minutesPerQuestion;
+      if (selGoalStructure) selGoalStructure.value = g.structureMode;
+      if (inpGoalBlockMin) inpGoalBlockMin.value = String(g.blockMinutes);
+      if (chkGoalConfirmReduce) chkGoalConfirmReduce.checked = false;
       updateGoalPreview();
       openModal('modal-goal');
       setTimeout(() => inpGoalWeeks.focus(), 60);
@@ -1686,6 +1815,12 @@ export function setupModals(getState, actions) {
       sylAddingTopicFor = null;
       renderSyllabusConfirmBox();
 
+      const preferredBlocks =
+        window.ESTUDO_CONFIG?.studyGoal?.structureMode === 'enxuto' ? 'single' : 'abc';
+      const sylNewBlocks = document.getElementById('syl-new-blocks');
+      if (sylNewBlocks) sylNewBlocks.value = preferredBlocks;
+      if (sylBatchBlocks) sylBatchBlocks.value = preferredBlocks;
+
       if (sylBatchText && !sylBatchText.value) {
         const draft = loadSyllabusDraft(window.ESTUDO_CONFIG?.id);
         if (draft) sylBatchText.value = draft;
@@ -1698,6 +1833,12 @@ export function setupModals(getState, actions) {
     },
 
     refreshSyllabusModal() {
+      const preferredBlocks =
+        window.ESTUDO_CONFIG?.studyGoal?.structureMode === 'enxuto' ? 'single' : 'abc';
+      const sylNewBlocks = document.getElementById('syl-new-blocks');
+      if (sylNewBlocks) sylNewBlocks.value = preferredBlocks;
+      if (sylBatchBlocks) sylBatchBlocks.value = preferredBlocks;
+
       const modal = document.getElementById('modal-syllabus');
       if (!modal || modal.classList.contains('hidden')) return;
       renderSyllabusConfirmBox();

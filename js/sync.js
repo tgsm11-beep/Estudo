@@ -1030,6 +1030,95 @@ export async function callSyllabusAction(action, extraPayload, config, settings)
   return data;
 }
 
+/**
+ * Envia a configuração de estrutura da planilha (`setSheetStructure`: `enxuto` | `completo` e `blockMinutes`)
+ * via POST text/plain para o Apps Script v6 (ou proxy /api/write).
+ */
+export async function postSheetStructure(extraPayload, config, settings) {
+  const payload = {
+    action: 'setSheetStructure',
+    profileId: config.id || '',
+    studentToken: config.studentToken || '',
+    spreadsheetId: config.spreadsheetId,
+    sheetName: config.sheetName || 'Registro de Questões',
+    secret: settings?.secret || '',
+    ...extraPayload
+  };
+
+  const scriptUrl = (settings?.appsScriptUrl || '').trim();
+  const targetUrl = scriptUrl || `${config.apiBase || '/api'}/write`;
+
+  const res = await fetch(targetUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    redirect: 'follow',
+    body: JSON.stringify(payload)
+  });
+
+  const rawText = await res.text();
+  let data = {};
+  try {
+    data = JSON.parse(rawText);
+  } catch {
+    throw new Error(
+      res.ok
+        ? 'O Apps Script não retornou JSON válido. Verifique se a versão v6 do Code.gs está implantada.'
+        : `Erro HTTP ${res.status} ao salvar estrutura da planilha.`
+    );
+  }
+
+  if (data.ok === false && data.code === 'CONFIRM_REDUCE') {
+    return data;
+  }
+
+  if (!res.ok || data.ok === false) {
+    const err = new Error(data.error || `Erro HTTP ${res.status} ao salvar estrutura da planilha.`);
+    err.code = data.code || '';
+    throw err;
+  }
+  return data;
+}
+
+/**
+ * Solicita a criação/atualização da aba "Legenda_Blocos" e nota curta na aba "Início" via Apps Script v6.
+ */
+export async function postCreateBlocksLegend(config, settings) {
+  const payload = {
+    action: 'createBlocksLegendSheet',
+    profileId: config.id || '',
+    studentToken: config.studentToken || '',
+    spreadsheetId: config.spreadsheetId,
+    secret: settings?.secret || ''
+  };
+
+  const scriptUrl = (settings?.appsScriptUrl || '').trim();
+  const targetUrl = scriptUrl || `${config.apiBase || '/api'}/write`;
+
+  const res = await fetch(targetUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    redirect: 'follow',
+    body: JSON.stringify(payload)
+  });
+
+  const rawText = await res.text();
+  let data = {};
+  try {
+    data = JSON.parse(rawText);
+  } catch {
+    throw new Error(
+      res.ok
+        ? 'O Apps Script não retornou JSON válido. Atualize o Code.gs para a versão v6.'
+        : `Erro HTTP ${res.status} ao criar aba Legenda_Blocos.`
+    );
+  }
+
+  if (!res.ok || data.ok === false) {
+    throw new Error(data.error || `Erro HTTP ${res.status} ao criar aba Legenda_Blocos.`);
+  }
+  return data;
+}
+
 export function downloadFile(filename, content, mimeType) {
   const blob = new Blob([content], { type: mimeType });
   const url = URL.createObjectURL(blob);

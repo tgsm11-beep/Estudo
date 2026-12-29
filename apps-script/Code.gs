@@ -22,6 +22,7 @@ var DEFAULT_SHEET_NAME = 'Registro de Questões';
 var ACCESS_SHEET_NAME = 'Acessos'; // Aba opcional com colunas: studentToken, studentName, allowedProfiles, spreadsheetId
 var HOURS_LOG_SHEET_NAME = 'Log de Horas';
 var HOURS_LOG_HEADERS = ['Data', 'Matéria', 'Conteúdo Trabalhado', 'Tipo', 'Minutos', 'Horas', 'Observação', 'CriadoEm'];
+var BLOCKS_LEGEND_SHEET_NAME = 'Legenda_Blocos';
 
 var CYCLE_BLOCKS = [
   { num: 1,  startCol: 5  }, // F..K (escreve F..I, preserva J=Total e K=Apr.%)
@@ -104,9 +105,18 @@ function doGet(e) {
     var dir = loadAccessDirectory_(masterSs);
     return jsonResponse({
       ok: true,
-      service: 'Painel de Estudo (Apps Script v5)',
+      service: 'Painel de Estudo (Apps Script v6)',
       authRequired: dir.authConfigured,
-      features: ['write', 'email_schedule', 'create_spreadsheet', 'student_auth', 'hours_log', 'syllabus_editor'],
+      features: [
+        'write',
+        'email_schedule',
+        'create_spreadsheet',
+        'student_auth',
+        'hours_log',
+        'syllabus_editor',
+        'sheet_structure',
+        'blocks_legend'
+      ],
       timestamp: new Date().toISOString()
     });
   } catch (err) {
@@ -230,13 +240,30 @@ function doPost(e) {
       return jsonResponse(syncSyllabus_(ss, payload));
     }
 
+    if (action === 'setSheetStructure') {
+      return jsonResponse(setSheetStructure_(ss, payload));
+    }
+
+    if (action === 'createBlocksLegendSheet' || action === 'upsertBlocksLegend') {
+      return jsonResponse(createBlocksLegendSheet_(ss, payload));
+    }
+
     if (action === 'ping') {
       return jsonResponse({
         ok: true,
         spreadsheetTitle: ss.getName(),
         authActive: auth.authActive,
         student: auth.entry ? formatStudentPayload_(auth.entry) : null,
-        features: ['write', 'email_schedule', 'create_spreadsheet', 'student_auth', 'hours_log', 'syllabus_editor'],
+        features: [
+          'write',
+          'email_schedule',
+          'create_spreadsheet',
+          'student_auth',
+          'hours_log',
+          'syllabus_editor',
+          'sheet_structure',
+          'blocks_legend'
+        ],
         message: 'Conexão verificada com sucesso!'
       });
     }
@@ -2164,6 +2191,336 @@ function syncSyllabus_(ss, payload) {
     result.parsedSubjects = parsed.subjectsCount;
     result.parsedTopics = parsed.items.length;
     return result;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/* ============================================================================
+   Estrutura da Planilha (setSheetStructure) & Aba Legenda_Blocos
+   - Usa LockService para evitar conflito de gravação simultânea
+   - NUNCA apaga lançamentos existentes (F:BV) nem toca na área protegida BX:CF
+   ============================================================================ */
+
+function setSheetStructure_(ss, payload) {
+  payload = payload || {};
+  var rawMode = String(payload.structureMode || payload.mode || '').trim().toLowerCase();
+  var structureMode = rawMode === 'enxuto' || rawMode === 'single' ? 'enxuto' : 'completo';
+  var rawMin = Number(payload.blockMinutes != null ? payload.blockMinutes : payload.minutesPerBlock);
+  var blockMinutes = !isNaN(rawMin) && rawMin > 0 ? Math.max(15, Math.min(240, Math.round(rawMin))) : 75;
+  var confirmReduce = Boolean(payload.confirmReduce);
+  var applyToSheet = payload.applyToSheet !== false;
+  var sheetName = String(payload.sheetName || DEFAULT_SHEET_NAME).trim();
+
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    var sheet = ss.getSheetByName(sheetName);
+    if (!sheet) {
+      return { ok: false, error: 'Aba não encontrada: ' + sheetName };
+    }
+
+    var scan = scanRegistroRows_(sheet);
+    var clearedEmptyBC = 0;
+    var preservedWithHistory = 0;
+    var addedBlocks = 0;
+
+    if (structureMode === 'enxuto' && applyToSheet) {
+      var bcRows = [];
+      var bcWithHistory = [];
+      var bcEmpty = [];
+      for (var i = 0; i < scan.rowsMeta.length; i++) {
+        var r = scan.rowsMeta[i];
+        if (!r.isDataRow) continue;
+        if (r.bloco === 'B' || r.bloco === 'C') {
+          bcRows.push(r);
+          if (r.hasHistory) bcWithHistory.push(r);
+          else bcEmpty.push(r);
+        }
+      }
+
+      if (bcRows.length > 0 && !confirmReduce) {
+        return {
+          ok: false,
+          code: 'CONFIRM_REDUCE',
+          bcTotal: bcRows.length,
+          bcWithHistory: bcWithHistory.length,
+          bcEmpty: bcEmpty.length,
+          error:
+            'A planilha possui ' +
+            bcRows.length +
+            ' bloco(s) B/C (' +
+            bcWithHistory.length +
+            ' com histórico preservado e ' +
+            bcEmpty.length +
+            ' sem lançamentos). Confirme para aplicar o modo Enxuto sem apagar histórico nem alterar BX:CF.'
+        };
+      }
+
+      preservedWithHistory = bcWithHistory.length;
+
+      // Limpa SOMENTE B:D das linhas B/C sem lançamentos — NUNCA chama deleteRow() e NUNCA toca BX:CF
+      var emptyRowSet = {};
+      for (var eIdx = 0; eIdx < bcEmpty.length; eIdx++) {
+        emptyRowSet[bcEmpty[eIdx].rowNumber] = bcEmpty[eIdx];
+      }
+
+      for (var k = 0; k < bcEmpty.length; k++) {
+        var er = bcEmpty[k];
+        if (er.matCell) {
+          for (var s = 0; s < scan.rowsMeta.length; s++) {
+            var cand = scan.rowsMeta[s];
+            if (cand.subjectKey === er.subjectKey && cand.isDataRow && !emptyRowSet[cand.rowNumber]) {
+              if (!cand.matCell) sheet.getRange(cand.rowNumber, 2).setValue(er.matCell);
+              break;
+            }
+          }
+        }
+        if (er.fltCell) {
+          for (var t = 0; t < scan.rowsMeta.length; t++) {
+            var candT = scan.rowsMeta[t];
+            if (
+              candT.subjectKey === er.subjectKey &&
+              candT.topicKey === er.topicKey &&
+              candT.isDataRow &&
+              !emptyRowSet[candT.rowNumber]
+            ) {
+              if (!candT.fltCell) sheet.getRange(candT.rowNumber, 3).setValue(er.fltCell);
+              break;
+            }
+          }
+        }
+        sheet.getRange(er.rowNumber, 2, 1, 3).clearContent();
+        clearedEmptyBC++;
+      }
+    } else if (structureMode === 'completo' && applyToSheet) {
+      // Para tópicos que possuem apenas Bloco A, adiciona Blocos B e C faltantes sem mexer em BX:CF
+      var topicOrder = [];
+      var topicMap = {};
+      for (var j = 0; j < scan.rowsMeta.length; j++) {
+        var rowM = scan.rowsMeta[j];
+        if (!rowM.isDataRow) continue;
+        var tk = rowM.subjectKey + '::' + rowM.topicKey;
+        if (!topicMap[tk]) {
+          topicMap[tk] = {
+            subjectRaw: rowM.subjectRaw,
+            topicRaw: rowM.topicRaw,
+            blocks: {}
+          };
+          topicOrder.push(tk);
+        }
+        if (rowM.bloco) topicMap[tk].blocks[rowM.bloco] = true;
+      }
+
+      var rowsToAppend = [];
+      for (var ti = 0; ti < topicOrder.length; ti++) {
+        var info = topicMap[topicOrder[ti]];
+        var missing = [];
+        if (!info.blocks.B) missing.push('B');
+        if (!info.blocks.C) missing.push('C');
+        for (var mi = 0; mi < missing.length; mi++) {
+          rowsToAppend.push([
+            mi === 0 ? info.subjectRaw : '',
+            mi === 0 ? info.topicRaw : '',
+            'Bloco ' + missing[mi]
+          ]);
+          addedBlocks++;
+        }
+      }
+
+      if (rowsToAppend.length > 0) {
+        var startRow = Math.max(5, scan.lastContentRow + 1);
+        var neededRows = startRow + rowsToAppend.length - 1;
+        if (sheet.getMaxRows() < neededRows) {
+          sheet.insertRowsAfter(sheet.getMaxRows(), neededRows - sheet.getMaxRows());
+        }
+        sheet.getRange(startRow, 2, rowsToAppend.length, 3).setValues(rowsToAppend);
+        ensureCycleFormulasForRows_(sheet, startRow, rowsToAppend.length);
+      }
+    }
+
+    var props = PropertiesService.getScriptProperties();
+    props.setProperty(
+      'SHEET_STRUCTURE_' + ss.getId(),
+      JSON.stringify({
+        structureMode: structureMode,
+        blockMinutes: blockMinutes,
+        updatedAt: new Date().toISOString()
+      })
+    );
+
+    SpreadsheetApp.flush();
+    return {
+      ok: true,
+      structureMode: structureMode,
+      blockMinutes: blockMinutes,
+      clearedEmptyBC: clearedEmptyBC,
+      preservedWithHistory: preservedWithHistory,
+      addedBlocks: addedBlocks,
+      message:
+        structureMode === 'enxuto'
+          ? 'Estrutura Enxuto salva (' +
+            blockMinutes +
+            ' min/bloco). ' +
+            (clearedEmptyBC > 0 ? clearedEmptyBC + ' linha(s) B/C vazias limpas; ' : '') +
+            preservedWithHistory +
+            ' bloco(s) com histórico preservado(s).'
+          : 'Estrutura Padrão (A/B/C) salva (' +
+            blockMinutes +
+            ' min/bloco).' +
+            (addedBlocks > 0 ? ' ' + addedBlocks + ' bloco(s) B/C adicionado(s).' : '')
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function createBlocksLegendSheet_(ss, payload) {
+  payload = payload || {};
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    var sheet = ss.getSheetByName(BLOCKS_LEGEND_SHEET_NAME);
+    var created = false;
+    if (!sheet) {
+      sheet = ss.insertSheet(BLOCKS_LEGEND_SHEET_NAME);
+      created = true;
+    }
+
+    var rows = [
+      ['Legenda dos Blocos de Estudo — Referência Rápida', '', '', ''],
+      ['Bloco', 'Papel no Estudo', 'O que Lançar', 'Quando Usar'],
+      [
+        'Bloco A',
+        'Núcleo / lei seca, conceitos centrais e recorte principal do tópico.',
+        'Questões essenciais do núcleo teórico e literalidade legal.',
+        'Primeiro contato com o tópico no Ciclo 1.'
+      ],
+      [
+        'Bloco B',
+        'Complemento / jurisprudência, súmulas, doutrina ou recorte extra.',
+        'Questões de julgados (STF/STJ/TST), súmulas e aprofundamento.',
+        'Consolidação intermediária após concluir o núcleo.'
+      ],
+      [
+        'Bloco C',
+        'Ajuste fino / questões mistas, pegadinhas, simulados e revisão de erros.',
+        'Baterias mistas, exceções, pegadinhas de banca e caderno de erros.',
+        'Reta final, revisão de alto rendimento e fechamento de lacunas.'
+      ],
+      [
+        'Enxuto',
+        '1 bloco único consolidado (ideal para carga reduzida, ex.: 1h/dia, ou revisão rápida).',
+        'Todas as questões do tópico reunidas em um único bloco por ciclo.',
+        'Rotina enxuta (1h/dia), pós-edital curto ou revisão acelerada.'
+      ],
+      [
+        'Atualizado em: ' + Utilities.formatDate(new Date(), 'America/Sao_Paulo', 'dd/MM/yyyy HH:mm'),
+        '',
+        '',
+        ''
+      ]
+    ];
+
+    sheet.getRange(1, 1, rows.length, 4).breakApart();
+    sheet.getRange(1, 1, rows.length, 4).setValues(rows);
+
+    // Estilização limpa e legível
+    sheet.getRange(1, 1, 1, 4).merge()
+      .setBackground('#1B4D3E')
+      .setFontColor('#FFFFFF')
+      .setFontWeight('bold')
+      .setFontSize(12)
+      .setVerticalAlignment('middle');
+    sheet.setRowHeight(1, 34);
+
+    sheet.getRange(2, 1, 1, 4)
+      .setBackground('#EAF3EF')
+      .setFontColor('#0F172A')
+      .setFontWeight('bold')
+      .setVerticalAlignment('middle');
+    sheet.setRowHeight(2, 28);
+
+    sheet.getRange(3, 1, 4, 4)
+      .setWrap(true)
+      .setVerticalAlignment('middle')
+      .setBorder(true, true, true, true, true, true, '#CBD5E1', SpreadsheetApp.BorderStyle.SOLID);
+    sheet.getRange(3, 1, 4, 1).setFontWeight('bold');
+    sheet.getRange(3, 1).setBackground('#EFF6FF');
+    sheet.getRange(4, 1).setBackground('#F1F5F9');
+    sheet.getRange(5, 1).setBackground('#FEF3C7');
+    sheet.getRange(6, 1).setBackground('#ECFDF5');
+    for (var rH = 3; rH <= 6; rH++) {
+      sheet.setRowHeight(rH, 44);
+    }
+
+    sheet.getRange(7, 1, 1, 4).merge().setFontColor('#64748B').setFontStyle('italic').setFontSize(9);
+    sheet.setFrozenRows(2);
+    sheet.setColumnWidth(1, 130);
+    sheet.setColumnWidth(2, 340);
+    sheet.setColumnWidth(3, 320);
+    sheet.setColumnWidth(4, 300);
+
+    // Adiciona nota curta de referência no topo da aba "Início" se ainda não existir (sem sobrescrever nada)
+    var inicioNoteAdded = false;
+    var inicioSheet = ss.getSheetByName('Início');
+    if (inicioSheet) {
+      var checkRows = Math.min(18, Math.max(6, inicioSheet.getLastRow() || 6));
+      var checkCols = Math.min(10, Math.max(6, inicioSheet.getLastColumn() || 6));
+      var topVals = inicioSheet.getRange(1, 1, checkRows, checkCols).getDisplayValues();
+      var alreadyHasRef = false;
+      for (var ri = 0; ri < topVals.length; ri++) {
+        for (var ci = 0; ci < topVals[ri].length; ci++) {
+          var txt = String(topVals[ri][ci] || '');
+          if (txt.indexOf('Legenda_Blocos') !== -1 || txt.indexOf('Legenda dos Blocos') !== -1) {
+            alreadyHasRef = true;
+            break;
+          }
+        }
+        if (alreadyHasRef) break;
+      }
+
+      if (!alreadyHasRef) {
+        var noteText =
+          'Referência dos blocos: consulte a aba "Legenda_Blocos" (Bloco A = Núcleo/Lei Seca · Bloco B = Jurisprudência/Complemento · Bloco C = Ajuste Fino/Revisão · Enxuto = 1 bloco único).';
+        // Procura primeira célula livre no topo (linhas 1 a 3, colunas B a H) ou usa a primeira linha livre abaixo
+        var targetCell = null;
+        for (var rr = 0; rr < Math.min(3, topVals.length) && !targetCell; rr++) {
+          var rowEmpty = true;
+          for (var cc = 0; cc < topVals[rr].length; cc++) {
+            if (String(topVals[rr][cc] || '').trim() !== '') {
+              rowEmpty = false;
+              break;
+            }
+          }
+          if (rowEmpty) {
+            targetCell = inicioSheet.getRange(rr + 1, 2);
+          }
+        }
+        if (!targetCell) {
+          var nextFreeRow = Math.max(2, (inicioSheet.getLastRow() || 1) + 2);
+          targetCell = inicioSheet.getRange(nextFreeRow, 2);
+        }
+        targetCell
+          .setValue(noteText)
+          .setFontColor('#1B4D3E')
+          .setFontStyle('italic')
+          .setFontSize(9);
+        inicioNoteAdded = true;
+      }
+    }
+
+    SpreadsheetApp.flush();
+    return {
+      ok: true,
+      sheetName: BLOCKS_LEGEND_SHEET_NAME,
+      sheetGid: sheet.getSheetId(),
+      created: created,
+      inicioNoteAdded: inicioNoteAdded,
+      message:
+        (created ? 'Aba "Legenda_Blocos" criada com sucesso!' : 'Aba "Legenda_Blocos" atualizada com sucesso!') +
+        (inicioNoteAdded ? ' Referência curta adicionada na aba "Início".' : '')
+    };
   } finally {
     lock.releaseLock();
   }
