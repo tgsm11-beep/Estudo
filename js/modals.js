@@ -938,6 +938,7 @@ export function setupModals(getState, actions) {
       await actions.deleteSyllabusItem({
         targetType: target.targetType,
         materia: target.materiaRaw || target.materia,
+        sigla: target.sigla || '',
         topico: target.topico,
         onlyEmpty: true,
         force: false
@@ -953,6 +954,7 @@ export function setupModals(getState, actions) {
       await actions.deleteSyllabusItem({
         targetType: target.targetType,
         materia: target.materiaRaw || target.materia,
+        sigla: target.sigla || '',
         topico: target.topico,
         force: true,
         onlyEmpty: false
@@ -1186,6 +1188,7 @@ export function setupModals(getState, actions) {
           targetType: 'materia',
           materia: subj.materia,
           materiaRaw: subj.materiaRaw,
+          sigla: subj.sigla || '',
           topico: '',
           blocksWithHistory: subj.blocksWithHistory,
           totalBlocks: subj.totalBlocks
@@ -1202,6 +1205,7 @@ export function setupModals(getState, actions) {
           targetType: 'topico',
           materia: subj.materia,
           materiaRaw: subj.materiaRaw,
+          sigla: subj.sigla || '',
           topico: btn.dataset.topicName,
           blocksWithHistory: Number(btn.dataset.hist || 0),
           totalBlocks: Number(btn.dataset.total || 0)
@@ -1263,6 +1267,7 @@ export function setupModals(getState, actions) {
           await actions.renameSyllabusItem({
             targetType: 'materia',
             oldMateria: subj.materiaRaw || subj.materia,
+            oldSigla: subj.sigla || '',
             newMateria,
             newSigla
           });
@@ -1290,6 +1295,7 @@ export function setupModals(getState, actions) {
           await actions.renameSyllabusItem({
             targetType: 'topico',
             materia: subj.materiaRaw || subj.materia,
+            sigla: subj.sigla || '',
             oldTopico,
             newTopico
           });
@@ -1471,6 +1477,12 @@ export function setupModals(getState, actions) {
       renderSyllabusVisualList();
       updateSyllabusBatchPreview();
     }
+  });
+
+  document.getElementById('btn-syl-discard-pending')?.addEventListener('click', () => {
+    actions.discardPendingSyllabusOps();
+    renderSyllabusVisualList();
+    updateSyllabusBatchPreview();
   });
 
   // =========================================================================

@@ -981,6 +981,17 @@ export function removePendingSyllabusOp(id, profileId = getActiveProfileId()) {
   );
 }
 
+export function clearPendingSyllabusOps(profileId = getActiveProfileId()) {
+  return savePendingSyllabusOps([], profileId);
+}
+
+export function isSyllabusNotFoundError(err) {
+  if (!err) return false;
+  if (err.code === 'NOT_FOUND') return true;
+  const msg = String(err.message || err || '');
+  return /(item\s+n[aã]o\s+encontrad[oa]|nenhum\s+item\s+correspondente\s+encontrad[oa])/i.test(msg);
+}
+
 export function loadSyllabusDraft(profileId = getActiveProfileId()) {
   try {
     return localStorage.getItem(syllabusDraftKey(profileId)) || '';
@@ -1030,7 +1041,7 @@ export async function callSyllabusAction(action, extraPayload, config, settings)
   } catch {
     throw new Error(
       res.ok
-        ? 'O Apps Script não retornou JSON válido. Verifique se a versão v5 do Code.gs está implantada.'
+        ? 'O Apps Script não retornou JSON válido. Verifique se a versão v6 do Code.gs está implantada.'
         : `Erro HTTP ${res.status} ao atualizar edital.`
     );
   }
@@ -1041,8 +1052,15 @@ export async function callSyllabusAction(action, extraPayload, config, settings)
   }
 
   if (!res.ok || data.ok === false) {
-    const err = new Error(data.error || `Erro HTTP ${res.status} ao atualizar edital.`);
-    err.code = data.code || '';
+    const msg = data.error || `Erro HTTP ${res.status} ao atualizar edital.`;
+    const err = new Error(msg);
+    err.code =
+      data.code ||
+      (/(item\s+n[aã]o\s+encontrad[oa]|nenhum\s+item\s+correspondente\s+encontrad[oa])/i.test(msg)
+        ? 'NOT_FOUND'
+        : '');
+    err.isAppError = data.ok === false;
+    err.httpStatus = res.status;
     throw err;
   }
   return data;

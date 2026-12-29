@@ -508,7 +508,10 @@
       <div class="modal-body">
         <div id="syl-pending-banner" class="info-banner hidden">
           <span id="syl-pending-label">Há alterações salvas localmente aguardando sincronização.</span>
-          <button type="button" class="btn btn-warning btn-xs" id="btn-syl-sync-pending">Sincronizar pendentes</button>
+          <div class="syl-pending-actions">
+            <button type="button" class="btn btn-warning btn-xs" id="btn-syl-sync-pending">Sincronizar pendentes</button>
+            <button type="button" class="btn btn-danger-ghost btn-xs" id="btn-syl-discard-pending">Descartar pendentes</button>
+          </div>
         </div>
 
         <div id="syl-confirm-box" class="syl-confirm-box hidden" role="alert"></div>

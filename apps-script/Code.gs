@@ -1587,9 +1587,26 @@ function deleteHoursLogEntry_(ss, payload) {
    - Protegido por LockService contra gravação simultânea
    ============================================================================ */
 
+function extractSubjectSigla_(str) {
+  var s = String(str || '').trim();
+  if (!s) return '';
+  var bracket = s.match(/\[\s*([A-Za-z0-9/]{1,8})\s*\]\s*$/);
+  if (bracket) return bracket[1].toUpperCase();
+  var paren = s.match(/\(\s*([A-Za-z0-9/]{1,8})\s*\)\s*$/);
+  if (paren) return paren[1].toUpperCase();
+  var prefix = s.match(/^([A-Z0-9/]{2,8})\s*[-–—:]\s+.+/);
+  if (prefix) return prefix[1].toUpperCase();
+  if (/^[A-Z0-9/]{2,8}$/.test(s)) return s.toUpperCase();
+  return '';
+}
+
 function normalizeSubjectKey_(str) {
-  var cleaned = String(str || '').replace(/\s*\[[A-Za-z0-9/]{1,8}\]\s*$/, '').trim();
-  return normalizeSheetKey_(cleaned);
+  var cleaned = String(str || '')
+    .replace(/\s*[\[\(]\s*[A-Za-z0-9/]{1,8}\s*[\]\)]\s*$/, '')
+    .replace(/^[A-Z0-9/]{2,8}\s*[-–—:]\s+/, '')
+    .replace(/[:;.\s]+$/, '')
+    .trim();
+  return normalizeSheetKey_(cleaned || str);
 }
 
 function normalizeTopicKey_(str) {
@@ -1669,6 +1686,7 @@ function scanRegistroRows_(sheet) {
   var lastSubjectKey = '';
   var currentMateriaRaw = '';
   var currentSubjectKey = '';
+  var currentSubjectSigla = '';
   var currentTopicoRaw = '';
   var currentTopicKey = '';
   var currentTopicCore = '';
@@ -1687,6 +1705,7 @@ function scanRegistroRows_(sheet) {
     if (matCell) {
       currentMateriaRaw = matCell.replace(/\s+/g, ' ').trim();
       currentSubjectKey = normalizeSubjectKey_(currentMateriaRaw);
+      currentSubjectSigla = extractSubjectSigla_(currentMateriaRaw);
       currentTopicoRaw = '';
       currentTopicKey = '';
       currentTopicCore = '';
@@ -1720,6 +1739,7 @@ function scanRegistroRows_(sheet) {
       blkCell: blkCell,
       subjectRaw: currentMateriaRaw,
       subjectKey: currentSubjectKey,
+      subjectSigla: currentSubjectSigla,
       topicRaw: currentTopicoRaw,
       topicKey: currentTopicKey,
       topicCore: currentTopicCore,
@@ -1907,6 +1927,23 @@ function addSyllabusItems_(ss, payload) {
   }
 }
 
+function findMatchingSubjectRows_(rowsMeta, matKey, sigla) {
+  var exact = [];
+  for (var i = 0; i < rowsMeta.length; i++) {
+    if (rowsMeta[i].subjectKey === matKey) exact.push(rowsMeta[i]);
+  }
+  if (exact.length > 0 || !sigla) return exact;
+  var cleanSigla = String(sigla || '').trim().toUpperCase();
+  if (!cleanSigla) return exact;
+  var bySigla = [];
+  for (var j = 0; j < rowsMeta.length; j++) {
+    if (rowsMeta[j].subjectSigla && rowsMeta[j].subjectSigla === cleanSigla) {
+      bySigla.push(rowsMeta[j]);
+    }
+  }
+  return bySigla;
+}
+
 function renameSyllabusItem_(ss, payload) {
   payload = payload || {};
   var targetType = String(payload.targetType || '').trim().toLowerCase();
@@ -1927,6 +1964,7 @@ function renameSyllabusItem_(ss, payload) {
 
     if (targetType === 'materia') {
       var oldMat = String(payload.oldMateria || payload.materia || '').trim();
+      var oldSigla = String(payload.oldSigla || payload.sigla || extractSubjectSigla_(oldMat)).trim().toUpperCase();
       var newMat = String(payload.newMateria || '').trim().slice(0, 140);
       var newSigla = String(payload.newSigla || '').trim().toUpperCase().slice(0, 8);
       if (!oldMat || !newMat) {
@@ -1934,16 +1972,18 @@ function renameSyllabusItem_(ss, payload) {
       }
       var oldKey = normalizeSubjectKey_(oldMat);
       var formattedMat = formatSubjectCell_(newMat, newSigla);
+      var matRows = findMatchingSubjectRows_(scan.rowsMeta, oldKey, oldSigla);
 
-      for (var i = 0; i < scan.rowsMeta.length; i++) {
-        var rm = scan.rowsMeta[i];
-        if (rm.matCell && normalizeSubjectKey_(rm.matCell) === oldKey) {
+      for (var i = 0; i < matRows.length; i++) {
+        var rm = matRows[i];
+        if (rm.matCell) {
           sheet.getRange(rm.rowNumber, 2).setValue(formattedMat);
           updatedRows++;
         }
       }
     } else {
       var matRef = String(payload.materia || payload.oldMateria || '').trim();
+      var matSigla = String(payload.sigla || extractSubjectSigla_(matRef)).trim().toUpperCase();
       var oldTop = String(payload.oldTopico || payload.topico || '').trim();
       var newTop = String(payload.newTopico || '').trim().slice(0, 260);
       if (!matRef || !oldTop || !newTop) {
@@ -1951,18 +1991,36 @@ function renameSyllabusItem_(ss, payload) {
       }
       var matKey = normalizeSubjectKey_(matRef);
       var oldTopKey = normalizeTopicKey_(oldTop);
+      var oldTopCore = stripFiltroPrefix_(oldTopKey);
+      var subjRows = findMatchingSubjectRows_(scan.rowsMeta, matKey, matSigla);
 
-      for (var j = 0; j < scan.rowsMeta.length; j++) {
-        var rt = scan.rowsMeta[j];
-        if (rt.subjectKey === matKey && rt.fltCell && normalizeTopicKey_(rt.fltCell) === oldTopKey) {
-          sheet.getRange(rt.rowNumber, 3).setValue(newTop);
-          updatedRows++;
+      var matchedTopicRows = [];
+      for (var j = 0; j < subjRows.length; j++) {
+        var rt = subjRows[j];
+        if (rt.fltCell && normalizeTopicKey_(rt.fltCell) === oldTopKey) {
+          matchedTopicRows.push(rt);
         }
+      }
+      if (matchedTopicRows.length === 0 && oldTopCore) {
+        for (var j2 = 0; j2 < subjRows.length; j2++) {
+          var rt2 = subjRows[j2];
+          if (rt2.fltCell && stripFiltroPrefix_(normalizeTopicKey_(rt2.fltCell)) === oldTopCore) {
+            matchedTopicRows.push(rt2);
+          }
+        }
+      }
+      for (var j3 = 0; j3 < matchedTopicRows.length; j3++) {
+        sheet.getRange(matchedTopicRows[j3].rowNumber, 3).setValue(newTop);
+        updatedRows++;
       }
     }
 
     if (updatedRows === 0) {
-      return { ok: false, error: 'Nenhum item correspondente encontrado em "' + sheetName + '".' };
+      return {
+        ok: false,
+        code: 'NOT_FOUND',
+        error: 'Nenhum item correspondente encontrado em "' + sheetName + '".'
+      };
     }
 
     SpreadsheetApp.flush();
@@ -1992,6 +2050,7 @@ function deleteSyllabusItem_(ss, payload) {
   payload = payload || {};
   var targetType = String(payload.targetType || '').trim().toLowerCase();
   var materia = String(payload.materia || '').trim();
+  var sigla = String(payload.sigla || extractSubjectSigla_(materia)).trim().toUpperCase();
   var topico = String(payload.topico || '').trim();
   var force = Boolean(payload.force);
   var onlyEmpty = Boolean(payload.onlyEmpty);
@@ -2013,20 +2072,34 @@ function deleteSyllabusItem_(ss, payload) {
     var scan = scanRegistroRows_(sheet);
     var matKey = normalizeSubjectKey_(materia);
     var topKey = targetType === 'topico' ? normalizeTopicKey_(topico) : '';
+    var topCore = targetType === 'topico' ? stripFiltroPrefix_(topKey) : '';
+    var subjRows = findMatchingSubjectRows_(scan.rowsMeta, matKey, sigla);
 
     var matching = [];
-    for (var i = 0; i < scan.rowsMeta.length; i++) {
-      var r = scan.rowsMeta[i];
-      if (r.subjectKey !== matKey) continue;
-      if (targetType === 'materia') {
+    if (targetType === 'materia') {
+      for (var i = 0; i < subjRows.length; i++) {
+        var r = subjRows[i];
         if (r.isSubjectHeaderOnly || r.isDataRow) matching.push(r);
-      } else {
-        if (r.isDataRow && r.topicKey === topKey) matching.push(r);
+      }
+    } else {
+      for (var i2 = 0; i2 < subjRows.length; i2++) {
+        var r2 = subjRows[i2];
+        if (r2.isDataRow && r2.topicKey === topKey) matching.push(r2);
+      }
+      if (matching.length === 0 && topCore) {
+        for (var i3 = 0; i3 < subjRows.length; i3++) {
+          var r3 = subjRows[i3];
+          if (r3.isDataRow && r3.topicCore === topCore) matching.push(r3);
+        }
       }
     }
 
     if (matching.length === 0) {
-      return { ok: false, error: 'Item não encontrado em "' + sheetName + '".' };
+      return {
+        ok: false,
+        code: 'NOT_FOUND',
+        error: 'Item não encontrado em "' + sheetName + '".'
+      };
     }
 
     var withHistory = matching.filter(function (m) { return m.hasHistory; });
@@ -2067,12 +2140,23 @@ function deleteSyllabusItem_(ss, payload) {
           break;
         }
       }
-      if (removedMatHeader) {
-        for (var sIdx = 0; sIdx < scan.rowsMeta.length; sIdx++) {
-          var cand = scan.rowsMeta[sIdx];
-          if (cand.subjectKey === matKey && !toRemoveSet[cand.rowNumber] && cand.isDataRow) {
-            if (!cand.matCell) sheet.getRange(cand.rowNumber, 2).setValue(removedMatHeader);
-            break;
+      var remainingSubjData = [];
+      for (var sIdx = 0; sIdx < subjRows.length; sIdx++) {
+        var cand = subjRows[sIdx];
+        if (!toRemoveSet[cand.rowNumber] && cand.isDataRow) {
+          remainingSubjData.push(cand);
+        }
+      }
+      if (removedMatHeader && remainingSubjData.length > 0) {
+        if (!remainingSubjData[0].matCell) {
+          sheet.getRange(remainingSubjData[0].rowNumber, 2).setValue(removedMatHeader);
+        }
+      }
+      // Se nenhum tópico da matéria restará, limpa também eventuais cabeçalhos órfãos dessa matéria
+      if (remainingSubjData.length === 0) {
+        for (var hIdx = 0; hIdx < subjRows.length; hIdx++) {
+          if (subjRows[hIdx].isSubjectHeaderOnly) {
+            toRemoveSet[subjRows[hIdx].rowNumber] = subjRows[hIdx];
           }
         }
       }

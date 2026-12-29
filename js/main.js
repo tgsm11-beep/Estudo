@@ -19,6 +19,7 @@ import {
   authenticateStudentToken,
   callSyllabusAction,
   clearAllPendingOps,
+  clearPendingSyllabusOps,
   clearStudentSession,
   configureRemoteEmail,
   createRemoteSpreadsheet,
@@ -28,6 +29,7 @@ import {
   fetchAllSheetTabs,
   fetchRemoteHoursLog,
   isBuiltinProfile,
+  isSyllabusNotFoundError,
   loadEmailPrefs,
   loadExtendedPlanSessions,
   loadHoursLogLocal,
@@ -583,6 +585,19 @@ const actions = {
       toast(res.message || successFallback, 'success');
       return { ...res, ok: true, syncedRemote: true };
     } catch (err) {
+      if (err && err.isAppError) {
+        if (action === 'deleteSyllabusItem' && isSyllabusNotFoundError(err)) {
+          await loadData({ silent: true }).catch(() => {});
+          modals?.refreshSyllabusModal();
+          toast('Este item já não existia na planilha — lista atualizada.', 'info');
+          return { ok: true, syncedRemote: true, alreadyRemoved: true };
+        }
+        toast(
+          err instanceof Error ? err.message : 'A planilha recusou esta alteração do edital.',
+          'danger'
+        );
+        return { ok: false, syncedRemote: false, error: err instanceof Error ? err.message : String(err) };
+      }
       state.pendingSyllabusOps = enqueuePendingSyllabusOp({ action, payload, label }, config.id);
       recomputeAndRender();
       toast(
@@ -641,6 +656,7 @@ const actions = {
     }
 
     let synced = 0;
+    let reconciled = 0;
     for (const op of ops) {
       try {
         const res = await callSyllabusAction(op.action, op.payload, config, state.settings);
@@ -651,6 +667,15 @@ const actions = {
         state.pendingSyllabusOps = removePendingSyllabusOp(op.id, config.id);
         synced += 1;
       } catch (err) {
+        if (
+          (op.action === 'deleteSyllabusItem' || op.action === 'renameSyllabusItem') &&
+          isSyllabusNotFoundError(err)
+        ) {
+          // Item já removido/alterado na planilha: reconcilia e segue para as demais pendências
+          state.pendingSyllabusOps = removePendingSyllabusOp(op.id, config.id);
+          reconciled += 1;
+          continue;
+        }
         toast(
           `Erro ao sincronizar edital (${synced}/${ops.length}): ${err instanceof Error ? err.message : 'falha'}`,
           'danger'
@@ -659,11 +684,36 @@ const actions = {
       }
     }
 
-    if (synced > 0) {
+    if (synced > 0 || reconciled > 0) {
       await loadData({ silent: false }).catch(() => {});
+      recomputeAndRender();
       modals?.refreshSyllabusModal();
-      toast(`${synced} alteração(ões) do edital sincronizada(s) com a planilha!`, 'success');
+      if (synced > 0 && reconciled > 0) {
+        toast(
+          `${synced} alteração(ões) sincronizada(s) e ${reconciled} pendência(s) obsoleta(s) limpa(s)!`,
+          'success'
+        );
+      } else if (synced > 0) {
+        toast(`${synced} alteração(ões) do edital sincronizada(s) com a planilha!`, 'success');
+      } else {
+        toast(
+          `${reconciled} pendência(s) obsoleta(s) limpa(s) — o edital já está em sincronia com a planilha.`,
+          'info'
+        );
+      }
     }
+  },
+
+  discardPendingSyllabusOps() {
+    const count = (state.pendingSyllabusOps || []).length;
+    if (count === 0) return;
+    state.pendingSyllabusOps = clearPendingSyllabusOps(config.id);
+    recomputeAndRender();
+    modals?.refreshSyllabusModal();
+    toast(
+      `${count} alteração(ões) local(is) do edital descartada(s). Exibindo o estado real da planilha.`,
+      'info'
+    );
   },
 
   openCreatePlanModal() {
