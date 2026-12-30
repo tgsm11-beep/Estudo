@@ -193,10 +193,29 @@ export function renderCycleEvolutionChart(activeCycles) {
 
 /**
  * Ranking horizontal empilhado por matéria (clicável para filtrar o Registro de Questões).
+ * Suporta ordenação por incidência em prova (P1 -> P2 -> P3) ou ordem padrão/desempenho.
  */
-export function renderSubjectBars(subjectsSummary) {
-  const ordered = [...subjectsSummary].sort((a, b) => {
-    if (a.total === 0 && b.total === 0) return 0;
+export function renderSubjectBars(subjectsSummary, options = {}) {
+  const sortMode = options?.sortMode === 'weighted' ? 'weighted' : 'edital';
+  const resolvePrio = typeof options?.resolvePriority === 'function' ? options.resolvePriority : null;
+
+  const enriched = [...subjectsSummary].map((s, idx) => {
+    const prio = resolvePrio ? resolvePrio(s) : null;
+    return {
+      ...s,
+      _origIdx: idx,
+      _prioCode: prio?.code || '',
+      _prioWeight: prio?.weight || 3,
+      _prioTone: prio?.tone || 'neutral'
+    };
+  });
+
+  const ordered = enriched.sort((a, b) => {
+    if (sortMode === 'weighted') {
+      if (b._prioWeight !== a._prioWeight) return b._prioWeight - a._prioWeight;
+      return a._origIdx - b._origIdx;
+    }
+    if (a.total === 0 && b.total === 0) return a._origIdx - b._origIdx;
     if (a.total === 0) return 1;
     if (b.total === 0) return -1;
     return (b.aproveitamento ?? 0) - (a.aproveitamento ?? 0);
@@ -211,11 +230,15 @@ export function renderSubjectBars(subjectsSummary) {
           const doubtW = total > 0 ? (s.duvidas / total) * 100 : 0;
           const errW = total > 0 ? (s.erros / total) * 100 : 0;
           const tone = pctTone(s.aproveitamento);
+          const prioBadge = s._prioCode
+            ? `<span class="prio-pill is-${s._prioCode.toLowerCase()}" title="Prioridade de incidência: ${s._prioCode}">${s._prioCode}</span>`
+            : '';
 
           return `
             <div class="subject-bar-row" data-jump-subject="${s.sigla}" role="button" tabindex="0"
                  title="Clique para filtrar ${s.materia} no Registro de Questões">
               <div class="subject-bar-label">
+                ${prioBadge}
                 <span class="sigla-tag">${s.sigla}</span>
                 <span class="subject-bar-name">${s.materia}</span>
               </div>

@@ -84,8 +84,9 @@ export function renderMetaView(container, state, actions) {
     return;
   }
 
-  const { goal, edital, timeline, counts, pace, feasibility, bySubject, weeklySchedule } = goalData;
+  const { goal, edital, timeline, counts, pace, feasibility, bySubject, weeklySchedule, priorityCoverage, newStudyFocusSummary } = goalData;
   const isEnxuto = goal.structureMode === 'enxuto';
+  const sortMode = state.sortMode === 'weighted' ? 'weighted' : 'edital';
   const pdfMap = state.pdfChecklist || {};
   const overloadFixes = buildOverloadQuickFixes(goal, pace, feasibility);
 
@@ -125,10 +126,12 @@ export function renderMetaView(container, state, actions) {
   const subjectRowsHtml = bySubject
     .map((s) => {
       const doneTone = s.remainingBlocks === 0 ? 'success' : s.pctDone >= 50 ? 'info' : 'neutral';
+      const prioCode = s.priorityCode || 'P2';
       return `
         <tr>
           <td>
-            <div style="display:flex;align-items:center;gap:8px;">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <span class="prio-pill is-${prioCode.toLowerCase()}" title="Prioridade de incidência: ${prioCode}">${prioCode}</span>
               <span class="sigla-tag">${escapeHtml(s.sigla)}</span>
               <button type="button" class="link-btn" data-meta-subject="${escapeHtml(s.sigla)}">${escapeHtml(s.materia)}</button>
             </div>
@@ -172,9 +175,18 @@ export function renderMetaView(container, state, actions) {
                         structureMode: goal.structureMode
                       });
                       const pdfProg = computePdfCheckProgress(pdfRec);
+                      const prioCode = b.priorityCode || 'P2';
+                      const originPill =
+                        b.origin === 'novo'
+                          ? '<span class="origin-pill is-novo">NOVO</span>'
+                          : b.isCommonReview
+                            ? '<span class="origin-pill is-review">REV COMUM</span>'
+                            : '';
                       return `
                         <div class="goal-block-row">
                           <div class="goal-block-info">
+                            <span class="prio-pill is-${prioCode.toLowerCase()}" title="Prioridade ${prioCode}">${prioCode}</span>
+                            ${originPill}
                             <span class="sigla-tag">${escapeHtml(b.sigla)}</span>
                             ${isEnxuto ? '' : `<span class="badge badge-neutral">Bloco ${escapeHtml(b.bloco)}</span>`}
                             <span class="goal-block-title">${escapeHtml(b.filtro)}</span>
@@ -226,7 +238,7 @@ export function renderMetaView(container, state, actions) {
             `;
           })
           .join('')
-      : `<div class="empty-state"><h3>Todos os blocos já foram iniciados</h3><p>Excelente! Foque agora nos ciclos de revisão e nos filtros com dúvidas.</p></div>`;
+      : `<div class="empty-state"><h3>${newStudyFocusSummary?.active ? 'Nenhum tópico NOVO pendente' : 'Todos os blocos já foram iniciados'}</h3><p>${newStudyFocusSummary?.active ? 'Todos os itens exclusivos do novo edital e revisões comuns fracas foram concluídos ou não há itens marcados como NOVO.' : 'Excelente! Foque agora nos ciclos de revisão e nos filtros com dúvidas.'}</p></div>`;
 
   const quickFixBarHtml =
     overloadFixes.length > 0
@@ -251,6 +263,72 @@ export function renderMetaView(container, state, actions) {
       `
       : '';
 
+  const priorityCoverageCardHtml = priorityCoverage?.tiers?.length
+    ? `
+      <section class="card priority-tier-card">
+        <div class="card-header" style="margin-bottom:12px;">
+          <div>
+            <h3 class="card-title">Cobertura por Faixa de Incidência (P1 · P2 · P3)</h3>
+            <p class="card-caption">Priorize disciplinas de maior peso em prova antes de temas acessórios · configure em "Gerenciar Edital / Matérias"</p>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+            <button type="button" class="btn btn-ghost btn-xs" id="btn-apply-delegado-preset-meta" title="Aplicar preset de incidência para Delegado (sem apagar lançamentos)">
+              🎯 Preset Delegado
+            </button>
+            <button type="button" class="btn btn-secondary btn-xs" id="btn-open-compare-card">
+              ⇄ Comparar Editais
+            </button>
+          </div>
+        </div>
+        <div class="priority-tier-grid">
+          ${priorityCoverage.tiers
+            .map((t) => {
+              const pct = Math.min(100, Math.max(0, t.pctConcluido || 0));
+              const aprTxt =
+                t.aproveitamento !== null ? `${fmtDec(t.aproveitamento)}% acerto` : 'Sem questões';
+              return `
+                <div class="priority-tier-box is-${t.code.toLowerCase()}">
+                  <div class="priority-tier-head">
+                    <span class="prio-pill is-${t.code.toLowerCase()}">${escapeHtml(t.code)}</span>
+                    <strong>${escapeHtml(t.label)}</strong>
+                    <span class="badge badge-neutral">Peso ${t.weight}</span>
+                  </div>
+                  <div class="priority-tier-metric mono">
+                    <strong>${t.studiedTopics}/${t.totalTopics}</strong>
+                    <span>tópicos (${fmtDec(t.pctConcluido)}%)</span>
+                  </div>
+                  <div class="goal-bar-track" style="height:8px;">
+                    <div class="goal-bar-fill is-tier-${t.code.toLowerCase()}" style="width:${pct.toFixed(1)}%"></div>
+                  </div>
+                  <div class="priority-tier-foot">
+                    <span>Faltam <strong>${t.remainingBlocks}</strong> ${isEnxuto ? 'tóp.' : 'bl.'} (${fmtDec(t.estimatedHours)}h)</span>
+                    <span>${escapeHtml(aprTxt)}</span>
+                  </div>
+                </div>
+              `;
+            })
+            .join('')}
+        </div>
+      </section>
+    `
+    : '';
+
+  const newFocusBannerHtml = newStudyFocusSummary?.active
+    ? `
+      <div class="new-study-focus-banner" role="region" aria-label="Plano filtrado para Estudo Novo">
+        <div>
+          <strong>⚡ Modo Estudo Novo ativo (${escapeHtml(newStudyFocusSummary.label)})</strong>
+          <span>
+            Cronograma filtrado para <strong>${newStudyFocusSummary.newBlocksCount}</strong> ${isEnxuto ? 'tópico(s)' : 'bloco(s)'} exclusivos <code>NOVO</code>
+            ${newStudyFocusSummary.weakReviewCount > 0 ? ` + <strong>${newStudyFocusSummary.weakReviewCount}</strong> revisão(ões) de tópicos comuns abaixo de 85%` : ''}
+            (~${fmtDec(newStudyFocusSummary.estimatedHours)}h estimadas).
+          </span>
+        </div>
+        <button type="button" class="btn btn-secondary btn-xs" id="btn-clear-new-study-focus">Mostrar edital completo</button>
+      </div>
+    `
+    : '';
+
   container.innerHTML = `
     <div class="section-header">
       <div>
@@ -259,6 +337,9 @@ export function renderMetaView(container, state, actions) {
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
         <div class="chip-row" style="margin:0;">${presetChipsHtml}</div>
+        <button class="btn btn-secondary btn-sm" type="button" id="btn-open-compare-meta">
+          ⇄ Comparar Editais
+        </button>
         <button class="btn btn-secondary btn-sm" type="button" id="btn-open-ai-meta">
           ✨ IA Cronograma
         </button>
@@ -279,6 +360,8 @@ export function renderMetaView(container, state, actions) {
         </button>
       </div>
     </div>
+
+    ${newFocusBannerHtml}
 
     <div class="kpi-grid">
       <article class="kpi-card">
@@ -319,6 +402,8 @@ export function renderMetaView(container, state, actions) {
         </div>
       </article>
     </div>
+
+    ${priorityCoverageCardHtml}
 
     ${renderHoursComparisonCard(state, goalData)}
 
@@ -375,7 +460,11 @@ export function renderMetaView(container, state, actions) {
         <div class="card-header">
           <div>
             <h3 class="card-title">Cobertura por Matéria</h3>
-            <p class="card-caption">Tópicos iniciados e blocos pendentes no Ciclo 1 (exclui células SEM FILTRO)</p>
+            <p class="card-caption">Tópicos iniciados e blocos pendentes no Ciclo 1 · ${sortMode === 'weighted' ? 'Prioridade P1→P3' : 'Volume pendente'}</p>
+          </div>
+          <div class="sort-toggle-group" role="group" aria-label="Ordenação de cobertura">
+            <button type="button" class="sort-toggle-btn ${sortMode === 'weighted' ? 'is-active' : ''}" data-set-sort-mode="weighted">Incidência</button>
+            <button type="button" class="sort-toggle-btn ${sortMode !== 'weighted' ? 'is-active' : ''}" data-set-sort-mode="edital">Edital</button>
           </div>
         </div>
         <div class="table-wrap">
@@ -400,7 +489,11 @@ export function renderMetaView(container, state, actions) {
         <div class="card-header">
           <div>
             <h3 class="card-title">Cronograma Semanal Sugerido</h3>
-            <p class="card-caption">Intercalação automática dos ${counts.remainingBlocks} ${isEnxuto ? 'tópicos' : 'blocos'} restantes · lance questões, horas ou confira o PDF direto da semana</p>
+            <p class="card-caption">${sortMode === 'weighted' ? 'Intercalação ponderada por incidência (P1 → P2 → P3)' : `Intercalação automática dos ${counts.remainingBlocks} ${isEnxuto ? 'tópicos' : 'blocos'} restantes`}</p>
+          </div>
+          <div class="sort-toggle-group" role="group" aria-label="Ordenação do cronograma semanal">
+            <button type="button" class="sort-toggle-btn ${sortMode === 'weighted' ? 'is-active' : ''}" data-set-sort-mode="weighted">Maior incidência</button>
+            <button type="button" class="sort-toggle-btn ${sortMode !== 'weighted' ? 'is-active' : ''}" data-set-sort-mode="edital">Ordem do edital</button>
           </div>
         </div>
         <div class="goal-schedule-list">
@@ -409,6 +502,34 @@ export function renderMetaView(container, state, actions) {
       </section>
     </div>
   `;
+
+  container.querySelector('#btn-open-compare-meta')?.addEventListener('click', () => {
+    actions.openCompareEditaisModal();
+  });
+
+  container.querySelector('#btn-open-compare-card')?.addEventListener('click', () => {
+    actions.openCompareEditaisModal();
+  });
+
+  container.querySelector('#btn-apply-delegado-preset-meta')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      await actions.applyDelegadoPriorityPreset();
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  container.querySelector('#btn-clear-new-study-focus')?.addEventListener('click', () => {
+    actions.clearNewStudyFocus();
+  });
+
+  container.querySelectorAll('[data-set-sort-mode]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      actions.setSortMode(btn.dataset.setSortMode);
+    });
+  });
 
   container.querySelector('#btn-open-ai-meta')?.addEventListener('click', () => {
     actions.openAiScheduleModal();

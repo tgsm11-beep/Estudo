@@ -1,4 +1,10 @@
 import { MAX_GOAL_WEEKS, formatDateBRFromMs, parseISODateUTC } from './goal.js';
+import {
+  extractPriorityAndOriginMarkers,
+  getPriorityInfo,
+  normalizePriority,
+  priorityToWeight
+} from './priority.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -21,16 +27,25 @@ export function formatMinutesHHMM(mins) {
 
 /**
  * Converte texto editável no formato:
- *   # Língua Portuguesa [LPO]
- *   - Compreensão e interpretação de textos
+ *   # Direito Penal [DP] (P1)
+ *   - Teoria do crime [alta]
  *   - Ortografia oficial
  * em lista estruturada de matérias e tópicos.
  */
 export function subjectsToEditorText(subjects) {
   return (subjects || [])
     .map((s) => {
-      const head = `# ${s.materia}${s.sigla ? ` [${s.sigla}]` : ''}`;
-      const body = (s.topics || []).map((t) => `- ${t}`).join('\n');
+      const prioTag = s.priority && s.priority !== 'media' ? ` (${getPriorityInfo(s.priority).code})` : '';
+      const head = `# ${s.materia}${s.sigla ? ` [${s.sigla}]` : ''}${prioTag}`;
+      const topicMeta = Array.isArray(s.topicMeta) ? s.topicMeta : [];
+      const body = (s.topics || [])
+        .map((t, idx) => {
+          const tm = topicMeta[idx];
+          const tPrio = tm?.priority && tm.priority !== s.priority ? ` [${tm.priority}]` : '';
+          const tOrig = tm?.origin === 'novo' ? ' (Novo)' : '';
+          return `- ${t}${tPrio}${tOrig}`;
+        })
+        .join('\n');
       return `${head}\n${body}`;
     })
     .join('\n\n');
@@ -70,23 +85,53 @@ export function editorTextToSubjects(text) {
   for (const line of lines) {
     if (line.startsWith('#')) {
       const rawHead = line.replace(/^#+\s*/, '').trim();
-      const m = rawHead.match(/^(.+?)\s*\[([A-Za-z0-9/]{1,8})\]\s*$/);
-      const materia = (m ? m[1] : rawHead).trim() || 'Geral';
+      const extracted = extractPriorityAndOriginMarkers(rawHead);
+      const cleanHead = extracted.cleanText;
+      const m = cleanHead.match(/^(.+?)\s*\[([A-Za-z0-9/]{1,8})\]\s*$/);
+      const materia = (m ? m[1] : cleanHead).trim() || 'Geral';
       const explicitSigla = m ? m[2].toUpperCase() : null;
       const sigla = explicitSigla || buildSigla(materia);
       if (explicitSigla) usedSiglas.add(explicitSigla);
-      current = { sigla, materia, group: 'Específicas', topics: [] };
+      const priority = extracted.priority ? normalizePriority(extracted.priority) : null;
+      current = {
+        sigla,
+        materia,
+        group: 'Específicas',
+        priority,
+        weight: priority ? priorityToWeight(priority) : null,
+        origin: extracted.origin || '',
+        topics: [],
+        topicMeta: []
+      };
       subjects.push(current);
       continue;
     }
 
-    const topic = line.replace(/^[-•*]\s*/, '').trim();
+    const rawTopic = line.replace(/^[-•*]\s*/, '').trim();
+    if (!rawTopic) continue;
+    const extracted = extractPriorityAndOriginMarkers(rawTopic);
+    const topic = extracted.cleanText || rawTopic;
     if (!topic) continue;
     if (!current) {
-      current = { sigla: buildSigla('Conteúdo Geral'), materia: 'Conteúdo Geral', group: 'Específicas', topics: [] };
+      current = {
+        sigla: buildSigla('Conteúdo Geral'),
+        materia: 'Conteúdo Geral',
+        group: 'Específicas',
+        priority: null,
+        weight: null,
+        origin: '',
+        topics: [],
+        topicMeta: []
+      };
       subjects.push(current);
     }
+    const effPriority = extracted.priority || current.priority || null;
     current.topics.push(topic);
+    current.topicMeta.push({
+      priority: effPriority ? normalizePriority(effPriority) : null,
+      weight: effPriority ? priorityToWeight(effPriority) : null,
+      origin: extracted.origin || current.origin || ''
+    });
   }
 
   return subjects.filter((s) => s.topics.length > 0);
@@ -208,17 +253,52 @@ export function computeSyllabusDiff(rawText, existingItems = [], blocksMode = 'a
 
   const toAdd = [];
   const duplicates = [];
+  const metaEntries = [];
 
   for (const subj of parsedSubjects) {
     const sk = normalizeSyllabusSubjectKey(subj.materia);
-    for (const topico of subj.topics || []) {
+    if (subj.priority || subj.origin) {
+      metaEntries.push({
+        type: 'subject',
+        sigla: subj.sigla,
+        materia: subj.materia,
+        priority: subj.priority || undefined,
+        weight: subj.weight || undefined,
+        origin: subj.origin || ''
+      });
+    }
+    const topics = subj.topics || [];
+    const topicMeta = subj.topicMeta || [];
+    for (let idx = 0; idx < topics.length; idx++) {
+      const topico = topics[idx];
+      const tm = topicMeta[idx] || {};
+      const effPriority = tm.priority || subj.priority || null;
+      const effOrigin = tm.origin || subj.origin || '';
       const tk = normalizeSyllabusTopicKey(topico);
       const tck = stripSyllabusFiltroPrefix(tk) || tk;
       const fullKey = `${sk}::${tk}`;
       const coreKey = `${sk}::${tck}`;
 
+      if (effPriority || effOrigin) {
+        metaEntries.push({
+          type: 'topic',
+          sigla: subj.sigla,
+          materia: subj.materia,
+          topico,
+          priority: effPriority || undefined,
+          weight: effPriority ? priorityToWeight(effPriority) : undefined,
+          origin: effOrigin
+        });
+      }
+
       if (seenFull.has(fullKey) || seenCore.has(coreKey)) {
-        duplicates.push({ materia: subj.materia, sigla: subj.sigla, topico });
+        duplicates.push({
+          materia: subj.materia,
+          sigla: subj.sigla,
+          topico,
+          priority: effPriority || 'media',
+          origin: effOrigin
+        });
         continue;
       }
 
@@ -230,7 +310,10 @@ export function computeSyllabusDiff(rawText, existingItems = [], blocksMode = 'a
         materia: subj.materia,
         sigla: subj.sigla,
         topico,
-        blocos: blocks
+        blocos: blocks,
+        priority: effPriority || 'media',
+        weight: effPriority ? priorityToWeight(effPriority) : 3,
+        origin: effOrigin
       });
     }
   }
@@ -242,7 +325,8 @@ export function computeSyllabusDiff(rawText, existingItems = [], blocksMode = 'a
     addedBlocksCount: toAdd.length * blocks.length,
     blocksPerTopic: blocks.length,
     toAdd,
-    duplicates
+    duplicates,
+    metaEntries
   };
 }
 

@@ -8,6 +8,7 @@ import {
 } from './charts.js';
 import { formatMinutesHM } from './parser.js';
 import { computePdfCheckProgress, findPdfCheckRecord } from './pdf-checklist.js';
+import { resolveSubjectMeta } from './priority.js';
 
 function escapeHtml(str) {
   return String(str ?? '')
@@ -27,6 +28,7 @@ function renderCurrentWeekQuickCard(state, isEnxuto) {
   const structureMode = state.goal?.goal?.structureMode || (isEnxuto ? 'enxuto' : 'completo');
   const rawItemsByRow = new Map((state.analytics?.rawEnrichedItems || []).map((it) => [it.rowNumber, it]));
   const visibleBlocks = currentWeek.blocks.slice(0, 5);
+  const sortMode = state.sortMode === 'weighted' ? 'weighted' : 'edital';
 
   const rowsHtml = visibleBlocks
     .map((b) => {
@@ -39,9 +41,18 @@ function renderCurrentWeekQuickCard(state, isEnxuto) {
         structureMode
       });
       const pdfProg = computePdfCheckProgress(pdfRec);
+      const prioCode = b.priorityCode || 'P2';
+      const originPill =
+        b.origin === 'novo'
+          ? '<span class="origin-pill is-novo">NOVO</span>'
+          : b.isCommonReview
+            ? '<span class="origin-pill is-review">REV</span>'
+            : '';
       return `
         <div class="quick-week-row">
           <div class="quick-week-info">
+            <span class="prio-pill is-${prioCode.toLowerCase()}" title="Prioridade de incidência ${prioCode}">${prioCode}</span>
+            ${originPill}
             <span class="sigla-tag">${escapeHtml(b.sigla)}</span>
             ${isEnxuto ? '' : `<span class="badge badge-neutral">Bloco ${escapeHtml(b.bloco)}</span>`}
             <span class="quick-week-topic">${escapeHtml(b.filtro)}</span>
@@ -77,10 +88,14 @@ function renderCurrentWeekQuickCard(state, isEnxuto) {
     <section class="card quick-week-card">
       <div class="card-header">
         <div>
-          <h3 class="card-title">Foco da ${escapeHtml(currentWeek.label)} (${escapeHtml(currentWeek.dateRange)})</h3>
-          <p class="card-caption">Lançamento rápido já pré-preenchido para os tópicos previstos desta semana (${currentWeek.blocks.length} ${isEnxuto ? 'tópico' : 'bloco'}${currentWeek.blocks.length === 1 ? '' : 's'} · ~${String(currentWeek.estimatedHours.toFixed(1)).replace('.', ',')}h)</p>
+          <h3 class="card-title">Foco da ${escapeHtml(currentWeek.label)} (${escapeHtml(currentWeek.dateRange)}) ${state.goal?.newStudyFocusSummary?.active ? '<span class="origin-pill is-novo">ESTUDO NOVO</span>' : ''}</h3>
+          <p class="card-caption">Lançamento rápido já pré-preenchido · ${sortMode === 'weighted' ? 'Ordenado por maior incidência (P1→P3)' : 'Ordem do edital'} (${currentWeek.blocks.length} ${isEnxuto ? 'tópico' : 'bloco'}${currentWeek.blocks.length === 1 ? '' : 's'} · ~${String(currentWeek.estimatedHours.toFixed(1)).replace('.', ',')}h)</p>
         </div>
-        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+          <div class="sort-toggle-group" role="group" aria-label="Ordenação por incidência">
+            <button type="button" class="sort-toggle-btn ${sortMode === 'weighted' ? 'is-active' : ''}" data-set-sort-mode="weighted">Maior incidência</button>
+            <button type="button" class="sort-toggle-btn ${sortMode === 'edital' ? 'is-active' : ''}" data-set-sort-mode="edital">Ordem do edital</button>
+          </div>
           <button class="btn btn-ghost btn-xs" type="button" data-open-ai-schedule>✨ IA Cronograma</button>
           <button class="btn btn-secondary btn-xs" type="button" data-go-tab="meta">Ver semana completa →</button>
         </div>
@@ -236,6 +251,9 @@ export function renderDashboard(container, state, actions) {
         </p>
       </div>
       <div style="display:flex; gap:8px; flex-wrap:wrap;">
+        <button class="btn btn-secondary btn-sm" type="button" data-open-compare-editais>
+          ⇄ Comparar Editais
+        </button>
         <button class="btn btn-secondary btn-sm" type="button" data-open-ai-schedule>
           ✨ IA Cronograma
         </button>
@@ -351,10 +369,17 @@ export function renderDashboard(container, state, actions) {
         <div class="card-header">
           <div>
             <h3 class="card-title">Desempenho por Matéria</h3>
-            <p class="card-caption">Clique em qualquer disciplina para abrir seus filtros no Registro de Questões</p>
+            <p class="card-caption">Clique em qualquer disciplina para abrir seus filtros · ${state.sortMode === 'weighted' ? 'Ordenado por incidência (P1 → P3)' : 'Ordenado por aproveitamento / edital'}</p>
+          </div>
+          <div class="sort-toggle-group" role="group" aria-label="Ordenação de matérias">
+            <button type="button" class="sort-toggle-btn ${state.sortMode === 'weighted' ? 'is-active' : ''}" data-set-sort-mode="weighted">Incidência</button>
+            <button type="button" class="sort-toggle-btn ${state.sortMode !== 'weighted' ? 'is-active' : ''}" data-set-sort-mode="edital">Edital</button>
           </div>
         </div>
-        ${renderSubjectBars(subjectsSummary)}
+        ${renderSubjectBars(subjectsSummary, {
+          sortMode: state.sortMode,
+          resolvePriority: (s) => resolveSubjectMeta(state.priorityMeta || {}, s.materia, s.sigla)
+        })}
       </section>
 
       <section class="card">
@@ -395,6 +420,16 @@ export function renderDashboard(container, state, actions) {
 
   container.querySelectorAll('[data-open-ai-schedule]').forEach((el) => {
     el.addEventListener('click', () => actions.openAiScheduleModal());
+  });
+
+  container.querySelectorAll('[data-open-compare-editais]').forEach((el) => {
+    el.addEventListener('click', () => actions.openCompareEditaisModal());
+  });
+
+  container.querySelectorAll('[data-set-sort-mode]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      actions.setSortMode(btn.dataset.setSortMode);
+    });
   });
 
   container.querySelectorAll('[data-dash-cycle-row]').forEach((btn) => {

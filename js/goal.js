@@ -1,3 +1,11 @@
+import {
+  buildTopicBaseMetaKey,
+  buildTopicMetaKey,
+  computePriorityTierCoverage,
+  resolveItemMeta,
+  resolveSubjectMeta
+} from './priority.js';
+
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 export const GOAL_DEFAULTS = {
@@ -153,6 +161,31 @@ function interleaveBySubject(items) {
 }
 
 /**
+ * Ordenação ponderada por incidência em prova (P1 Alta -> P2 Média -> P3 Baixa),
+ * intercalando matérias dentro de cada faixa para manter ritmo equilibrado no topo.
+ */
+function interleaveByPriorityAndSubject(items, priorityMeta = {}) {
+  const buckets = { alta: [], media: [], baixa: [] };
+  for (const item of items || []) {
+    const meta = resolveItemMeta(priorityMeta, item);
+    const enriched = {
+      ...item,
+      priority: meta.key,
+      priorityCode: meta.code,
+      priorityWeight: meta.weight,
+      origin: meta.origin || item.origin || ''
+    };
+    (buckets[meta.key] || buckets.media).push(enriched);
+  }
+
+  return [
+    ...interleaveBySubject(buckets.alta),
+    ...interleaveBySubject(buckets.media),
+    ...interleaveBySubject(buckets.baixa)
+  ];
+}
+
+/**
  * Calcula o avanço e o ritmo semanal necessário em tópicos/filtros para fechar o edital.
  */
 export function calcularMetaEdital(totalTopicosEdital, topicosEstudados, goal, today = new Date()) {
@@ -184,7 +217,16 @@ export function calcularMetaEdital(totalTopicosEdital, topicosEstudados, goal, t
  * Calcula métricas de prazo, ritmo necessário, viabilidade de horas,
  * cobertura restante por matéria e cronograma semanal sugerido.
  */
-export function computeStudyGoal(analytics, rawGoal, semFiltroMap = {}, today = new Date()) {
+export function computeStudyGoal(
+  analytics,
+  rawGoal,
+  semFiltroMap = {},
+  today = new Date(),
+  options = {}
+) {
+  const priorityMeta = options?.priorityMeta || {};
+  const sortMode = options?.sortMode === 'weighted' ? 'weighted' : 'edital';
+  const newStudyFocus = options?.newStudyFocus?.active ? options.newStudyFocus : null;
   const baseGoal = normalizeStudyGoal(rawGoal);
   const todayMs = toUtcMidnight(today) ?? toUtcMidnight(new Date());
   const startMs = parseISODateUTC(baseGoal.startDate) ?? todayMs;
@@ -422,14 +464,21 @@ export function computeStudyGoal(analytics, rawGoal, semFiltroMap = {}, today = 
     }
   }
 
+  const priorityCoverage = computePriorityTierCoverage(eligibleItems, priorityMeta, goal.blockMinutes);
+
   const bySubject = [...subjectMap.values()]
     .map((s) => {
       const totalTopics = s._topicsTotal.size;
       const startedTopics = s._topicsStarted.size;
       const remainingTopics = Math.max(0, totalTopics - startedTopics);
+      const subjPrio = resolveSubjectMeta(priorityMeta, s.materia, s.sigla);
       return {
         sigla: s.sigla,
         materia: s.materia,
+        priority: subjPrio.key,
+        priorityCode: subjPrio.code,
+        priorityWeight: subjPrio.weight,
+        priorityTone: subjPrio.tone,
         totalBlocks: s.totalBlocks,
         startedBlocks: s.startedBlocks,
         remainingBlocks: s.remainingBlocks,
@@ -441,12 +490,83 @@ export function computeStudyGoal(analytics, rawGoal, semFiltroMap = {}, today = 
         topicsPerWeek: edital.remainingWeeks > 0 ? remainingTopics / edital.remainingWeeks : remainingTopics
       };
     })
-    .sort((a, b) => b.remainingBlocks - a.remainingBlocks || a.sigla.localeCompare(b.sigla));
+    .sort((a, b) => {
+      if (sortMode === 'weighted' && b.priorityWeight !== a.priorityWeight) {
+        return b.priorityWeight - a.priorityWeight;
+      }
+      return b.remainingBlocks - a.remainingBlocks || a.sigla.localeCompare(b.sigla);
+    });
+
+  // Prepara lista de blocos a distribuir (suporta Modo Estudo Novo + revisão de comuns fracos)
+  const newKeySet = new Set(newStudyFocus?.newTopicKeys || []);
+  const weakKeySet = new Set(newStudyFocus?.weakCommonKeys || []);
+  let schedulePool = remainingItems.map((it) => {
+    const meta = resolveItemMeta(priorityMeta, it);
+    return {
+      ...it,
+      priority: meta.key,
+      priorityCode: meta.code,
+      priorityWeight: meta.weight,
+      origin: meta.origin || '',
+      isCommonReview: false
+    };
+  });
+
+  let newStudyFocusSummary = null;
+  if (newStudyFocus) {
+    const matchesKeySet = (item, set) => {
+      const k1 = buildTopicMetaKey(item.materiaRaw || item.materia, item.filtro);
+      const k2 = buildTopicBaseMetaKey(item.materiaRaw || item.materia, item.filtro);
+      return set.has(k1) || set.has(k2);
+    };
+
+    const onlyNewBlocks = schedulePool.filter(
+      (it) => it.origin === 'novo' || (newKeySet.size > 0 && matchesKeySet(it, newKeySet))
+    );
+
+    const seenReviewTopics = new Set();
+    const weakReviewBlocks = [];
+    for (const it of eligibleItems) {
+      const meta = resolveItemMeta(priorityMeta, it);
+      const isWeakKey = weakKeySet.size > 0 && matchesKeySet(it, weakKeySet);
+      const isCommonLow =
+        meta.origin === 'comum' &&
+        it.cycleCount > 0 &&
+        it.totals?.aproveitamento !== null &&
+        it.totals?.aproveitamento < 85;
+      if (!isWeakKey && !isCommonLow) continue;
+
+      const tUid = `${it.sigla}::${it.filtro}`;
+      if (seenReviewTopics.has(tUid)) continue;
+      seenReviewTopics.add(tUid);
+      weakReviewBlocks.push({
+        ...it,
+        priority: meta.key,
+        priorityCode: meta.code,
+        priorityWeight: meta.weight,
+        origin: 'comum',
+        isCommonReview: true
+      });
+    }
+
+    schedulePool = [...onlyNewBlocks, ...weakReviewBlocks];
+    newStudyFocusSummary = {
+      active: true,
+      label: newStudyFocus.label || 'Plano Estudo Novo',
+      newBlocksCount: onlyNewBlocks.length,
+      weakReviewCount: weakReviewBlocks.length,
+      totalPoolCount: schedulePool.length,
+      estimatedHours: (schedulePool.length * goal.blockMinutes) / 60
+    };
+  }
 
   // Cronograma semanal sugerido (distribui os blocos não iniciados nas semanas restantes)
   const weeklySchedule = [];
-  if (remainingBlocks > 0) {
-    const ordered = interleaveBySubject(remainingItems);
+  if (schedulePool.length > 0) {
+    const ordered =
+      sortMode === 'weighted'
+        ? interleaveByPriorityAndSubject(schedulePool, priorityMeta)
+        : interleaveBySubject(schedulePool);
     const startWeekNum = timeStatus === 'active' ? currentWeek : 1;
     const totalSchedWeeks =
       timeStatus === 'active'
@@ -493,6 +613,9 @@ export function computeStudyGoal(analytics, rawGoal, semFiltroMap = {}, today = 
   return {
     goal,
     edital,
+    sortMode,
+    priorityCoverage,
+    newStudyFocusSummary,
     structure: {
       mode: goal.structureMode,
       label: goal.structureMode === 'enxuto' ? 'Enxuto (1 bloco/tóp)' : 'Padrão (Blocos A, B e C)',

@@ -52,6 +52,11 @@
           <svg id="theme-icon-moon" class="hidden" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
         </button>
 
+        <button id="btn-compare-editais" class="btn btn-secondary btn-header-compare header-secondary-action" type="button" title="Comparar e cruzar dois editais (Comum, Parcial e Estudo Novo)">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m16 3 4 4-4 4"/><path d="M20 7H4"/><path d="m8 21-4-4 4-4"/><path d="M4 17h16"/></svg>
+          <span>Comparar Editais</span>
+        </button>
+
         <button id="btn-ai-schedule" class="btn btn-secondary btn-header-ai header-secondary-action" type="button" title="Gerar prompt estruturado ou sugestão de cronograma com IA">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/><path d="M5 19l.9 2.1L8 22l-2.1.9L5 25l-.9-2.1L2 22l2.1-.9L5 19z"/></svg>
           <span>IA Cronograma</span>
@@ -85,6 +90,9 @@
           </button>
           <div id="header-more-menu" class="header-more-menu hidden" role="menu">
             <div id="header-more-status" class="header-more-status">Carregando status…</div>
+            <button type="button" class="header-more-item" role="menuitem" data-more-action="compare-editais">
+              <span>⇄</span> Comparar Editais
+            </button>
             <button type="button" class="header-more-item" role="menuitem" data-more-action="ai-schedule">
               <span>✨</span> IA Cronograma
             </button>
@@ -572,11 +580,17 @@
         <div id="syl-panel-visual" class="syl-panel">
           <div class="syl-toolbar">
             <input id="syl-search" type="search" class="syl-search-input" placeholder="Filtrar matéria ou tópico…">
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-syl-delegado-preset" title="Aplicar pesos de incidência típicos para Delegado (Penal, Processo Penal, Constitucional e Administrativo em P1), sem apagar lançamentos">
+              🎯 Preset Delegado
+            </button>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-syl-open-compare" title="Comparar o edital atual com um novo edital">
+              ⇄ Comparar Editais
+            </button>
             <button type="button" class="btn btn-primary btn-sm" id="btn-syl-toggle-new-subj">+ Nova Matéria</button>
           </div>
 
           <form id="form-syl-new-subject" class="syl-inline-form hidden">
-            <div class="form-grid-3">
+            <div class="form-grid-4">
               <div class="form-field">
                 <label for="syl-new-materia">Nome da matéria</label>
                 <input id="syl-new-materia" type="text" placeholder="Ex.: Medicina Legal" maxlength="140" required>
@@ -584,6 +598,14 @@
               <div class="form-field">
                 <label for="syl-new-sigla">Sigla (opcional)</label>
                 <input id="syl-new-sigla" type="text" placeholder="Ex.: MLE" maxlength="8">
+              </div>
+              <div class="form-field">
+                <label for="syl-new-priority">Prioridade / Incidência</label>
+                <select id="syl-new-priority">
+                  <option value="alta">P1 · Alta (peso 5)</option>
+                  <option value="media" selected>P2 · Média (peso 3)</option>
+                  <option value="baixa">P3 · Baixa (peso 1)</option>
+                </select>
               </div>
               <div class="form-field">
                 <label for="syl-new-blocks">Estrutura de blocos</label>
@@ -594,8 +616,8 @@
               </div>
             </div>
             <div class="form-field" style="margin-top:8px;">
-              <label for="syl-new-first-topic">Primeiro(s) tópico(s) — um por linha</label>
-              <textarea id="syl-new-first-topic" rows="3" placeholder="Traumatologia Forense&#10;Tanatologia Forense&#10;Toxicologia Forense" required></textarea>
+              <label for="syl-new-first-topic">Primeiro(s) tópico(s) — um por linha (opcional: <code>[alta]</code>, <code>[media]</code>, <code>[baixa]</code>)</label>
+              <textarea id="syl-new-first-topic" rows="3" placeholder="Traumatologia Forense [alta]&#10;Tanatologia Forense&#10;Toxicologia Forense [baixa]" required></textarea>
             </div>
             <div class="settings-actions-row" style="margin-top:8px;">
               <button type="button" class="btn btn-ghost btn-sm" id="btn-syl-cancel-new-subj">Cancelar</button>
@@ -623,9 +645,9 @@
           </div>
 
           <div class="form-field" style="margin-top:10px;">
-            <label for="syl-batch-text">Texto estruturado (<code># Matéria [SIGLA]</code> e <code>- Tópico</code>)</label>
-            <textarea id="syl-batch-text" rows="8" placeholder="# Direito Penal [DPE]&#10;- Teoria Geral do Crime&#10;- Crimes contra a Administração Pública&#10;&#10;# Medicina Legal [MLE]&#10;- Traumatologia Forense"></textarea>
-            <small class="field-hint">Apenas tópicos novos serão adicionados à planilha; tópicos já existentes são ignorados automaticamente para evitar duplicação.</small>
+            <label for="syl-batch-text">Texto estruturado (<code># Matéria [SIGLA] (P1)</code> e <code>- Tópico [alta]</code>)</label>
+            <textarea id="syl-batch-text" rows="8" placeholder="# Direito Penal [DP] (P1)&#10;- Teoria do crime [alta]&#10;- Crimes contra a Administração Pública&#10;&#10;# Medicina Legal [MLE] (P2)&#10;- Traumatologia Forense&#10;&#10;# Informática [INF] (P3)&#10;- Segurança da Informação [baixa]"></textarea>
+            <small class="field-hint">Aceita marcadores opcionais de prioridade (<code>(P1)</code>/<code>[alta]</code>, <code>(P2)</code>/<code>[media]</code>, <code>(P3)</code>/<code>[baixa]</code>) e origem (<code>(Novo)</code>/<code>(Comum)</code>). Tópicos já existentes são ignorados automaticamente.</small>
           </div>
 
           <div class="cycle-preview-bar" id="syl-diff-summary" style="margin-top:10px;">
@@ -1299,6 +1321,118 @@
           </div>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- Modal: Comparador / Cruzamento de Editais -->
+  <div id="modal-compare-editais" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-compare-title">
+    <div class="modal-dialog modal-dialog-xl">
+      <div class="modal-header">
+        <div>
+          <h2 id="modal-compare-title">Comparar / Cruzar Editais (Base A × Novo B)</h2>
+          <p class="modal-subtitle" id="compare-modal-subtitle">
+            Cruze seu edital atual com um novo edital para identificar o que já é comum, revisar parciais e estimar horas somente do estudo novo.
+          </p>
+        </div>
+        <button class="btn btn-ghost btn-icon modal-close" type="button" data-close-modal="modal-compare-editais" aria-label="Fechar">✕</button>
+      </div>
+
+      <div class="modal-body">
+        <div class="compare-setup-grid">
+          <div class="compare-setup-box">
+            <div class="compare-setup-head">
+              <span class="badge badge-info">Edital Base (A)</span>
+              <small id="compare-base-count" class="field-hint">Perfil ativo</small>
+            </div>
+            <div class="form-field">
+              <label for="compare-base-profile">Selecione o perfil base</label>
+              <select id="compare-base-profile"></select>
+            </div>
+            <p class="field-hint" style="margin-top:6px;">
+              O histórico de acertos, cobertura e prioridades do Edital Base (A) será usado para o matching e herança de progresso.
+            </p>
+          </div>
+
+          <div class="compare-setup-box">
+            <div class="compare-setup-head">
+              <span class="badge badge-warning">Edital Novo (B)</span>
+              <div class="sort-toggle-group" role="group" aria-label="Fonte do Edital Novo">
+                <button type="button" class="sort-toggle-btn is-active" data-compare-b-mode="text">Colar texto / PDF</button>
+                <button type="button" class="sort-toggle-btn" data-compare-b-mode="profile">Outro perfil salvo</button>
+              </div>
+            </div>
+
+            <div id="compare-b-text-wrap">
+              <div class="form-field">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px;">
+                  <label for="compare-b-text" style="margin:0;">Conteúdo do Edital B (<code># Matéria [SIGLA] (P1)</code> / <code>- Tópico [alta]</code>)</label>
+                  <label class="btn btn-ghost btn-xs pdf-ref-picker" title="Extrair matérias e tópicos de um PDF do novo edital">
+                    📄 Extrair PDF
+                    <input id="compare-b-pdf-input" type="file" accept=".pdf,application/pdf" class="hidden">
+                  </label>
+                </div>
+                <textarea id="compare-b-text" rows="5" placeholder="# Direito Penal [DP] (P1)&#10;- Teoria Geral do Crime [alta]&#10;- Lavagem de Capitais (Lei 9.613/98)&#10;&#10;# Criminologia [CRIM] (P2)&#10;- Escolas Criminológicas"></textarea>
+                <small id="compare-b-pdf-status" class="field-hint">Cole o edital novo ou envie um PDF para extração automática.</small>
+              </div>
+            </div>
+
+            <div id="compare-b-profile-wrap" class="hidden">
+              <div class="form-field">
+                <label for="compare-b-profile">Escolha outro perfil salvo</label>
+                <select id="compare-b-profile"></select>
+              </div>
+              <p class="field-hint" style="margin-top:6px;">
+                Os tópicos serão carregados diretamente da planilha do perfil selecionado.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <div class="compare-run-bar">
+          <div class="form-field" style="margin:0;min-width:190px;">
+            <label for="compare-label-input" style="font-size:0.75rem;">Rótulo do Edital B (opcional)</label>
+            <input id="compare-label-input" type="text" maxlength="80" placeholder="Ex.: PC-RS 2027 / Delegado PF">
+          </div>
+          <button type="button" class="btn btn-primary" id="btn-run-compare-editais">
+            ⇄ Comparar Editais
+          </button>
+        </div>
+
+        <div id="compare-results-section" class="compare-results-section hidden">
+          <!-- Resumo Executivo -->
+          <div id="compare-summary-grid" class="compare-summary-grid"></div>
+
+          <!-- Filtros e busca -->
+          <div class="compare-filter-bar">
+            <div class="chip-row" style="margin:0;" id="compare-filter-chips">
+              <button type="button" class="chip is-active" data-compare-filter="all">Todos (<span id="cmp-cnt-all">0</span>)</button>
+              <button type="button" class="chip" data-compare-filter="novo">NOVO (<span id="cmp-cnt-novo">0</span>)</button>
+              <button type="button" class="chip" data-compare-filter="parcial">Parcial (<span id="cmp-cnt-parcial">0</span>)</button>
+              <button type="button" class="chip" data-compare-filter="comum">Comum (<span id="cmp-cnt-comum">0</span>)</button>
+            </div>
+            <input id="compare-result-search" type="search" class="syl-search-input" placeholder="Buscar tópico ou matéria no comparativo…">
+          </div>
+
+          <!-- Lista detalhada -->
+          <div id="compare-items-list" class="compare-items-list"></div>
+        </div>
+      </div>
+
+      <div class="modal-footer compare-modal-footer">
+        <label class="checkbox-field" style="margin:0;font-size:0.8rem;" title="Se marcado, tópicos ainda marcados como Parcial também serão incluídos na exportação como NOVO">
+          <input id="compare-include-parcial" type="checkbox">
+          <span>Incluir parciais não vinculados como NOVO</span>
+        </label>
+        <div class="modal-footer-right">
+          <button type="button" class="btn btn-ghost" data-close-modal="modal-compare-editais">Fechar</button>
+          <button type="button" class="btn btn-secondary" id="btn-compare-generate-new-plan" disabled>
+            ⚡ Gerar plano só com estudo novo
+          </button>
+          <button type="button" class="btn btn-primary" id="btn-compare-export-schedule" disabled>
+            Exportar comparativo no cronograma
+          </button>
+        </div>
+      </div>
     </div>
   </div>
 

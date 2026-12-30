@@ -23,6 +23,18 @@ import {
   normalizePdfCheckRecord,
   savePdfChecklistLocal
 } from './pdf-checklist.js';
+import { buildSyllabusTree, computeSyllabusDiff } from './planner.js';
+import {
+  buildDelegadoIncidencePreset,
+  loadNewStudyFocusLocal,
+  loadPriorityMetaLocal,
+  loadSortModeLocal,
+  mergePriorityMetaMaps,
+  saveNewStudyFocusLocal,
+  savePriorityMetaLocal,
+  saveSortModeLocal,
+  upsertLocalPriorityEntries
+} from './priority.js';
 import {
   authenticateStudentToken,
   callSyllabusAction,
@@ -38,6 +50,7 @@ import {
   fetchAllSheetTabs,
   fetchRemoteHoursLog,
   fetchRemotePdfChecklist,
+  fetchRemoteSyllabusMeta,
   isBuiltinProfile,
   isSyllabusNotFoundError,
   loadEmailPrefs,
@@ -51,6 +64,7 @@ import {
   postCreateBlocksLegend,
   postRemoteHoursLog,
   postRemotePdfChecklist,
+  postRemoteSyllabusMeta,
   postSheetStructure,
   pushOperationsToSheet,
   removeCustomProfile,
@@ -104,6 +118,10 @@ const state = {
   hoursRemoteSynced: false,
   pdfChecklist: loadPdfChecklistLocal(config.id),
   pdfRemoteSynced: false,
+  priorityMeta: loadPriorityMetaLocal(config.id),
+  priorityRemoteSynced: false,
+  sortMode: loadSortModeLocal(config.id),
+  newStudyFocus: loadNewStudyFocusLocal(config.id),
   writeConfiguredServer: false,
   writeModeServer: 'client_or_local',
   fetchedAt: null,
@@ -220,7 +238,17 @@ function recomputeAndRender(focusOptions = null) {
   const rawSheetWeeks = applyPendingToPlano(state.baseWeeks, state.pendingOps);
   const sheetWeeks = sanitizePlanWeeksForProfile(rawSheetWeeks, mergedRegistro, config);
   state.analytics = computeAnalytics(mergedRegistro, state.controle, sheetWeeks, config);
-  state.goal = computeStudyGoal(state.analytics, config.studyGoal, state.controle?.semFiltroMap);
+  state.goal = computeStudyGoal(
+    state.analytics,
+    config.studyGoal,
+    state.controle?.semFiltroMap,
+    new Date(),
+    {
+      priorityMeta: state.priorityMeta,
+      sortMode: state.sortMode,
+      newStudyFocus: state.newStudyFocus
+    }
+  );
   state.weeks = extendPlanWeeksToGoal(sheetWeeks, state.goal, state.extendedPlanSessions);
   state.analytics.planSummary = computePlanSummary(state.weeks);
   state.hoursSummary = computeHoursLogSummary(state.hoursLog, state.goal);
@@ -374,6 +402,7 @@ async function loadData({ silent = false } = {}) {
     recomputeAndRender();
     loadRemoteHoursLog();
     loadRemotePdfChecklist();
+    loadRemoteSyllabusMeta();
 
     if (silent) {
       toast('Dados atualizados da planilha!', 'success');
@@ -423,6 +452,21 @@ async function loadRemotePdfChecklist() {
     }
   } catch {
     // Mantém silenciosamente o espelho local (ex.: Apps Script ainda anterior à v8 ou offline)
+  }
+}
+
+async function loadRemoteSyllabusMeta() {
+  const canRemote = Boolean(state.writeConfiguredServer || state.settings?.appsScriptUrl);
+  if (!canRemote) return;
+  try {
+    const remoteEntries = await fetchRemoteSyllabusMeta(config, state.settings);
+    const merged = mergePriorityMetaMaps(remoteEntries, state.priorityMeta);
+    state.priorityMeta = merged;
+    savePriorityMetaLocal(merged, config.id);
+    state.priorityRemoteSynced = true;
+    recomputeAndRender();
+  } catch {
+    // Mantém silenciosamente o espelho local (ex.: Apps Script ainda anterior à v10 ou offline)
   }
 }
 
@@ -650,10 +694,28 @@ const actions = {
     }
   },
 
-  async addSyllabusItems(items, blocksMode = 'abc') {
+  async addSyllabusItems(items, blocksMode = 'abc', extraMetaEntries = []) {
+    const derivedMeta = [...(extraMetaEntries || [])];
+    for (const it of items || []) {
+      if (it.priority || it.origin) {
+        derivedMeta.push({
+          type: 'topic',
+          sigla: it.sigla || '',
+          materia: it.materia || '',
+          topico: it.topico || '',
+          priority: it.priority || 'media',
+          weight: it.weight,
+          origin: it.origin || ''
+        });
+      }
+    }
+    if (derivedMeta.length > 0) {
+      state.priorityMeta = upsertLocalPriorityEntries(state.priorityMeta, derivedMeta);
+      savePriorityMetaLocal(state.priorityMeta, config.id);
+    }
     return actions._runSyllabusMutation(
       'addSyllabusItems',
-      { items, blocksMode },
+      { items, blocksMode, metaEntries: derivedMeta },
       `Adicionar ${items.length} tópico(s)`,
       'Itens adicionados ao edital!'
     );
@@ -677,10 +739,17 @@ const actions = {
     );
   },
 
-  async syncSyllabusBatch(syllabusText, blocksMode = 'abc') {
+  async syncSyllabusBatch(syllabusText, blocksMode = 'abc', extraMetaEntries = []) {
+    const rawItems = state.analytics?.rawEnrichedItems || state.baseRegistro || [];
+    const diff = computeSyllabusDiff(syllabusText, rawItems, blocksMode);
+    const allMeta = [...(diff.metaEntries || []), ...(extraMetaEntries || [])];
+    if (allMeta.length > 0) {
+      state.priorityMeta = upsertLocalPriorityEntries(state.priorityMeta, allMeta);
+      savePriorityMetaLocal(state.priorityMeta, config.id);
+    }
     return actions._runSyllabusMutation(
       'syncSyllabus',
-      { syllabusText, blocksMode },
+      { syllabusText, blocksMode, metaEntries: allMeta },
       'Sincronizar edital em lote',
       'Edital sincronizado com a planilha!'
     );
@@ -1432,6 +1501,118 @@ const actions = {
     }
   },
 
+  setSortMode(mode) {
+    const next = mode === 'weighted' ? 'weighted' : 'edital';
+    state.sortMode = next;
+    config.sortMode = next;
+    saveSortModeLocal(next, config.id);
+    recomputeAndRender();
+    actions._refreshGoalLinkedViews();
+    toast(
+      next === 'weighted'
+        ? 'Ordenação alterada: Maior incidência primeiro (P1 → P2 → P3).'
+        : 'Ordenação alterada: Ordem do edital.',
+      'default'
+    );
+  },
+
+  async updatePriorityMeta(entries = [], { silent = false } = {}) {
+    if (!Array.isArray(entries) || entries.length === 0) return;
+    state.priorityMeta = upsertLocalPriorityEntries(state.priorityMeta, entries);
+    savePriorityMetaLocal(state.priorityMeta, config.id);
+    recomputeAndRender();
+    actions._refreshGoalLinkedViews();
+
+    const canRemote = Boolean(state.writeConfiguredServer || state.settings?.appsScriptUrl);
+    if (!canRemote) {
+      if (!silent) toast('Prioridade salva localmente!', 'success');
+      return;
+    }
+
+    try {
+      await postRemoteSyllabusMeta(entries, config, state.settings);
+      state.priorityRemoteSynced = true;
+      if (!silent) toast('Prioridade salva na aba "Prioridades_Edital"!', 'success');
+    } catch {
+      if (!silent) toast('Prioridade salva localmente (atualize o Apps Script para v10 para sincronizar na planilha).', 'warning');
+    }
+  },
+
+  async applyDelegadoPriorityPreset() {
+    const rawItems = state.analytics?.rawEnrichedItems || state.baseRegistro || [];
+    const tree = buildSyllabusTree(rawItems);
+    if (tree.length === 0) {
+      toast('Nenhuma matéria encontrada neste perfil para aplicar o preset.', 'warning');
+      return;
+    }
+    const { entries, summary } = buildDelegadoIncidencePreset(tree);
+    await actions.updatePriorityMeta(entries, { silent: true });
+    state.sortMode = 'weighted';
+    config.sortMode = 'weighted';
+    saveSortModeLocal('weighted', config.id);
+    recomputeAndRender();
+    actions._refreshGoalLinkedViews();
+    toast(
+      `Preset Delegado aplicado sem apagar lançamentos: ${summary.p1} P1 (Alta) · ${summary.p2} P2 (Média) · ${summary.p3} P3 (Baixa).`,
+      'success'
+    );
+  },
+
+  openCompareEditaisModal() {
+    modals.openCompareEditaisModal();
+  },
+
+  clearNewStudyFocus() {
+    state.newStudyFocus = null;
+    saveNewStudyFocusLocal(null, config.id);
+    recomputeAndRender();
+    actions._refreshGoalLinkedViews();
+    toast('Filtro "Estudo Novo" desativado — exibindo edital completo.', 'default');
+  },
+
+  async activateNewStudyPlanFromCompare({ label, exported, summary } = {}) {
+    const goal = normalizeStudyGoal(config.studyGoal);
+    const blocksMode = goal.structureMode === 'enxuto' ? 'single' : 'abc';
+
+    // Se houver tópicos NOVO que ainda não estão na planilha, adiciona primeiro sem duplicar comuns
+    if (exported?.text && exported.novoCount > 0) {
+      await actions.syncSyllabusBatch(exported.text, blocksMode, exported.metaEntries || []);
+    } else if (exported?.metaEntries?.length > 0) {
+      await actions.updatePriorityMeta(exported.metaEntries, { silent: true });
+    }
+
+    const focus = {
+      active: true,
+      label: label || 'Estudo Novo',
+      newTopicKeys: exported?.newTopicKeys || [],
+      weakCommonKeys: exported?.weakCommonKeys || [],
+      createdAt: new Date().toISOString()
+    };
+    state.newStudyFocus = focus;
+    saveNewStudyFocusLocal(focus, config.id);
+    state.sortMode = 'weighted';
+    config.sortMode = 'weighted';
+    saveSortModeLocal('weighted', config.id);
+    recomputeAndRender();
+    actions._refreshGoalLinkedViews();
+    actions.switchTab('meta');
+    toast(
+      `Plano "Estudo Novo" ativado (${exported?.novoCount || 0} tópicos novos${summary?.weakComumCount ? ` + ${summary.weakComumCount} revisões comuns` : ''})!`,
+      'success'
+    );
+  },
+
+  async exportComparisonToSchedule({ exported, blocksMode = 'abc' } = {}) {
+    if (!exported) return;
+    if (exported.text && exported.novoCount > 0) {
+      await actions.syncSyllabusBatch(exported.text, blocksMode, exported.metaEntries || []);
+    } else if (exported.metaEntries?.length > 0) {
+      await actions.updatePriorityMeta(exported.metaEntries, { silent: false });
+    } else {
+      toast('Nenhum tópico novo para exportar.', 'info');
+    }
+  },
+
   exportCsv() {
     if (!state.analytics) return;
     exportRegistroCsv(state.analytics.rawEnrichedItems || state.analytics.enrichedItems);
@@ -1496,6 +1677,7 @@ function init() {
     applyTheme(nextTheme);
   };
 
+  document.getElementById('btn-compare-editais')?.addEventListener('click', () => actions.openCompareEditaisModal());
   document.getElementById('btn-ai-schedule')?.addEventListener('click', () => actions.openAiScheduleModal());
   document.getElementById('btn-export-pdf')?.addEventListener('click', () => actions.openPdfReportModal());
   document.getElementById('btn-pomodoro')?.addEventListener('click', () => pomodoro.openPomodoroModal());
@@ -1529,7 +1711,8 @@ function init() {
     item.addEventListener('click', () => {
       const act = item.dataset.moreAction;
       closeMoreMenu();
-      if (act === 'ai-schedule') actions.openAiScheduleModal();
+      if (act === 'compare-editais') actions.openCompareEditaisModal();
+      else if (act === 'ai-schedule') actions.openAiScheduleModal();
       else if (act === 'pdf-report') actions.openPdfReportModal();
       else if (act === 'pomodoro') pomodoro.openPomodoroModal();
       else if (act === 'refresh') loadData({ silent: true });

@@ -1314,6 +1314,131 @@ export async function postRemotePdfChecklist(record, config, settings) {
   return data;
 }
 
+/* ==================== Prioridades & Origem do Edital (aba Prioridades_Edital) ==================== */
+
+export async function fetchRemoteSyllabusMeta(config, settings) {
+  const scriptUrl = (settings?.appsScriptUrl || '').trim();
+  const payload = {
+    action: 'syllabusMeta',
+    profileId: config.id || '',
+    studentToken: config.studentToken || '',
+    spreadsheetId: config.spreadsheetId,
+    secret: settings?.secret || ''
+  };
+
+  let res;
+  if (scriptUrl) {
+    res = await fetch(scriptUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      redirect: 'follow',
+      body: JSON.stringify(payload)
+    });
+  } else {
+    res = await fetch(`${config.apiBase || '/api'}/write`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+  }
+
+  const rawText = await res.text();
+  let data = {};
+  try {
+    data = JSON.parse(rawText);
+  } catch {
+    throw new Error('Apps Script não retornou JSON para Prioridades_Edital.');
+  }
+
+  if (!res.ok || data.ok === false) {
+    throw new Error(data.error || `Erro HTTP ${res.status} ao carregar Prioridades_Edital.`);
+  }
+  return Array.isArray(data.entries) ? data.entries : [];
+}
+
+export async function postRemoteSyllabusMeta(entries = [], config, settings) {
+  const scriptUrl = (settings?.appsScriptUrl || '').trim();
+  const payload = {
+    action: 'saveSyllabusMeta',
+    profileId: config.id || '',
+    studentToken: config.studentToken || '',
+    spreadsheetId: config.spreadsheetId,
+    secret: settings?.secret || '',
+    metaEntries: Array.isArray(entries) ? entries : []
+  };
+
+  const targetUrl = scriptUrl || `${config.apiBase || '/api'}/write`;
+  const res = await fetch(targetUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    redirect: 'follow',
+    body: JSON.stringify(payload)
+  });
+
+  const rawText = await res.text();
+  let data = {};
+  try {
+    data = JSON.parse(rawText);
+  } catch {
+    throw new Error(
+      res.ok
+        ? 'O Apps Script não retornou JSON válido. Atualize o Code.gs para v10.'
+        : `Erro HTTP ${res.status} ao salvar prioridades do edital.`
+    );
+  }
+
+  if (!res.ok || data.ok === false) {
+    throw new Error(data.error || `Erro HTTP ${res.status} ao salvar prioridades do edital.`);
+  }
+  return data;
+}
+
+/**
+ * Carrega os itens da aba "Registro de Questões" de outro perfil salvo para uso
+ * no Comparador de Editais (somente leitura via /api/sheets ou fallback direto).
+ */
+export async function fetchProfileItemsForCompare(profileCfg) {
+  if (!profileCfg?.spreadsheetId) {
+    throw new Error('Perfil selecionado não possui spreadsheetId configurado.');
+  }
+  const { parseRegistro } = await import('./parser.js');
+  const tempCfg = {
+    ...profileCfg,
+    apiBase: profileCfg.apiBase || '/api',
+    sheetName: profileCfg.sheetName || profileCfg.sheets?.registro?.name || 'Registro de Questões',
+    sheets: {
+      registro: profileCfg.sheets?.registro || { name: 'Registro de Questões', gid: 2138506666 }
+    }
+  };
+  const res = await fetchAllSheetTabs(tempCfg);
+  const items = parseRegistro(res.tabs?.registro || '', tempCfg);
+  return items.map((it) => {
+    const cycleValues = Object.values(it.cycles || {});
+    let seguros = 0;
+    let duvidas = 0;
+    let erros = 0;
+    let total = 0;
+    for (const c of cycleValues) {
+      seguros += Number(c.seguros) || 0;
+      duvidas += Number(c.duvidas) || 0;
+      erros += Number(c.erros) || 0;
+      total += Number(c.total) || 0;
+    }
+    const acertos = seguros + duvidas;
+    return {
+      ...it,
+      cycleCount: cycleValues.length,
+      totals: {
+        seguros,
+        duvidas,
+        erros,
+        total,
+        aproveitamento: total > 0 ? (acertos / total) * 100 : null
+      }
+    };
+  });
+}
+
 export function downloadFile(filename, content, mimeType) {
   const blob = new Blob([content], { type: mimeType });
   const url = URL.createObjectURL(blob);

@@ -40,6 +40,18 @@ var PDF_CHECK_HEADERS = [
 ];
 var BLOCKS_LEGEND_SHEET_NAME = 'Legenda_Blocos';
 var CONTROLE_SHEET_NAME = 'Controle por Bloco';
+var SYLLABUS_META_SHEET_NAME = 'Prioridades_Edital';
+var SYLLABUS_META_HEADERS = [
+  'Chave',
+  'Tipo',
+  'Sigla',
+  'Matéria',
+  'Tópico',
+  'Prioridade',
+  'Peso',
+  'OrigemEdital',
+  'AtualizadoEm'
+];
 var SHEET_ERROR_TOKEN_RE = /^#(ERROR!|REF!|DIV\/0!|VALUE!|N\/A|NAME\?|NUM!|NULL!|LOADING\.\.\.)$/i;
 
 var CYCLE_BLOCKS = [
@@ -100,6 +112,18 @@ function doGet(e) {
       return jsonResponse(readPdfChecklist_(pdfSs));
     }
 
+    if (action === 'syllabusMeta') {
+      var metaAuth = authorizeStudentRequest_(params, masterSs, 'syllabusMeta');
+      if (!metaAuth.ok) return jsonResponse(metaAuth);
+
+      var metaSsId =
+        String(params.spreadsheetId || '').trim() ||
+        (metaAuth.entry && !metaAuth.isAdmin && metaAuth.entry.spreadsheetId) ||
+        resolveSpreadsheetId_();
+      var metaSs = SpreadsheetApp.openById(metaSsId);
+      return jsonResponse(readSyllabusMeta_(metaSs));
+    }
+
     if (action === 'checkSheetHealth') {
       var healthAuth = authorizeStudentRequest_(params, masterSs, 'checkSheetHealth');
       if (!healthAuth.ok) return jsonResponse(healthAuth);
@@ -149,7 +173,7 @@ function doGet(e) {
     var dir = loadAccessDirectory_(masterSs);
     return jsonResponse({
       ok: true,
-      service: 'Painel de Estudo (Apps Script v9)',
+      service: 'Painel de Estudo (Apps Script v10)',
       authRequired: dir.authConfigured,
       features: [
         'write',
@@ -158,6 +182,7 @@ function doGet(e) {
         'student_auth',
         'hours_log',
         'pdf_checklist',
+        'priority_meta',
         'syllabus_editor',
         'sheet_structure',
         'blocks_legend',
@@ -279,6 +304,14 @@ function doPost(e) {
       return jsonResponse(savePdfChecklistEntry_(ss, payload));
     }
 
+    if (action === 'syllabusMeta') {
+      return jsonResponse(readSyllabusMeta_(ss));
+    }
+
+    if (action === 'saveSyllabusMeta') {
+      return jsonResponse(saveSyllabusMeta_(ss, payload));
+    }
+
     if (action === 'addSyllabusItems') {
       return jsonResponse(addSyllabusItems_(ss, payload));
     }
@@ -324,6 +357,7 @@ function doPost(e) {
           'student_auth',
           'hours_log',
           'pdf_checklist',
+          'priority_meta',
           'syllabus_editor',
           'sheet_structure',
           'blocks_legend',
@@ -2818,12 +2852,54 @@ function addSyllabusItems_(ss, payload) {
   try {
     var sheetName = payload.sheetName || DEFAULT_SHEET_NAME;
     var modeHint = payload.structureMode || payload.blocksMode || '';
+    var rawItems = Array.isArray(payload.items) ? payload.items : [];
+    var cleanedItems = [];
+    var derivedMeta = [];
+
+    for (var i = 0; i < rawItems.length; i++) {
+      var raw = rawItems[i] || {};
+      var matEx = extractPriorityAndOriginMarkers_(raw.materia || '');
+      var topEx = extractPriorityAndOriginMarkers_(raw.topico || raw.filtro || '');
+      var effPrio = raw.priority || topEx.priority || matEx.priority || '';
+      var effOrigin = raw.origin || raw.origemEdital || topEx.origin || matEx.origin || '';
+      var cleanMat = matEx.cleanText || String(raw.materia || '').trim();
+      var cleanTop = topEx.cleanText || String(raw.topico || raw.filtro || '').trim();
+
+      cleanedItems.push({
+        materia: cleanMat,
+        sigla: raw.sigla || '',
+        topico: cleanTop,
+        blocos: raw.blocos
+      });
+
+      if ((effPrio || effOrigin) && cleanMat && cleanTop) {
+        derivedMeta.push({
+          type: 'topic',
+          sigla: raw.sigla || extractSubjectSigla_(cleanMat),
+          materia: cleanMat,
+          topico: cleanTop,
+          priority: effPrio || undefined,
+          origin: effOrigin || ''
+        });
+      }
+    }
+
     var res = addSyllabusItemsLocked_(
       ss,
-      payload.items,
+      cleanedItems,
       sheetName,
       payload.blocksMode || payload.structureMode
     );
+    var extraMeta = Array.isArray(payload.metaEntries)
+      ? payload.metaEntries
+      : Array.isArray(payload.priorityMeta)
+        ? payload.priorityMeta
+        : [];
+    var allMeta = derivedMeta.concat(extraMeta);
+    if (allMeta.length > 0) {
+      res.priorityMetaSync = upsertSyllabusMetaLocked_(ss, allMeta);
+    }
+
     if (res && res.ok && res.addedTopics > 0) {
       var regSheet = ss.getSheetByName(sheetName);
       if (regSheet) {
@@ -2834,8 +2910,8 @@ function addSyllabusItems_(ss, payload) {
         profileId: payload.profileId || '',
         sheetName: sheetName
       });
-      SpreadsheetApp.flush();
     }
+    SpreadsheetApp.flush();
     return res;
   } finally {
     lock.releaseLock();
@@ -3155,8 +3231,11 @@ function parseSyllabusText_(text) {
     .split('\n');
 
   var items = [];
+  var metaEntries = [];
   var currentMateria = '';
   var currentSigla = '';
+  var currentSubjPriority = '';
+  var currentSubjOrigin = '';
   var subjectsSeen = {};
 
   for (var i = 0; i < lines.length; i++) {
@@ -3165,30 +3244,65 @@ function parseSyllabusText_(text) {
 
     if (line.charAt(0) === '#') {
       var rawHead = line.replace(/^#+\s*/, '').trim();
-      var m = rawHead.match(/^(.+?)\s*\[([A-Za-z0-9/]{1,8})\]\s*$/);
-      currentMateria = (m ? m[1] : rawHead).trim();
+      var headEx = extractPriorityAndOriginMarkers_(rawHead);
+      var cleanHead = headEx.cleanText || rawHead;
+      var m = cleanHead.match(/^(.+?)\s*\[([A-Za-z0-9/]{1,8})\]\s*$/);
+      currentMateria = (m ? m[1] : cleanHead).trim();
       currentSigla = m ? m[2].toUpperCase() : '';
-      if (currentMateria) subjectsSeen[normalizeSubjectKey_(currentMateria)] = true;
+      currentSubjPriority = headEx.priority || '';
+      currentSubjOrigin = headEx.origin || '';
+      if (currentMateria) {
+        subjectsSeen[normalizeSubjectKey_(currentMateria)] = true;
+        if (currentSubjPriority || currentSubjOrigin) {
+          metaEntries.push({
+            type: 'subject',
+            sigla: currentSigla,
+            materia: currentMateria,
+            priority: currentSubjPriority || undefined,
+            origin: currentSubjOrigin || ''
+          });
+        }
+      }
       continue;
     }
 
-    var topico = line.replace(/^[-•*]\s*/, '').trim();
+    var rawTopico = line.replace(/^[-•*]\s*/, '').trim();
+    if (!rawTopico) continue;
+    var topEx = extractPriorityAndOriginMarkers_(rawTopico);
+    var topico = topEx.cleanText || rawTopico;
     if (!topico) continue;
     if (!currentMateria) {
       currentMateria = 'Conteúdo Geral';
       currentSigla = 'GER';
+      currentSubjPriority = '';
+      currentSubjOrigin = '';
       subjectsSeen[normalizeSubjectKey_(currentMateria)] = true;
     }
+    var effPrio = topEx.priority || currentSubjPriority || '';
+    var effOrigin = topEx.origin || currentSubjOrigin || '';
     items.push({
       materia: currentMateria,
       sigla: currentSigla,
-      topico: topico
+      topico: topico,
+      priority: effPrio || undefined,
+      origin: effOrigin || ''
     });
+    if (effPrio || effOrigin) {
+      metaEntries.push({
+        type: 'topic',
+        sigla: currentSigla,
+        materia: currentMateria,
+        topico: topico,
+        priority: effPrio || undefined,
+        origin: effOrigin || ''
+      });
+    }
   }
 
   return {
     subjectsCount: Object.keys(subjectsSeen).length,
-    items: items
+    items: items,
+    metaEntries: metaEntries
   };
 }
 
@@ -3215,6 +3329,16 @@ function syncSyllabus_(ss, payload) {
       sheetName,
       payload.blocksMode || payload.structureMode
     );
+    var extraMeta = Array.isArray(payload.metaEntries)
+      ? payload.metaEntries
+      : Array.isArray(payload.priorityMeta)
+        ? payload.priorityMeta
+        : [];
+    var allMeta = (parsed.metaEntries || []).concat(extraMeta);
+    if (allMeta.length > 0) {
+      result.priorityMetaSync = upsertSyllabusMetaLocked_(ss, allMeta);
+    }
+
     var regSheet = ss.getSheetByName(sheetName);
     if (regSheet) {
       result.cleanup = cleanRegistroBrokenAndOrphanRows_(regSheet, modeHint);
@@ -3229,6 +3353,321 @@ function syncSyllabus_(ss, payload) {
     result.parsedTopics = parsed.items.length;
     SpreadsheetApp.flush();
     return result;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/* ============================================================================
+   Metadados de Prioridade (Incidência P1/P2/P3) & Origem do Edital (Comum/Novo)
+   - Armazenados na aba dedicada "Prioridades_Edital" (nunca toca na área BX:CF)
+   - Idempotente por Chave (subject::MAT ou topic::MAT::TOPICO)
+   ============================================================================ */
+
+function normalizePriorityValue_(raw, fallback) {
+  if (raw === null || raw === undefined || raw === '') return fallback || '';
+  if (typeof raw === 'number') {
+    if (raw >= 5) return 'alta';
+    if (raw <= 1) return 'baixa';
+    return 'media';
+  }
+  var s = String(raw)
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .toLowerCase();
+  if (!s) return fallback || '';
+  if (s === 'alta' || s === 'high' || s === 'p1' || s === '1' || s === '5') return 'alta';
+  if (s === 'baixa' || s === 'low' || s === 'p3' || s === '3' || s === 'min') return 'baixa';
+  if (s === 'media' || s === 'medium' || s === 'normal' || s === 'p2' || s === '2') return 'media';
+  return fallback || '';
+}
+
+function priorityToWeight_(prio) {
+  var p = normalizePriorityValue_(prio, 'media');
+  if (p === 'alta') return 5;
+  if (p === 'baixa') return 1;
+  return 3;
+}
+
+function normalizeOriginValue_(raw) {
+  var s = String(raw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .toLowerCase();
+  if (!s) return '';
+  if (s === 'novo' || s === 'new' || s === 'exclusivo' || s === 'estudo novo') return 'novo';
+  if (s === 'comum' || s === 'common' || s === 'herdado') return 'comum';
+  if (s === 'parcial' || s === 'partial') return 'parcial';
+  return '';
+}
+
+function extractPriorityAndOriginMarkers_(rawText) {
+  var text = String(rawText || '').trim();
+  var priority = '';
+  var origin = '';
+  var tokenRegex = /(?:\s|^)(?:\(([^()]{1,20})\)|\[([^\[\]]{1,20})\])(?=\s|$)/gi;
+  var removals = [];
+  var match;
+
+  while ((match = tokenRegex.exec(text)) !== null) {
+    var inner = String(match[1] != null ? match[1] : match[2] != null ? match[2] : '').trim();
+    var norm = inner
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase();
+
+    if (/^(p1|alta|high|peso\s*5)$/.test(norm)) {
+      priority = 'alta';
+      removals.push(match[0]);
+    } else if (/^(p2|media|medium|peso\s*3)$/.test(norm)) {
+      priority = 'media';
+      removals.push(match[0]);
+    } else if (/^(p3|baixa|low|peso\s*1)$/.test(norm)) {
+      priority = 'baixa';
+      removals.push(match[0]);
+    } else if (/^(novo|new|estudo novo)$/.test(norm)) {
+      origin = 'novo';
+      removals.push(match[0]);
+    } else if (/^(comum|common)$/.test(norm)) {
+      origin = 'comum';
+      removals.push(match[0]);
+    } else if (/^(parcial|partial)$/.test(norm)) {
+      origin = 'parcial';
+      removals.push(match[0]);
+    }
+  }
+
+  for (var i = 0; i < removals.length; i++) {
+    text = text.replace(removals[i], ' ');
+  }
+  text = text.replace(/\s+/g, ' ').trim();
+
+  return {
+    cleanText: text,
+    priority: priority,
+    origin: origin
+  };
+}
+
+function buildSyllabusMetaKey_(type, materia, topico) {
+  var sk = normalizeSubjectKey_(materia);
+  if (!sk) return '';
+  if (type === 'topic' && topico) {
+    var tk = normalizeTopicKey_(topico);
+    return tk ? 'topic::' + sk + '::' + tk : '';
+  }
+  return 'subject::' + sk;
+}
+
+function findSyllabusMetaSheet_(ss) {
+  var exact = ss.getSheetByName(SYLLABUS_META_SHEET_NAME);
+  if (exact) return exact;
+  var sheets = ss.getSheets();
+  for (var i = 0; i < sheets.length; i++) {
+    if (normalizeSheetKey_(sheets[i].getName()) === 'PRIORIDADES_EDITAL') {
+      return sheets[i];
+    }
+  }
+  return null;
+}
+
+function ensureSyllabusMetaSheet_(ss) {
+  var sh = findSyllabusMetaSheet_(ss);
+  if (!sh) {
+    sh = ss.insertSheet(SYLLABUS_META_SHEET_NAME);
+    sh.getRange(1, 1, 1, SYLLABUS_META_HEADERS.length)
+      .setValues([SYLLABUS_META_HEADERS])
+      .setFontWeight('bold')
+      .setBackground('#0f172a')
+      .setFontColor('#ffffff');
+    sh.setFrozenRows(1);
+    return sh;
+  }
+  if (sh.getLastRow() === 0) {
+    sh.getRange(1, 1, 1, SYLLABUS_META_HEADERS.length)
+      .setValues([SYLLABUS_META_HEADERS])
+      .setFontWeight('bold')
+      .setBackground('#0f172a')
+      .setFontColor('#ffffff');
+    sh.setFrozenRows(1);
+  }
+  return sh;
+}
+
+function readSyllabusMeta_(ss) {
+  var sh = findSyllabusMetaSheet_(ss);
+  if (!sh || sh.getLastRow() < 2) {
+    return {
+      ok: true,
+      spreadsheetId: ss.getId(),
+      sheetName: SYLLABUS_META_SHEET_NAME,
+      entries: [],
+      timestamp: new Date().toISOString()
+    };
+  }
+  var lastRow = sh.getLastRow();
+  var vals = sh.getRange(2, 1, lastRow - 1, SYLLABUS_META_HEADERS.length).getDisplayValues();
+  var entries = [];
+  for (var i = 0; i < vals.length; i++) {
+    var r = vals[i];
+    var key = String(r[0] || '').trim();
+    if (!key) continue;
+    var prio = normalizePriorityValue_(r[5], 'media') || 'media';
+    entries.push({
+      key: key,
+      type: String(r[1] || '').trim() === 'topic' ? 'topic' : 'subject',
+      sigla: String(r[2] || '').trim().toUpperCase(),
+      materia: String(r[3] || '').trim(),
+      topico: String(r[4] || '').trim(),
+      priority: prio,
+      weight: Number(r[6]) || priorityToWeight_(prio),
+      origin: normalizeOriginValue_(r[7]),
+      updatedAt: String(r[8] || '').trim()
+    });
+  }
+  return {
+    ok: true,
+    spreadsheetId: ss.getId(),
+    sheetName: sh.getName(),
+    entries: entries,
+    timestamp: new Date().toISOString()
+  };
+}
+
+function upsertSyllabusMetaLocked_(ss, entries) {
+  var list = Array.isArray(entries) ? entries : [];
+  if (list.length === 0) {
+    return { updated: 0, inserted: 0, total: 0 };
+  }
+
+  var sh = ensureSyllabusMetaSheet_(ss);
+  var lastRow = sh.getLastRow();
+  var existingByKey = {};
+  if (lastRow >= 2) {
+    var existingVals = sh.getRange(2, 1, lastRow - 1, SYLLABUS_META_HEADERS.length).getDisplayValues();
+    for (var i = 0; i < existingVals.length; i++) {
+      var ek = String(existingVals[i][0] || '').trim();
+      if (ek) {
+        existingByKey[ek] = {
+          rowNumber: i + 2,
+          row: existingVals[i]
+        };
+      }
+    }
+  }
+
+  var nowIso = new Date().toISOString();
+  var updated = 0;
+  var inserted = 0;
+  var toAppend = [];
+  var pendingAppendByKey = {};
+
+  for (var j = 0; j < list.length; j++) {
+    var raw = list[j] || {};
+    var type = raw.type === 'topic' || raw.topico ? 'topic' : 'subject';
+    var materia = String(raw.materia || '').replace(/\s*\[[A-Za-z0-9/]{1,8}\]\s*$/, '').trim().slice(0, 140);
+    var sigla = String(raw.sigla || extractSubjectSigla_(raw.materia || '') || '').trim().toUpperCase().slice(0, 8);
+    var topico = type === 'topic' ? String(raw.topico || raw.filtro || '').trim().slice(0, 260) : '';
+    var key = String(raw.key || '').trim() || buildSyllabusMetaKey_(type, materia, topico);
+    if (!key) continue;
+
+    var explicitPrio = normalizePriorityValue_(raw.priority, '');
+    var explicitOrigin = normalizeOriginValue_(raw.origin || raw.origemEdital || '');
+
+    if (existingByKey[key]) {
+      var prev = existingByKey[key].row;
+      var nextPrio = explicitPrio || normalizePriorityValue_(prev[5], 'media') || 'media';
+      var nextWeight = priorityToWeight_(nextPrio);
+      var nextOrigin = explicitOrigin || normalizeOriginValue_(prev[7]);
+      var rowArr = [
+        key,
+        type,
+        sigla || String(prev[2] || '').trim(),
+        materia || String(prev[3] || '').trim(),
+        topico || String(prev[4] || '').trim(),
+        nextPrio,
+        nextWeight,
+        nextOrigin,
+        nowIso
+      ];
+      sh.getRange(existingByKey[key].rowNumber, 1, 1, SYLLABUS_META_HEADERS.length).setValues([rowArr]);
+      existingByKey[key].row = rowArr;
+      updated++;
+    } else if (pendingAppendByKey[key] !== undefined) {
+      var pIdx = pendingAppendByKey[key];
+      var pPrev = toAppend[pIdx];
+      var mergedPrio = explicitPrio || normalizePriorityValue_(pPrev[5], 'media') || 'media';
+      toAppend[pIdx] = [
+        key,
+        type,
+        sigla || pPrev[2],
+        materia || pPrev[3],
+        topico || pPrev[4],
+        mergedPrio,
+        priorityToWeight_(mergedPrio),
+        explicitOrigin || pPrev[7],
+        nowIso
+      ];
+    } else {
+      var initPrio = explicitPrio || 'media';
+      var newRow = [
+        key,
+        type,
+        sigla,
+        materia,
+        topico,
+        initPrio,
+        priorityToWeight_(initPrio),
+        explicitOrigin,
+        nowIso
+      ];
+      pendingAppendByKey[key] = toAppend.length;
+      toAppend.push(newRow);
+      inserted++;
+    }
+  }
+
+  if (toAppend.length > 0) {
+    var appendStart = Math.max(2, sh.getLastRow() + 1);
+    sh.getRange(appendStart, 1, toAppend.length, SYLLABUS_META_HEADERS.length).setValues(toAppend);
+  }
+
+  return {
+    updated: updated,
+    inserted: inserted,
+    total: updated + inserted,
+    sheetName: sh.getName()
+  };
+}
+
+function saveSyllabusMeta_(ss, payload) {
+  payload = payload || {};
+  var entries = Array.isArray(payload.metaEntries)
+    ? payload.metaEntries
+    : Array.isArray(payload.priorityMeta)
+      ? payload.priorityMeta
+      : [];
+  if (entries.length === 0) {
+    return { ok: false, error: 'Nenhum metadado de prioridade/origem informado.' };
+  }
+
+  var lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    var syncRes = upsertSyllabusMetaLocked_(ss, entries);
+    SpreadsheetApp.flush();
+    return {
+      ok: true,
+      spreadsheetId: ss.getId(),
+      sheetName: syncRes.sheetName || SYLLABUS_META_SHEET_NAME,
+      updated: syncRes.updated,
+      inserted: syncRes.inserted,
+      entries: readSyllabusMeta_(ss).entries,
+      message: 'Prioridades e origem salvas em "' + SYLLABUS_META_SHEET_NAME + '" (' + syncRes.total + ' registro(s)).',
+      timestamp: new Date().toISOString()
+    };
   } finally {
     lock.releaseLock();
   }

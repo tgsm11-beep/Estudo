@@ -147,6 +147,9 @@
     studentToken: (studentSession && studentSession.studentToken) || '',
     lockProfile: Boolean((studentSession && studentSession.lockProfile) || active.lockProfile),
     hoursLogSheetName: active.hoursLogSheetName || 'Log de Horas',
+    priorityMetaSheetName: active.priorityMetaSheetName || 'Prioridades_Edital',
+    sortMode:
+      localStorage.getItem(`estudo_sort_mode_${active.id}`) === 'weighted' ? 'weighted' : 'edital',
     hoursLogTypes: Array.isArray(active.hoursLogTypes) && active.hoursLogTypes.length > 0
       ? active.hoursLogTypes
       : ['Teoria/PDF', 'Questões', 'Revisão', 'Jurisprudência', 'Peças', 'Prova Oral', 'Simulado'],

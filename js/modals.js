@@ -24,6 +24,10 @@ import {
   triggerMentorshipPdfPrint
 } from './pdf-report.js';
 import {
+  buildExportFromComparison,
+  compareEditais
+} from './edital-compare.js';
+import {
   buildSyllabusTree,
   computeSyllabusDiff,
   editorTextToSubjects,
@@ -33,7 +37,16 @@ import {
   subjectsToEditorText
 } from './planner.js';
 import {
+  extractPriorityAndOriginMarkers,
+  getPriorityInfo,
+  normalizePriority,
+  priorityToWeight,
+  resolveItemMeta,
+  resolveSubjectMeta
+} from './priority.js';
+import {
   downloadFile,
+  fetchProfileItemsForCompare,
   isBuiltinProfile,
   loadSyllabusDraft,
   parseEditalPdfFile,
@@ -1148,12 +1161,15 @@ export function setupModals(getState, actions) {
       return;
     }
 
+    const prioMap = state.priorityMeta || {};
+
     listEl.innerHTML = filtered
       .map((subj) => {
         const isOpen = Boolean(q) || sylExpanded.has(subj.key);
         const isEditingSubj =
           sylEditingTarget && sylEditingTarget.type === 'materia' && sylEditingTarget.key === subj.key;
         const isAddingTopic = sylAddingTopicFor === subj.key;
+        const subjMeta = resolveSubjectMeta(prioMap, subj.materia, subj.sigla);
 
         const editSubjHtml = isEditingSubj
           ? `
@@ -1170,7 +1186,7 @@ export function setupModals(getState, actions) {
           ? `
             <form class="syl-inline-form syl-inline-topic-form" data-syl-add-topic-form="${escapeHtml(subj.key)}">
               <div class="syl-inline-topic-grid">
-                <textarea name="topics" rows="2" placeholder="Digite 1 ou mais tópicos (um por linha)…" required></textarea>
+                <textarea name="topics" rows="2" placeholder="Digite 1 ou mais tópicos (um por linha; opcional: [alta], [media], [baixa])…" required></textarea>
                 <select name="blocksMode">
                   <option value="abc">Blocos A, B e C</option>
                   <option value="single">Enxuto (1 bloco)</option>
@@ -1208,16 +1224,39 @@ export function setupModals(getState, actions) {
                     `;
                   }
 
+                  const tMeta = resolveItemMeta(prioMap, {
+                    materia: subj.materia,
+                    materiaRaw: subj.materiaRaw,
+                    sigla: subj.sigla,
+                    filtro: t.topico
+                  });
+                  const originPill =
+                    tMeta.origin === 'novo'
+                      ? '<span class="origin-pill is-novo">NOVO</span>'
+                      : tMeta.origin === 'comum'
+                        ? '<span class="origin-pill is-comum">Comum</span>'
+                        : '';
+
                   return `
                     <div class="syl-topic-row">
                       <div class="syl-topic-info">
                         <span class="syl-topic-name">${escapeHtml(t.topico)}</span>
                         <span class="syl-topic-meta">
+                          ${originPill}
                           <span class="badge badge-neutral">${t.blocos.length} bl.</span>
                           ${t.totalQuestions > 0 ? `<span class="badge badge-info">${t.totalQuestions} q.</span>` : ''}
                         </span>
                       </div>
                       <div class="syl-row-actions">
+                        <select class="prio-select is-${tMeta.code.toLowerCase()}"
+                          data-syl-topic-prio="${escapeHtml(subj.key)}"
+                          data-topic-name="${escapeHtml(t.topico)}"
+                          aria-label="Prioridade do tópico ${escapeHtml(t.topico)}"
+                          title="Prioridade / Incidência do tópico">
+                          <option value="alta" ${tMeta.key === 'alta' ? 'selected' : ''}>P1 Alta</option>
+                          <option value="media" ${tMeta.key === 'media' ? 'selected' : ''}>P2 Média</option>
+                          <option value="baixa" ${tMeta.key === 'baixa' ? 'selected' : ''}>P3 Baixa</option>
+                        </select>
                         <button type="button" class="btn btn-ghost btn-xs" data-syl-edit-topic="${escapeHtml(subj.key)}" data-topic-key="${escapeHtml(t.key)}" data-topic-name="${escapeHtml(t.topico)}" title="Renomear tópico">✎</button>
                         <button type="button" class="btn btn-danger-ghost btn-xs" data-syl-del-topic="${escapeHtml(subj.key)}" data-topic-name="${escapeHtml(t.topico)}" data-hist="${t.blocksWithHistory}" data-total="${t.blocos.length}" title="Remover tópico">🗑</button>
                       </div>
@@ -1239,6 +1278,14 @@ export function setupModals(getState, actions) {
                 <span class="field-hint">${subj.topics.length} tóp. · ${subj.totalBlocks} bl.</span>
               </button>
               <div class="syl-row-actions">
+                <select class="prio-select is-${subjMeta.code.toLowerCase()}"
+                  data-syl-subj-prio="${escapeHtml(subj.key)}"
+                  aria-label="Prioridade da matéria ${escapeHtml(subj.materia)}"
+                  title="Prioridade / Incidência da matéria">
+                  <option value="alta" ${subjMeta.key === 'alta' ? 'selected' : ''}>P1 Alta</option>
+                  <option value="media" ${subjMeta.key === 'media' ? 'selected' : ''}>P2 Média</option>
+                  <option value="baixa" ${subjMeta.key === 'baixa' ? 'selected' : ''}>P3 Baixa</option>
+                </select>
                 <button type="button" class="btn btn-secondary btn-xs" data-syl-open-add-topic="${escapeHtml(subj.key)}">+ Tópico</button>
                 <button type="button" class="btn btn-ghost btn-xs" data-syl-edit-subj="${escapeHtml(subj.key)}" title="Renomear matéria">✎</button>
                 <button type="button" class="btn btn-danger-ghost btn-xs" data-syl-del-subj="${escapeHtml(subj.key)}" title="Remover matéria">🗑</button>
@@ -1252,6 +1299,44 @@ export function setupModals(getState, actions) {
       .join('');
 
     const subjByKey = new Map(tree.map((s) => [s.key, s]));
+
+    listEl.querySelectorAll('[data-syl-subj-prio]').forEach((sel) => {
+      sel.addEventListener('change', async () => {
+        const subj = subjByKey.get(sel.dataset.sylSubjPrio);
+        if (!subj) return;
+        const priority = normalizePriority(sel.value);
+        await actions.updatePriorityMeta([
+          {
+            type: 'subject',
+            sigla: subj.sigla,
+            materia: subj.materia,
+            priority,
+            weight: priorityToWeight(priority)
+          }
+        ]);
+        renderSyllabusVisualList();
+      });
+    });
+
+    listEl.querySelectorAll('[data-syl-topic-prio]').forEach((sel) => {
+      sel.addEventListener('change', async () => {
+        const subj = subjByKey.get(sel.dataset.sylTopicPrio);
+        const topico = sel.dataset.topicName || '';
+        if (!subj || !topico) return;
+        const priority = normalizePriority(sel.value);
+        await actions.updatePriorityMeta([
+          {
+            type: 'topic',
+            sigla: subj.sigla,
+            materia: subj.materia,
+            topico,
+            priority,
+            weight: priorityToWeight(priority)
+          }
+        ]);
+        renderSyllabusVisualList();
+      });
+    });
 
     listEl.querySelectorAll('[data-syl-toggle-subj]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -1347,12 +1432,13 @@ export function setupModals(getState, actions) {
         e.preventDefault();
         const subj = subjByKey.get(form.dataset.sylAddTopicForm);
         if (!subj) return;
-        const lines = String(form.elements.topics?.value || '')
+        const rawLines = String(form.elements.topics?.value || '')
           .split(/\r?\n/)
           .map((l) => l.replace(/^[-•*]\s*/, '').trim())
           .filter(Boolean);
-        if (lines.length === 0) return;
+        if (rawLines.length === 0) return;
 
+        const subjPrio = resolveSubjectMeta(getState().priorityMeta || {}, subj.materia, subj.sigla);
         const mode = form.elements.blocksMode?.value || 'abc';
         const blocos = mode === 'single' ? ['A'] : ['A', 'B', 'C'];
         const submitBtn = form.querySelector('button[type="submit"]');
@@ -1361,15 +1447,20 @@ export function setupModals(getState, actions) {
           submitBtn.textContent = 'Salvando…';
         }
         try {
-          await actions.addSyllabusItems(
-            lines.map((topico) => ({
+          const parsedItems = rawLines.map((line) => {
+            const parsed = extractPriorityAndOriginMarkers(line);
+            const effPrio = parsed.priority || subjPrio.key || 'media';
+            return {
               materia: subj.materiaRaw || subj.materia,
               sigla: subj.sigla,
-              topico,
-              blocos
-            })),
-            mode
-          );
+              topico: parsed.cleanText || line,
+              blocos,
+              priority: effPrio,
+              weight: priorityToWeight(effPrio),
+              origin: parsed.origin || ''
+            };
+          });
+          await actions.addSyllabusItems(parsedItems, mode);
           sylAddingTopicFor = null;
         } finally {
           renderSyllabusVisualList();
@@ -1436,7 +1527,6 @@ export function setupModals(getState, actions) {
   }
 
   function updateSyllabusBatchPreview() {
-    const state = getState();
     const rawText = sylBatchText?.value || '';
     const mode = sylBatchBlocks?.value || 'abc';
     saveSyllabusDraft(rawText, window.ESTUDO_CONFIG?.id);
@@ -1481,10 +1571,11 @@ export function setupModals(getState, actions) {
             <strong>Pré-visualização do que será adicionado:</strong>
             <ul>
               ${previewItems
-                .map(
-                  (it) =>
-                    `<li><span class="badge badge-success">+ Novo</span> <strong>${escapeHtml(it.materia)}${it.sigla ? ` [${escapeHtml(it.sigla)}]` : ''}:</strong> ${escapeHtml(it.topico)} <span class="field-hint">(${it.blocos.length} bl.)</span></li>`
-                )
+                .map((it) => {
+                  const pInfo = getPriorityInfo(it.priority);
+                  const origBadge = it.origin === 'novo' ? ' <span class="origin-pill is-novo">NOVO</span>' : '';
+                  return `<li><span class="badge badge-success">+ Novo</span> <span class="prio-pill is-${pInfo.code.toLowerCase()}">${pInfo.code}</span>${origBadge} <strong>${escapeHtml(it.materia)}${it.sigla ? ` [${escapeHtml(it.sigla)}]` : ''}:</strong> ${escapeHtml(it.topico)} <span class="field-hint">(${it.blocos.length} bl.)</span></li>`;
+                })
                 .join('')}
               ${
                 diff.toAdd.length > previewItems.length
@@ -1499,6 +1590,25 @@ export function setupModals(getState, actions) {
   }
 
   sylSearchInp?.addEventListener('input', renderSyllabusVisualList);
+
+  document.getElementById('btn-syl-delegado-preset')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    const origTxt = btn.textContent;
+    btn.textContent = 'Aplicando…';
+    try {
+      await actions.applyDelegadoPriorityPreset();
+      renderSyllabusVisualList();
+    } finally {
+      btn.disabled = false;
+      btn.textContent = origTxt;
+    }
+  });
+
+  document.getElementById('btn-syl-open-compare')?.addEventListener('click', () => {
+    closeModal('modal-syllabus');
+    actions.openCompareEditaisModal();
+  });
 
   document.getElementById('btn-syl-toggle-new-subj')?.addEventListener('click', () => {
     sylNewSubjForm?.classList.toggle('hidden');
@@ -1515,6 +1625,7 @@ export function setupModals(getState, actions) {
     e.preventDefault();
     const materia = (document.getElementById('syl-new-materia')?.value || '').trim();
     const sigla = (document.getElementById('syl-new-sigla')?.value || '').trim().toUpperCase();
+    const subjPriority = normalizePriority(document.getElementById('syl-new-priority')?.value || 'media');
     const mode = document.getElementById('syl-new-blocks')?.value || 'abc';
     const topicLines = (document.getElementById('syl-new-first-topic')?.value || '')
       .split(/\r?\n/)
@@ -1533,10 +1644,28 @@ export function setupModals(getState, actions) {
     }
     try {
       const blocos = mode === 'single' ? ['A'] : ['A', 'B', 'C'];
-      await actions.addSyllabusItems(
-        topicLines.map((topico) => ({ materia, sigla, topico, blocos })),
-        mode
-      );
+      const itemsToAdd = topicLines.map((line) => {
+        const parsed = extractPriorityAndOriginMarkers(line);
+        const effPrio = parsed.priority || subjPriority;
+        return {
+          materia,
+          sigla,
+          topico: parsed.cleanText || line,
+          blocos,
+          priority: effPrio,
+          weight: priorityToWeight(effPrio),
+          origin: parsed.origin || ''
+        };
+      });
+      await actions.addSyllabusItems(itemsToAdd, mode, [
+        {
+          type: 'subject',
+          sigla,
+          materia,
+          priority: subjPriority,
+          weight: priorityToWeight(subjPriority)
+        }
+      ]);
       sylNewSubjForm.reset();
       sylNewSubjForm.classList.add('hidden');
     } finally {
@@ -1553,19 +1682,33 @@ export function setupModals(getState, actions) {
 
   document.getElementById('btn-syl-load-current')?.addEventListener('click', () => {
     const state = getState();
+    const prioMap = state.priorityMeta || {};
     const tree = buildSyllabusTree(getRawItems());
     const text = subjectsToEditorText(
-      tree.map((s) => ({
-        materia: s.materia,
-        sigla: s.sigla,
-        topics: s.topics.map((t) => t.topico)
-      }))
+      tree.map((s) => {
+        const sm = resolveSubjectMeta(prioMap, s.materia, s.sigla);
+        return {
+          materia: s.materia,
+          sigla: s.sigla,
+          priority: sm.key,
+          topics: s.topics.map((t) => t.topico),
+          topicMeta: s.topics.map((t) => {
+            const tm = resolveItemMeta(prioMap, {
+              materia: s.materia,
+              materiaRaw: s.materiaRaw,
+              sigla: s.sigla,
+              filtro: t.topico
+            });
+            return { priority: tm.key, origin: tm.origin };
+          })
+        };
+      })
     );
     if (sylBatchText) {
       sylBatchText.value = text;
       updateSyllabusBatchPreview();
     }
-    actions.toast('Edital atual carregado no editor. Adicione novos tópicos abaixo das matérias!', 'default');
+    actions.toast('Edital atual carregado no editor com suas prioridades.', 'default');
   });
 
   document.getElementById('btn-syl-clear-batch')?.addEventListener('click', () => {
@@ -2241,6 +2384,428 @@ export function setupModals(getState, actions) {
     }
   });
 
+  // =========================================================================
+  // Modal 8: Comparador / Cruzamento de Editais (#modal-compare-editais)
+  // =========================================================================
+  const selCompareBase = document.getElementById('compare-base-profile');
+  const selCompareBProfile = document.getElementById('compare-b-profile');
+  const wrapCompareBText = document.getElementById('compare-b-text-wrap');
+  const wrapCompareBProfile = document.getElementById('compare-b-profile-wrap');
+  const txtCompareB = document.getElementById('compare-b-text');
+  const inpCompareBPdf = document.getElementById('compare-b-pdf-input');
+  const elCompareBPdfStatus = document.getElementById('compare-b-pdf-status');
+  const inpCompareLabel = document.getElementById('compare-label-input');
+  const btnRunCompare = document.getElementById('btn-run-compare-editais');
+  const secCompareResults = document.getElementById('compare-results-section');
+  const gridCompareSummary = document.getElementById('compare-summary-grid');
+  const listCompareItems = document.getElementById('compare-items-list');
+  const inpCompareSearch = document.getElementById('compare-result-search');
+  const chkCompareIncludeParcial = document.getElementById('compare-include-parcial');
+  const btnCompareGenNew = document.getElementById('btn-compare-generate-new-plan');
+  const btnCompareExport = document.getElementById('btn-compare-export-schedule');
+  const elCompareBaseCount = document.getElementById('compare-base-count');
+
+  let cmpSourceBMode = 'text'; // 'text' | 'profile'
+  let cmpActiveFilter = 'all'; // 'all' | 'novo' | 'parcial' | 'comum'
+  let cmpBaseItemsCache = [];
+  let cmpNewSubjectsCache = [];
+  let cmpManualOverrides = {};
+  let cmpInheritOverrides = {};
+  let cmpPriorityOverrides = {};
+  let cmpLastResult = null;
+
+  function setCompareSourceBMode(mode) {
+    cmpSourceBMode = mode === 'profile' ? 'profile' : 'text';
+    document.querySelectorAll('[data-compare-b-mode]').forEach((btn) => {
+      btn.classList.toggle('is-active', btn.dataset.compareBMode === cmpSourceBMode);
+    });
+    wrapCompareBText?.classList.toggle('hidden', cmpSourceBMode !== 'text');
+    wrapCompareBProfile?.classList.toggle('hidden', cmpSourceBMode !== 'profile');
+  }
+
+  document.querySelectorAll('[data-compare-b-mode]').forEach((btn) => {
+    btn.addEventListener('click', () => setCompareSourceBMode(btn.dataset.compareBMode));
+  });
+
+  function populateCompareProfileSelects() {
+    const profiles = Object.values(window.ESTUDO_PROFILES || {});
+    const activeId = window.ESTUDO_CONFIG?.id || 'trt-rs';
+
+    const optsHtml = profiles
+      .map((p) => {
+        const title = String(p.appTitle || p.id).replace(/^Painel de Estudo\s*[—–-]\s*/i, '');
+        return `<option value="${escapeHtml(p.id)}">${escapeHtml(title)}${p.id === activeId ? ' (ativo)' : ''}</option>`;
+      })
+      .join('');
+
+    if (selCompareBase) {
+      selCompareBase.innerHTML = optsHtml;
+      selCompareBase.value = activeId;
+    }
+    if (selCompareBProfile) {
+      const otherProfiles = profiles.filter((p) => p.id !== activeId);
+      selCompareBProfile.innerHTML =
+        otherProfiles.length > 0
+          ? otherProfiles
+              .map((p) => {
+                const title = String(p.appTitle || p.id).replace(/^Painel de Estudo\s*[—–-]\s*/i, '');
+                return `<option value="${escapeHtml(p.id)}">${escapeHtml(title)}</option>`;
+              })
+              .join('')
+          : `<option value="">Nenhum outro perfil salvo (use "Colar texto / PDF")</option>`;
+    }
+  }
+
+  inpCompareBPdf?.addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (elCompareBPdfStatus) elCompareBPdfStatus.textContent = `Extraindo texto de "${file.name}"…`;
+    try {
+      const parsed = await parseEditalPdfFile(file);
+      const subjects = Array.isArray(parsed?.subjects) ? parsed.subjects : [];
+      if (subjects.length > 0 && txtCompareB) {
+        txtCompareB.value = subjectsToEditorText(subjects);
+        if (inpCompareLabel && !inpCompareLabel.value.trim()) {
+          inpCompareLabel.value = file.name.replace(/\.pdf$/i, '').slice(0, 60);
+        }
+        if (elCompareBPdfStatus) {
+          elCompareBPdfStatus.textContent = `Extraído com sucesso: ${subjects.length} matéria(s) de "${file.name}". Clique em "Comparar Editais".`;
+        }
+      } else {
+        if (elCompareBPdfStatus) {
+          elCompareBPdfStatus.textContent = 'Não foi possível estruturar o PDF automaticamente; cole o texto manualmente acima.';
+        }
+      }
+    } catch (err) {
+      if (elCompareBPdfStatus) {
+        elCompareBPdfStatus.textContent = `Erro ao ler PDF: ${err instanceof Error ? err.message : 'tente colar o texto.'}`;
+      }
+    } finally {
+      e.target.value = '';
+    }
+  });
+
+  function recomputeAndRenderCompareResults() {
+    const state = getState();
+    const goal = normalizeStudyGoal(window.ESTUDO_CONFIG?.studyGoal);
+    const hoursPerWeekBudget = Math.max(1, (goal.daysPerWeek || 6) * (goal.hoursPerDay || 3));
+
+    cmpLastResult = compareEditais({
+      baseItems: cmpBaseItemsCache,
+      newSubjects: cmpNewSubjectsCache,
+      baseMetaMap: state.priorityMeta || {},
+      structureMode: goal.structureMode,
+      blockMinutes: goal.blockMinutes,
+      hoursPerWeekBudget,
+      manualOverrides: cmpManualOverrides,
+      inheritHistoryOverrides: cmpInheritOverrides,
+      priorityOverrides: cmpPriorityOverrides
+    });
+
+    const { items, summary } = cmpLastResult;
+    secCompareResults?.classList.remove('hidden');
+
+    const elAll = document.getElementById('cmp-cnt-all');
+    const elNovo = document.getElementById('cmp-cnt-novo');
+    const elParcial = document.getElementById('cmp-cnt-parcial');
+    const elComum = document.getElementById('cmp-cnt-comum');
+    if (elAll) elAll.textContent = String(summary.totalNewEdital);
+    if (elNovo) elNovo.textContent = String(summary.novoCount);
+    if (elParcial) elParcial.textContent = String(summary.parcialCount);
+    if (elComum) elComum.textContent = String(summary.comumCount);
+
+    const includeParcial = Boolean(chkCompareIncludeParcial?.checked);
+    const effectiveNewCount = summary.novoCount + (includeParcial ? summary.parcialCount : 0);
+    const effectiveNewBlocks = summary.novoBlocks + (includeParcial ? summary.parcialBlocks : 0);
+    const effectiveNewHours = summary.novoHours + (includeParcial ? summary.parcialHours : 0);
+
+    if (gridCompareSummary) {
+      gridCompareSummary.innerHTML = `
+        <div class="compare-kpi-box is-overlap">
+          <span>Aproveitamento entre editais</span>
+          <strong class="mono">${summary.overlapPct.toFixed(1).replace('.', ',')}%</strong>
+          <small>${summary.comumCount} comuns de ${summary.totalNewEdital} tópicos</small>
+        </div>
+        <div class="compare-kpi-box is-novo">
+          <span>Estudo Novo (exclusivo B)</span>
+          <strong class="mono">${effectiveNewCount} tóp.</strong>
+          <small>${summary.parcialCount} parcial(is) em revisão</small>
+        </div>
+        <div class="compare-kpi-box is-hours">
+          <span>Horas só p/ Estudo Novo</span>
+          <strong class="mono">${effectiveNewHours.toFixed(1).replace('.', ',')}h</strong>
+          <small>${effectiveNewBlocks} bl. · ${summary.blockMinutes} min/bl (${summary.structureMode === 'enxuto' ? 'Enxuto' : 'A/B/C'})</small>
+        </div>
+        <div class="compare-kpi-box is-review">
+          <span>Revisão de comuns fracos</span>
+          <strong class="mono">${summary.weakComumCount} tóp.</strong>
+          <small>${summary.novoWeeks > 0 ? `~${summary.novoWeeks} sem. p/ zerar o novo` : 'Edital coberto'}</small>
+        </div>
+      `;
+    }
+
+    if (btnCompareGenNew) btnCompareGenNew.disabled = effectiveNewCount === 0 && summary.weakComumCount === 0;
+    if (btnCompareExport) {
+      btnCompareExport.disabled = effectiveNewCount === 0 && summary.comumCount === 0;
+      btnCompareExport.textContent =
+        effectiveNewCount > 0
+          ? `Exportar ${effectiveNewCount} tópico${effectiveNewCount === 1 ? '' : 's'} NOVO(s) no cronograma`
+          : 'Salvar metadados (sem duplicar comuns)';
+    }
+
+    const q = (inpCompareSearch?.value || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .trim();
+
+    const filtered = items.filter((it) => {
+      if (cmpActiveFilter !== 'all' && it.status !== cmpActiveFilter) return false;
+      if (!q) return true;
+      const hay = `${it.sigla} ${it.materia} ${it.topico} ${it.matchedBase?.filtro || ''}`
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase();
+      return hay.includes(q);
+    });
+
+    if (!listCompareItems) return;
+    if (filtered.length === 0) {
+      listCompareItems.innerHTML = `<div class="hours-empty-state"><p>Nenhum item encontrado com o filtro atual.</p></div>`;
+      return;
+    }
+
+    listCompareItems.innerHTML = filtered
+      .map((it) => {
+        const statusBadge =
+          it.status === 'novo'
+            ? '<span class="origin-pill is-novo">NOVO</span>'
+            : it.status === 'parcial'
+              ? `<span class="badge badge-warning">Parcial · ${it.scorePct}%</span>`
+              : `<span class="badge badge-success">Comum · ${it.scorePct}%</span>`;
+
+        const matchDetail =
+          it.matchedBase && it.status !== 'novo'
+            ? `<div class="compare-match-detail">
+                 <span>Base A: <strong>${escapeHtml(it.matchedBase.sigla || it.matchedBase.materia)}</strong> — ${escapeHtml(it.matchedBase.filtro)}</span>
+                 ${
+                   it.matchedBase.studied
+                     ? `<span class="badge badge-info">${it.matchedBase.totalQuestoes} q · ${formatPct(it.matchedBase.aproveitamento)}</span>`
+                     : `<span class="badge badge-neutral">Ainda não estudado na Base A</span>`
+                 }
+               </div>`
+            : it.matchedBase && it.scorePct >= 30
+              ? `<div class="compare-match-detail"><span>Mais próximo na Base A (${it.scorePct}%): ${escapeHtml(it.matchedBase.filtro)}</span></div>`
+              : '';
+
+        let controlsHtml = '';
+        if (it.status === 'parcial') {
+          controlsHtml = `
+            <button type="button" class="btn btn-secondary btn-xs" data-cmp-set-status="${escapeHtml(it.id)}" data-status="comum">✓ Vincular (Comum)</button>
+            <button type="button" class="btn btn-primary btn-xs" data-cmp-set-status="${escapeHtml(it.id)}" data-status="novo">Tratar como NOVO</button>
+          `;
+        } else if (it.status === 'comum') {
+          controlsHtml = `
+            ${
+              it.matchedBase?.studied
+                ? `<label class="compare-inherit-chk"><input type="checkbox" data-cmp-inherit="${escapeHtml(it.id)}" ${it.inheritHistory ? 'checked' : ''}> Herdar histórico</label>`
+                : ''
+            }
+            <button type="button" class="btn btn-ghost btn-xs" data-cmp-set-status="${escapeHtml(it.id)}" data-status="novo" title="Desvincular e estudar como novo">Desvincular</button>
+          `;
+        } else {
+          controlsHtml = `
+            ${
+              it.isManualOverride
+                ? `<button type="button" class="btn btn-ghost btn-xs" data-cmp-reset-status="${escapeHtml(it.id)}" title="Voltar à classificação automática">↺ Auto</button>`
+                : ''
+            }
+          `;
+        }
+
+        return `
+          <div class="compare-item-row is-${it.status}">
+            <div class="compare-item-main">
+              <div class="compare-item-top">
+                ${statusBadge}
+                <span class="sigla-tag">${escapeHtml(it.sigla || 'MAT')}</span>
+                <strong>${escapeHtml(it.materia)}</strong>
+                <span class="compare-item-topic">${escapeHtml(it.topico)}</span>
+              </div>
+              ${matchDetail}
+            </div>
+            <div class="compare-item-actions">
+              <select class="prio-select is-${it.priorityCode.toLowerCase()}" data-cmp-prio="${escapeHtml(it.id)}" aria-label="Prioridade de ${escapeHtml(it.topico)}">
+                <option value="alta" ${it.priority === 'alta' ? 'selected' : ''}>P1 Alta</option>
+                <option value="media" ${it.priority === 'media' ? 'selected' : ''}>P2 Média</option>
+                <option value="baixa" ${it.priority === 'baixa' ? 'selected' : ''}>P3 Baixa</option>
+              </select>
+              ${controlsHtml}
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+
+    listCompareItems.querySelectorAll('[data-cmp-set-status]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        cmpManualOverrides[btn.dataset.cmpSetStatus] = btn.dataset.status;
+        recomputeAndRenderCompareResults();
+      });
+    });
+
+    listCompareItems.querySelectorAll('[data-cmp-reset-status]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        delete cmpManualOverrides[btn.dataset.cmpResetStatus];
+        recomputeAndRenderCompareResults();
+      });
+    });
+
+    listCompareItems.querySelectorAll('[data-cmp-inherit]').forEach((chk) => {
+      chk.addEventListener('change', () => {
+        cmpInheritOverrides[chk.dataset.cmpInherit] = chk.checked;
+        recomputeAndRenderCompareResults();
+      });
+    });
+
+    listCompareItems.querySelectorAll('[data-cmp-prio]').forEach((sel) => {
+      sel.addEventListener('change', () => {
+        cmpPriorityOverrides[sel.dataset.cmpPrio] = normalizePriority(sel.value);
+        recomputeAndRenderCompareResults();
+      });
+    });
+  }
+
+  document.querySelectorAll('[data-compare-filter]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      cmpActiveFilter = btn.dataset.compareFilter || 'all';
+      document.querySelectorAll('[data-compare-filter]').forEach((b) => {
+        b.classList.toggle('is-active', b.dataset.compareFilter === cmpActiveFilter);
+      });
+      if (cmpLastResult) recomputeAndRenderCompareResults();
+    });
+  });
+
+  inpCompareSearch?.addEventListener('input', () => {
+    if (cmpLastResult) recomputeAndRenderCompareResults();
+  });
+
+  chkCompareIncludeParcial?.addEventListener('change', () => {
+    if (cmpLastResult) recomputeAndRenderCompareResults();
+  });
+
+  btnRunCompare?.addEventListener('click', async () => {
+    const activeId = window.ESTUDO_CONFIG?.id || 'trt-rs';
+    const baseProfileId = selCompareBase?.value || activeId;
+
+    btnRunCompare.disabled = true;
+    btnRunCompare.textContent = 'Comparando…';
+    try {
+      // 1. Carrega Edital Base (A)
+      if (baseProfileId === activeId) {
+        cmpBaseItemsCache = getRawItems();
+      } else {
+        const baseCfg = window.ESTUDO_PROFILES?.[baseProfileId];
+        if (!baseCfg) throw new Error('Perfil base não encontrado.');
+        cmpBaseItemsCache = await fetchProfileItemsForCompare(baseCfg);
+      }
+      if (elCompareBaseCount) {
+        elCompareBaseCount.textContent = `${buildSyllabusTree(cmpBaseItemsCache).reduce((s, m) => s + m.topics.length, 0)} tópicos na base`;
+      }
+
+      // 2. Carrega Edital Novo (B)
+      if (cmpSourceBMode === 'profile') {
+        const bProfileId = selCompareBProfile?.value || '';
+        const bCfg = window.ESTUDO_PROFILES?.[bProfileId];
+        if (!bCfg) {
+          actions.toast('Selecione um perfil salvo ou mude para "Colar texto / PDF".', 'warning');
+          return;
+        }
+        const bItems =
+          bProfileId === activeId ? getRawItems() : await fetchProfileItemsForCompare(bCfg);
+        const treeB = buildSyllabusTree(bItems);
+        cmpNewSubjectsCache = treeB.map((s) => ({
+          materia: s.materia,
+          sigla: s.sigla,
+          priority: null,
+          topics: s.topics.map((t) => t.topico),
+          topicMeta: s.topics.map(() => ({ priority: null, origin: '' }))
+        }));
+      } else {
+        const rawText = (txtCompareB?.value || '').trim();
+        if (!rawText) {
+          actions.toast('Cole o texto estruturado do Edital B ou carregue um PDF primeiro.', 'warning');
+          return;
+        }
+        cmpNewSubjectsCache = editorTextToSubjects(rawText);
+      }
+
+      if (cmpNewSubjectsCache.length === 0) {
+        actions.toast('Nenhum tópico encontrado no Edital B. Use "# Matéria [SIGLA]" e "- Tópico".', 'warning');
+        return;
+      }
+
+      cmpManualOverrides = {};
+      cmpInheritOverrides = {};
+      cmpPriorityOverrides = {};
+      cmpActiveFilter = 'all';
+      document.querySelectorAll('[data-compare-filter]').forEach((b) => {
+        b.classList.toggle('is-active', b.dataset.compareFilter === 'all');
+      });
+
+      recomputeAndRenderCompareResults();
+    } catch (err) {
+      actions.toast(`Falha ao comparar editais: ${err instanceof Error ? err.message : 'erro desconhecido'}`, 'danger');
+    } finally {
+      btnRunCompare.disabled = false;
+      btnRunCompare.textContent = '⇄ Comparar Editais';
+    }
+  });
+
+  btnCompareGenNew?.addEventListener('click', async () => {
+    if (!cmpLastResult) return;
+    const includeParcial = Boolean(chkCompareIncludeParcial?.checked);
+    const label = (inpCompareLabel?.value || '').trim() || 'Estudo Novo (Comparativo)';
+    const exported = buildExportFromComparison(cmpLastResult, includeParcial);
+
+    btnCompareGenNew.disabled = true;
+    const orig = btnCompareGenNew.textContent;
+    btnCompareGenNew.textContent = 'Gerando plano…';
+    try {
+      await actions.activateNewStudyPlanFromCompare({
+        label,
+        exported,
+        summary: cmpLastResult.summary
+      });
+      closeModal('modal-compare-editais');
+    } finally {
+      btnCompareGenNew.disabled = false;
+      btnCompareGenNew.textContent = orig;
+    }
+  });
+
+  btnCompareExport?.addEventListener('click', async () => {
+    if (!cmpLastResult) return;
+    const includeParcial = Boolean(chkCompareIncludeParcial?.checked);
+    const exported = buildExportFromComparison(cmpLastResult, includeParcial);
+    const goal = normalizeStudyGoal(window.ESTUDO_CONFIG?.studyGoal);
+    const blocksMode = goal.structureMode === 'enxuto' ? 'single' : 'abc';
+
+    btnCompareExport.disabled = true;
+    const orig = btnCompareExport.textContent;
+    btnCompareExport.textContent = 'Exportando…';
+    try {
+      await actions.exportComparisonToSchedule({
+        exported,
+        blocksMode
+      });
+      closeModal('modal-compare-editais');
+    } finally {
+      btnCompareExport.disabled = false;
+      btnCompareExport.textContent = orig;
+    }
+  });
+
   return {
     openCycleModal({ rowNumber, sigla, filtro, bloco, cycleNum } = {}) {
       const state = getState();
@@ -2543,6 +3108,17 @@ export function setupModals(getState, actions) {
 
       updatePdfCheckPreview();
       openModal('modal-pdf-check');
+    },
+
+    openCompareEditaisModal() {
+      populateCompareProfileSelects();
+      const baseTree = buildSyllabusTree(getRawItems());
+      const baseTopicsCount = baseTree.reduce((s, m) => s + m.topics.length, 0);
+      if (elCompareBaseCount) {
+        elCompareBaseCount.textContent = `${baseTopicsCount} tópicos no perfil ativo`;
+      }
+      setCompareSourceBMode(cmpSourceBMode);
+      openModal('modal-compare-editais');
     }
   };
 }

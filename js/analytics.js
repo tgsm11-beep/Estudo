@@ -1010,13 +1010,9 @@ export function extendPlanWeeksToGoal(sheetWeeks = [], goalData = null, extended
   const overrides =
     extendedSessionsMap && typeof extendedSessionsMap === 'object' ? extendedSessionsMap : {};
 
+  const isEnxuto = goal?.structureMode === 'enxuto';
   const result = [];
   for (let w = 1; w <= totalWeeks; w++) {
-    if (sheetMap.has(w)) {
-      result.push(sheetMap.get(w));
-      continue;
-    }
-
     const schedWeek = schedByWeekNum.get(w);
     const weekBlocks = Array.isArray(schedWeek?.blocks) ? schedWeek.blocks : [];
 
@@ -1029,6 +1025,43 @@ export function extendPlanWeeksToGoal(sheetWeeks = [], goalData = null, extended
           dayBuckets[dIdx].push(weekBlocks[i]);
         }
       }
+    }
+
+    if (sheetMap.has(w)) {
+      const sw = sheetMap.get(w);
+      const hasRealContent = (sw.days || []).some((d) =>
+        (d.sessions || []).some((s) => (!s.isSuggested && Boolean(s.activity)) || s.checked || s.pending)
+      );
+      if (!hasRealContent && weekBlocks.length > 0) {
+        const hydratedDays = (sw.days || []).map((d, dOffset) => {
+          const suggestedList = dayBuckets[dOffset] || [];
+          const sessions = (d.sessions || []).map((s, sIdx) => {
+            const suggestedBlock = suggestedList[sIdx];
+            if (!suggestedBlock) return s;
+            const blkTag = !isEnxuto && suggestedBlock.bloco ? ` (Bloco ${suggestedBlock.bloco})` : '';
+            const revPrefix = suggestedBlock.isCommonReview ? '[Revisão] ' : '';
+            return {
+              ...s,
+              isSuggested: true,
+              status: 'Sugerida',
+              activity: `${revPrefix}${suggestedBlock.sigla} — ${suggestedBlock.filtro}${blkTag}`,
+              questions: String(avgQuestions),
+              time: estTimeStr,
+              questionsNum: avgQuestions,
+              timeMinutes: blockMins,
+              priority: suggestedBlock.priority || 'media',
+              priorityCode: suggestedBlock.priorityCode || 'P2',
+              origin: suggestedBlock.origin || '',
+              isCommonReview: Boolean(suggestedBlock.isCommonReview)
+            };
+          });
+          return { ...d, sessions };
+        });
+        result.push({ ...sw, days: hydratedDays });
+      } else {
+        result.push(sw);
+      }
+      continue;
     }
 
     const days = DAY_NAMES.map((dayName, dOffset) => {
@@ -1056,8 +1089,9 @@ export function extendPlanWeeksToGoal(sheetWeeks = [], goalData = null, extended
           time = String(saved.time || '');
           checked = Boolean(saved.checked);
         } else if (suggestedBlock) {
-          const blkTag = suggestedBlock.bloco ? ` (Bloco ${suggestedBlock.bloco})` : '';
-          activity = `${suggestedBlock.sigla} — ${suggestedBlock.filtro}${blkTag}`;
+          const blkTag = !isEnxuto && suggestedBlock.bloco ? ` (Bloco ${suggestedBlock.bloco})` : '';
+          const revPrefix = suggestedBlock.isCommonReview ? '[Revisão] ' : '';
+          activity = `${revPrefix}${suggestedBlock.sigla} — ${suggestedBlock.filtro}${blkTag}`;
           questions = String(avgQuestions);
           time = estTimeStr;
           checked = false;
@@ -1083,6 +1117,10 @@ export function extendPlanWeeksToGoal(sheetWeeks = [], goalData = null, extended
           status,
           activity,
           questions,
+          priority: suggestedBlock?.priority || '',
+          priorityCode: suggestedBlock?.priorityCode || '',
+          origin: suggestedBlock?.origin || '',
+          isCommonReview: Boolean(suggestedBlock?.isCommonReview),
           questionsNum: parseIntBR(questions),
           time,
           timeMinutes: parseDurationMinutes(time),

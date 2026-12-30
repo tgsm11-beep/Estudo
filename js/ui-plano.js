@@ -1,6 +1,7 @@
 import { formatInt } from './charts.js';
 import { formatMinutesHM, normalizeText } from './parser.js';
 import { computePdfCheckProgress, findPdfCheckRecord } from './pdf-checklist.js';
+import { resolveItemMeta } from './priority.js';
 
 function escapeHtml(str) {
   return String(str ?? '')
@@ -205,6 +206,21 @@ export function renderPlano(container, state, actions) {
                 : '';
 
           const matched = !isEmpty && s.activity ? matchSessionToRegistroItem(s.activity, rawItems) : null;
+          const resolvedPrio = matched
+            ? resolveItemMeta(state.priorityMeta || {}, matched)
+            : s.priorityCode
+              ? { code: s.priorityCode, origin: s.origin || '' }
+              : null;
+          const prioTagHtml = resolvedPrio?.code
+            ? `<span class="prio-pill is-${resolvedPrio.code.toLowerCase()}" title="Prioridade de incidência ${resolvedPrio.code}">${resolvedPrio.code}</span>`
+            : '';
+          const originTagHtml =
+            (resolvedPrio?.origin || s.origin) === 'novo'
+              ? '<span class="origin-pill is-novo">NOVO</span>'
+              : s.isCommonReview
+                ? '<span class="origin-pill is-review">REV</span>'
+                : '';
+
           const pdfRec = matched
             ? findPdfCheckRecord(pdfMap, {
                 sigla: matched.sigla,
@@ -247,7 +263,7 @@ export function renderPlano(container, state, actions) {
                  role="button" tabindex="0"
                  title="Clique para editar ou marcar como cumprida">
               <div class="plan-session-top">
-                <span>Sessão ${s.sessionNum}${s.pending ? ' ●' : ''}</span>
+                <span style="display:inline-flex;align-items:center;gap:4px;">Sessão ${s.sessionNum}${s.pending ? ' ●' : ''} ${prioTagHtml}${originTagHtml}</span>
                 ${statusTag}
               </div>
               <div class="plan-session-act">
@@ -281,8 +297,10 @@ export function renderPlano(container, state, actions) {
     })
     .join('');
 
+  const sortMode = state.sortMode === 'weighted' ? 'weighted' : 'edital';
+  const newFocus = state.goal?.newStudyFocusSummary;
   const goalSummaryText = activeGoal
-    ? `Meta ativa: ${activeGoal.targetWeeks} semana${activeGoal.targetWeeks === 1 ? '' : 's'} (${activeGoal.daysPerWeek}d/sem · ${String(activeGoal.hoursPerDay).replace('.', ',')}h/dia).`
+    ? `Meta ativa: ${activeGoal.targetWeeks} semana${activeGoal.targetWeeks === 1 ? '' : 's'} (${activeGoal.daysPerWeek}d/sem · ${String(activeGoal.hoursPerDay).replace('.', ',')}h/dia) · ${sortMode === 'weighted' ? 'Maior incidência primeiro (P1→P3)' : 'Ordem do edital'}.`
     : 'Acompanhamento completo das semanas do Plano de Estudos.';
 
   container.innerHTML = `
@@ -294,6 +312,13 @@ export function renderPlano(container, state, actions) {
         </p>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+        <div class="sort-toggle-group" role="group" aria-label="Ordenação do plano">
+          <button type="button" class="sort-toggle-btn ${sortMode === 'weighted' ? 'is-active' : ''}" data-set-sort-mode="weighted">Maior incidência</button>
+          <button type="button" class="sort-toggle-btn ${sortMode !== 'weighted' ? 'is-active' : ''}" data-set-sort-mode="edital">Ordem do edital</button>
+        </div>
+        <button type="button" class="btn btn-secondary btn-sm" id="btn-open-compare-plano">
+          ⇄ Comparar Editais
+        </button>
         <button type="button" class="btn btn-secondary btn-sm" id="btn-open-ai-plano">
           ✨ IA Cronograma
         </button>
@@ -305,6 +330,20 @@ export function renderPlano(container, state, actions) {
         </button>
       </div>
     </div>
+
+    ${
+      newFocus?.active
+        ? `
+      <div class="new-study-focus-banner">
+        <div>
+          <strong>⚡ Plano filtrado para Estudo Novo (${escapeHtml(newFocus.label)})</strong>
+          <span>Exibindo sugestões focadas nos ${newFocus.newBlocksCount} itens exclusivos <code>NOVO</code>${newFocus.weakReviewCount > 0 ? ` + ${newFocus.weakReviewCount} revisões de comuns abaixo de 85%` : ''}.</span>
+        </div>
+        <button type="button" class="btn btn-secondary btn-xs" id="btn-clear-focus-plano">Mostrar edital completo</button>
+      </div>
+    `
+        : ''
+    }
 
     <div class="kpi-grid">
       <article class="kpi-card">
@@ -351,6 +390,20 @@ export function renderPlano(container, state, actions) {
 
     <div class="plan-week-grid">${daysGridHtml}</div>
   `;
+
+  container.querySelectorAll('[data-set-sort-mode]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      actions.setSortMode(btn.dataset.setSortMode);
+    });
+  });
+
+  container.querySelector('#btn-open-compare-plano')?.addEventListener('click', () => {
+    actions.openCompareEditaisModal();
+  });
+
+  container.querySelector('#btn-clear-focus-plano')?.addEventListener('click', () => {
+    actions.clearNewStudyFocus();
+  });
 
   container.querySelector('#btn-open-ai-plano')?.addEventListener('click', () => {
     actions.openAiScheduleModal();

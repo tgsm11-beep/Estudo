@@ -837,6 +837,45 @@ export function buildMentorshipReportHtml(state = {}, config = {}, mentorNotes =
         </div>
       </section>
 
+      ${
+        goalData?.priorityCoverage?.tiers?.length
+          ? `
+      <!-- Cobertura por Faixa de Incidência (P1, P2, P3) -->
+      <section class="pdf-section pdf-avoid-break">
+        <h2 class="pdf-section-title">3.1. Cobertura por Faixa de Incidência em Prova (P1 · P2 · P3)</h2>
+        <table class="pdf-table">
+          <thead>
+            <tr>
+              <th>Faixa / Peso</th>
+              <th class="num">Tópicos Estudados</th>
+              <th class="num">Cobertura</th>
+              <th class="num">${isEnxuto ? 'Tópicos Rest.' : 'Blocos Rest.'}</th>
+              <th class="num">Horas Est.</th>
+              <th class="num">Aproveitamento</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${goalData.priorityCoverage.tiers
+              .map(
+                (t) => `
+              <tr>
+                <td><strong style="color:${t.color};">${escapePdfHtml(t.code)}</strong> · ${escapePdfHtml(t.label)} <span class="pdf-chip">peso ${t.weight}</span></td>
+                <td class="num">${safePdfInt(t.studiedTopics, '0')}/${safePdfInt(t.totalTopics, '0')}</td>
+                <td class="num"><strong>${safePdfPct(t.pctConcluido)}</strong></td>
+                <td class="num">${safePdfInt(t.remainingBlocks, '0')}</td>
+                <td class="num">${safePdfHours(t.estimatedHours)}</td>
+                <td class="num">${t.aproveitamento !== null ? `<strong style="color:${pdfPctToneColor(t.aproveitamento)};">${safePdfPct(t.aproveitamento)}</strong>` : '—'}</td>
+              </tr>
+            `
+              )
+              .join('')}
+          </tbody>
+        </table>
+      </section>
+      `
+          : ''
+      }
+
       <!-- Diagnóstico para Mentoria -->
       <section class="pdf-section pdf-avoid-break">
         <h2 class="pdf-section-title">4. Diagnóstico para Mentoria</h2>
