@@ -132,7 +132,7 @@ export function formatShortDateBRFromMs(ms) {
  * Intercala blocos restantes por matéria usando chave (i + 0.5) / n para distribuir
  * proporcionalmente todas as disciplinas ao longo das semanas do plano.
  */
-function interleaveBySubject(items) {
+function interleaveBySubject(items, subjectTieBreakerMap = null) {
   const groups = new Map();
   for (const item of items) {
     if (!groups.has(item.sigla)) groups.set(item.sigla, []);
@@ -140,19 +140,31 @@ function interleaveBySubject(items) {
   }
 
   const scored = [];
-  for (const [, list] of groups.entries()) {
+  for (const [sigla, list] of groups.entries()) {
     const n = list.length;
+    const stats = subjectTieBreakerMap ? subjectTieBreakerMap.get(sigla) : null;
+    const coveragePct = stats ? stats.pctDone : 100;
+    const errorRate = stats ? stats.errorRate : 0;
+    const origOrder = stats ? stats.origOrder : (list[0]?.rowNumber ?? 0);
     list.forEach((item, idx) => {
       scored.push({
         item,
         key: (idx + 0.5) / n,
-        groupSize: n
+        groupSize: n,
+        coveragePct,
+        errorRate,
+        origOrder
       });
     });
   }
 
   scored.sort((a, b) => {
     if (Math.abs(a.key - b.key) > 1e-9) return a.key - b.key;
+    if (subjectTieBreakerMap) {
+      if (Math.abs(a.coveragePct - b.coveragePct) > 0.05) return a.coveragePct - b.coveragePct;
+      if (Math.abs(b.errorRate - a.errorRate) > 0.05) return b.errorRate - a.errorRate;
+      if (a.origOrder !== b.origOrder) return a.origOrder - b.origOrder;
+    }
     if (b.groupSize !== a.groupSize) return b.groupSize - a.groupSize;
     return a.item.rowNumber - b.item.rowNumber;
   });
@@ -161,10 +173,12 @@ function interleaveBySubject(items) {
 }
 
 /**
- * Ordenação ponderada por incidência em prova (P1 Alta -> P2 Média -> P3 Baixa),
- * intercalando matérias dentro de cada faixa para manter ritmo equilibrado no topo.
+ * Ordenação ponderada transparente:
+ *  1) Faixa de incidência do preset (P1 peso 5 -> P2 peso 3 -> P3 peso 1)
+ *  2) Desempate por menor cobertura (%) e maior taxa de erros
+ *  3) Ordem original do edital (intercalando disciplinas dentro de cada faixa)
  */
-function interleaveByPriorityAndSubject(items, priorityMeta = {}) {
+function interleaveByPriorityAndSubject(items, priorityMeta = {}, subjectTieBreakerMap = null) {
   const buckets = { alta: [], media: [], baixa: [] };
   for (const item of items || []) {
     const meta = resolveItemMeta(priorityMeta, item);
@@ -179,9 +193,9 @@ function interleaveByPriorityAndSubject(items, priorityMeta = {}) {
   }
 
   return [
-    ...interleaveBySubject(buckets.alta),
-    ...interleaveBySubject(buckets.media),
-    ...interleaveBySubject(buckets.baixa)
+    ...interleaveBySubject(buckets.alta, subjectTieBreakerMap),
+    ...interleaveBySubject(buckets.media, subjectTieBreakerMap),
+    ...interleaveBySubject(buckets.baixa, subjectTieBreakerMap)
   ];
 }
 
@@ -439,22 +453,28 @@ export function computeStudyGoal(
   const topicosEstudados = analytics?.kpis?.filtrosIniciados ?? 0;
   const edital = calcularMetaEdital(totalTopicosEdital, topicosEstudados, goal, today);
 
-  // Cobertura restante por matéria (tópicos e blocos)
+  // Cobertura restante por matéria (tópicos, blocos e taxa de erros para desempate transparente)
   const subjectMap = new Map();
+  let subjectOrderCounter = 0;
   for (const item of eligibleItems) {
     if (!subjectMap.has(item.sigla)) {
       subjectMap.set(item.sigla, {
         sigla: item.sigla,
         materia: item.materia,
+        origOrder: subjectOrderCounter++,
         totalBlocks: 0,
         startedBlocks: 0,
         remainingBlocks: 0,
+        totalQuestions: 0,
+        totalErrors: 0,
         _topicsTotal: new Set(),
         _topicsStarted: new Set()
       });
     }
     const entry = subjectMap.get(item.sigla);
     entry.totalBlocks += 1;
+    entry.totalQuestions += Number(item.totals?.total) || 0;
+    entry.totalErrors += Number(item.totals?.erros) || 0;
     entry._topicsTotal.add(item.filtro);
     if (item.cycleCount > 0) {
       entry.startedBlocks += 1;
@@ -466,15 +486,19 @@ export function computeStudyGoal(
 
   const priorityCoverage = computePriorityTierCoverage(eligibleItems, priorityMeta, goal.blockMinutes);
 
+  const subjectTieBreakerMap = new Map();
   const bySubject = [...subjectMap.values()]
     .map((s) => {
       const totalTopics = s._topicsTotal.size;
       const startedTopics = s._topicsStarted.size;
       const remainingTopics = Math.max(0, totalTopics - startedTopics);
       const subjPrio = resolveSubjectMeta(priorityMeta, s.materia, s.sigla);
-      return {
+      const pctDone = s.totalBlocks > 0 ? (s.startedBlocks / s.totalBlocks) * 100 : 100;
+      const errorRate = s.totalQuestions > 0 ? (s.totalErrors / s.totalQuestions) * 100 : 0;
+      const row = {
         sigla: s.sigla,
         materia: s.materia,
+        origOrder: s.origOrder,
         priority: subjPrio.key,
         priorityCode: subjPrio.code,
         priorityWeight: subjPrio.weight,
@@ -485,16 +509,22 @@ export function computeStudyGoal(
         totalTopics,
         startedTopics,
         remainingTopics,
-        pctDone: s.totalBlocks > 0 ? (s.startedBlocks / s.totalBlocks) * 100 : 100,
+        pctDone,
+        errorRate,
         blocksPerWeek: effectiveWeeks > 0 ? s.remainingBlocks / effectiveWeeks : s.remainingBlocks,
         topicsPerWeek: edital.remainingWeeks > 0 ? remainingTopics / edital.remainingWeeks : remainingTopics
       };
+      subjectTieBreakerMap.set(s.sigla, row);
+      return row;
     })
     .sort((a, b) => {
-      if (sortMode === 'weighted' && b.priorityWeight !== a.priorityWeight) {
-        return b.priorityWeight - a.priorityWeight;
+      if (sortMode === 'weighted') {
+        if (b.priorityWeight !== a.priorityWeight) return b.priorityWeight - a.priorityWeight;
+        if (Math.abs(a.pctDone - b.pctDone) > 0.05) return a.pctDone - b.pctDone;
+        if (Math.abs(b.errorRate - a.errorRate) > 0.05) return b.errorRate - a.errorRate;
+        return a.origOrder - b.origOrder;
       }
-      return b.remainingBlocks - a.remainingBlocks || a.sigla.localeCompare(b.sigla);
+      return b.remainingBlocks - a.remainingBlocks || a.origOrder - b.origOrder;
     });
 
   // Prepara lista de blocos a distribuir (suporta Modo Estudo Novo + revisão de comuns fracos)
@@ -565,7 +595,7 @@ export function computeStudyGoal(
   if (schedulePool.length > 0) {
     const ordered =
       sortMode === 'weighted'
-        ? interleaveByPriorityAndSubject(schedulePool, priorityMeta)
+        ? interleaveByPriorityAndSubject(schedulePool, priorityMeta, subjectTieBreakerMap)
         : interleaveBySubject(schedulePool);
     const startWeekNum = timeStatus === 'active' ? currentWeek : 1;
     const totalSchedWeeks =

@@ -286,90 +286,296 @@ export function resolveItemMeta(metaMap, item) {
 }
 
 /**
- * Classificação de incidência padrão para concursos de Delegado de Polícia.
- * Não altera nem apaga lançamentos de questões; gera apenas metadados de prioridade.
+ * Explicação transparente da regra de ordenação ponderada por incidência.
  */
-const DELEGADO_P1_PATTERNS = [
-  /\bDIREITO PENAL\b/,
-  /\bPENAL\b(?!.*PROCESS)/,
-  /\bPROCESSUAL PENAL\b/,
-  /\bPROCESSO PENAL\b/,
-  /\bDIREITO CONSTITUCIONAL\b/,
-  /\bCONSTITUCIONAL\b/,
-  /\bDIREITO ADMINISTRATIVO\b/,
-  /\bADMINISTRATIVO\b/,
-  /\bLEGISLACAO PENAL ESPECIAL\b/,
-  /\bLEIS PENAIS ESPECIAIS\b/,
-  /\bPENAL EXTRAVAGANTE\b/,
-  /\bLEGISLACAO EXTRAVAGANTE\b/
-];
+export const PRIORITY_RULE_LEGEND = {
+  title: 'Como a ordem ponderada é calculada',
+  shortText:
+    '1º Faixa de incidência do preset (P1 peso 5 · P2 peso 3 · P3 peso 1) → 2º Desempate por menor cobertura e maior taxa de erros → 3º Ordem original do edital.',
+  steps: [
+    '1º Faixa de incidência: P1 Alta (peso 5), P2 Média (peso 3) e P3 Baixa (peso 1).',
+    '2º Desempate automático: menor cobertura (%) no Ciclo 1 e maior taxa de erros / menor aproveitamento.',
+    '3º Ordem original do edital: intercalação equilibrada preservando a sequência das disciplinas.'
+  ]
+};
 
-const DELEGADO_P1_SIGLAS = new Set(['DP', 'DPEN', 'DPP', 'DPROC', 'DC', 'DCO', 'DCON', 'DA', 'DAD', 'DADM', 'LPE', 'LSP']);
+/**
+ * Tabelas de pesos vinculadas ao concurso/perfil ativo.
+ * Nunca apagam lançamentos nem alteram a área protegida BX:CF da planilha.
+ */
+const DELEGADO_RULES = {
+  presetId: 'delegado',
+  presetLabel: 'Carreira Policial / Delegado',
+  hasSpecificRules: true,
+  shortDescription:
+    'Prioriza Direito Penal, Processo Penal, Constitucional, Administrativo e Legislação Penal Especial em P1 (peso 5), antes de disciplinas complementares (P2) e acessórias (P3).',
+  p1Siglas: new Set(['DP', 'DPE', 'DPEN', 'DPP', 'DPROC', 'DC', 'DCO', 'DCON', 'DA', 'DAD', 'DADM', 'LPE', 'LSP']),
+  p1Patterns: [
+    /\bDIREITO PENAL\b/,
+    /\bPENAL\b(?!.*PROCESS)/,
+    /\bPROCESSUAL PENAL\b/,
+    /\bPROCESSO PENAL\b/,
+    /\bDIREITO CONSTITUCIONAL\b/,
+    /\bCONSTITUCIONAL\b/,
+    /\bDIREITO ADMINISTRATIVO\b/,
+    /\bADMINISTRATIVO\b/,
+    /\bLEGISLACAO PENAL ESPECIAL\b/,
+    /\bLEIS PENAIS ESPECIAIS\b/,
+    /\bPENAL EXTRAVAGANTE\b/,
+    /\bLEGISLACAO EXTRAVAGANTE\b/
+  ],
+  p3Siglas: new Set(['LPO', 'LP', 'PORT', 'INF', 'TI', 'RLM', 'RL', 'MAT', 'ATU', 'ARQ', 'ETI', 'LC', 'CONT']),
+  p3Patterns: [
+    /\bPORTUGUES/,
+    /\bLINGUA PORTUGUESA\b/,
+    /\bINFORMATICA\b/,
+    /\bRACIOCINIO LOGICO\b/,
+    /\bMATEMATICA\b/,
+    /\bATUALIDADES\b/,
+    /\bARQUIVOLOGIA\b/,
+    /\bETICA\b/,
+    /\bADMINISTRACAO GERAL\b/,
+    /\bADMINISTRACAO PUBLICA\b/,
+    /\bCONTABILIDADE\b/,
+    /\bECONOMIA\b/,
+    /\bHISTORIA\b/,
+    /\bGEOGRAFIA\b/,
+    /\bESTATISTICA\b/,
+    /\bLEGISLACAO CORRELATA\b/,
+    /\bLEGISLACOES CORRELATAS\b/,
+    /\bREDACAO\b/
+  ]
+};
 
-const DELEGADO_P3_PATTERNS = [
-  /\bPORTUGUES/,
-  /\bLINGUA PORTUGUESA\b/,
-  /\bINFORMATICA\b/,
-  /\bRACIOCINIO LOGICO\b/,
-  /\bMATEMATICA\b/,
-  /\bATUALIDADES\b/,
-  /\bARQUIVOLOGIA\b/,
-  /\bETICA\b/,
-  /\bADMINISTRACAO GERAL\b/,
-  /\bADMINISTRACAO PUBLICA\b/,
-  /\bCONTABILIDADE\b/,
-  /\bECONOMIA\b/,
-  /\bHISTORIA\b/,
-  /\bGEOGRAFIA\b/,
-  /\bESTATISTICA\b/,
-  /\bLEGISLACAO CORRELATA\b/,
-  /\bLEGISLACOES CORRELATAS\b/,
-  /\bREDACAO\b/
-];
+const TRT_RULES = {
+  presetId: 'trt',
+  presetLabel: 'Tribunal Regional do Trabalho (TRT)',
+  hasSpecificRules: true,
+  shortDescription:
+    'Prioriza Direito do Trabalho, Processo do Trabalho, Língua Portuguesa, Constitucional e Administrativo em P1 (peso 5), mantendo Civil/Processo Civil em P2 e disciplinas acessórias em P3.',
+  p1Siglas: new Set(['DT', 'DTR', 'DTRAB', 'DPT', 'DPTR', 'LPO', 'LP', 'PORT', 'DC', 'DCO', 'DCON', 'DA', 'DAD', 'DADM']),
+  p1Patterns: [
+    /\bDIREITO DO TRABALHO\b/,
+    /\bTRABALHO\b(?!.*PROCESS)/,
+    /\bPROCESSUAL DO TRABALHO\b/,
+    /\bPROCESSO DO TRABALHO\b/,
+    /\bLINGUA PORTUGUESA\b/,
+    /\bPORTUGUES/,
+    /\bDIREITO CONSTITUCIONAL\b/,
+    /\bCONSTITUCIONAL\b/,
+    /\bDIREITO ADMINISTRATIVO\b/,
+    /\bADMINISTRATIVO\b/
+  ],
+  p3Siglas: new Set(['RLM', 'RL', 'MAT', 'INF', 'TI', 'LC', 'ATU', 'ETI', 'ARQ', 'SUST', 'DH']),
+  p3Patterns: [
+    /\bRACIOCINIO LOGICO\b/,
+    /\bMATEMATICA\b/,
+    /\bINFORMATICA\b/,
+    /\bLEGISLACAO CORRELATA\b/,
+    /\bLEGISLACOES CORRELATAS\b/,
+    /\bATUALIDADES\b/,
+    /\bETICA\b/,
+    /\bARQUIVOLOGIA\b/,
+    /\bSUSTENTABILIDADE\b/,
+    /\bACESSIBILIDADE\b/,
+    /\bGESTAO\b/,
+    /\bDIREITOS HUMANOS\b/
+  ]
+};
 
-const DELEGADO_P3_SIGLAS = new Set(['LPO', 'LP', 'PORT', 'INF', 'TI', 'RLM', 'RL', 'MAT', 'ATU', 'ARQ', 'ETI', 'LC', 'CONT']);
+const NEUTRAL_RULES = {
+  presetId: 'neutral',
+  presetLabel: 'Preset neutro (editável)',
+  hasSpecificRules: false,
+  shortDescription:
+    'Não há tabela de incidência pré-definida para este concurso. Todas as matérias iniciam em P2 · Média (peso 3) e podem ser ajustadas livremente na prévia antes de confirmar.',
+  p1Siglas: new Set(),
+  p1Patterns: [],
+  p3Siglas: new Set(),
+  p3Patterns: []
+};
 
-export function classifyDelegadoSubjectPriority(materia, sigla = '') {
+export function getProfileContestName(profileConfig = {}) {
+  const title = String(profileConfig?.appTitle || '')
+    .replace(/^Painel de Estudo\s*[—–\-:]\s*/i, '')
+    .trim();
+  if (title) return title;
+  const id = String(profileConfig?.id || '').trim();
+  if (!id) return 'Concurso ativo';
+  if (id === 'trt-rs') return 'TRT RS';
+  return id
+    .split(/[-_]+/)
+    .filter(Boolean)
+    .map((w) => (w.length <= 3 ? w.toUpperCase() : w[0].toUpperCase() + w.slice(1)))
+    .join(' ');
+}
+
+/**
+ * Resolve dinamicamente qual tabela de incidência corresponde ao perfil/concurso ativo.
+ * Evita aplicar regras de Delegado em outros concursos e oferece fallback neutro editável.
+ */
+export function resolveContestPresetForProfile(profileConfig = {}) {
+  const profileId = String(profileConfig?.id || '').trim().toLowerCase();
+  const contestName = getProfileContestName(profileConfig);
+  const explicit = String(profileConfig?.priorityPreset || '').trim().toLowerCase();
+
+  const contextNorm = `${profileId} ${contestName} ${profileConfig?.appSubtitle || ''}`
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+
+  let rules = NEUTRAL_RULES;
+  if (explicit === 'trt' || explicit === 'trt-rs') {
+    rules = TRT_RULES;
+  } else if (explicit === 'delegado' || explicit === 'policial') {
+    rules = DELEGADO_RULES;
+  } else if (explicit === 'neutral' || explicit === 'neutro') {
+    rules = NEUTRAL_RULES;
+  } else if (
+    profileId === 'trt-rs' ||
+    /\b(trt|ajaj|tjaa|justica do trabalho|tribunal regional do trabalho)\b/.test(contextNorm)
+  ) {
+    rules = TRT_RULES;
+  } else if (
+    /\b(delegad[oa]|policia civil|policia federal|pc[\s-]?[a-z]{2}|delta)\b/.test(contextNorm)
+  ) {
+    rules = DELEGADO_RULES;
+  }
+
+  return {
+    presetId: rules.presetId,
+    presetLabel: rules.presetLabel,
+    hasSpecificRules: rules.hasSpecificRules,
+    shortDescription: rules.shortDescription,
+    contestName,
+    profileId: profileId || 'perfil-ativo',
+    buttonLabel: 'Aplicar preset de incidência',
+    buttonTooltip: rules.hasSpecificRules
+      ? `Pré-visualizar e aplicar preset de incidência para ${contestName} (${rules.presetLabel}), sem apagar lançamentos nem alterar BX:CF`
+      : `Abrir prévia editável de incidência para ${contestName} (fallback neutro — personalize P1/P2/P3 antes de confirmar)`,
+    rules
+  };
+}
+
+function classifySubjectWithRules(materia, sigla, rules) {
+  if (!rules || !rules.hasSpecificRules) {
+    return {
+      priority: 'media',
+      reason: 'Fallback neutro (peso 3 — editável)'
+    };
+  }
   const normName = normalizeMetaSubjectKey(materia);
   const normSigla = String(sigla || '').trim().toUpperCase();
 
-  if (DELEGADO_P1_SIGLAS.has(normSigla) || DELEGADO_P1_PATTERNS.some((rx) => rx.test(normName))) {
-    return 'alta';
+  if (rules.p1Siglas.has(normSigla) || rules.p1Patterns.some((rx) => rx.test(normName))) {
+    return {
+      priority: 'alta',
+      reason: `Núcleo de alta incidência (${rules.presetLabel})`
+    };
   }
-  if (DELEGADO_P3_SIGLAS.has(normSigla) || DELEGADO_P3_PATTERNS.some((rx) => rx.test(normName))) {
-    return 'baixa';
+  if (rules.p3Siglas.has(normSigla) || rules.p3Patterns.some((rx) => rx.test(normName))) {
+    return {
+      priority: 'baixa',
+      reason: `Disciplina acessória / menor peso (${rules.presetLabel})`
+    };
   }
-  return 'media';
+  return {
+    priority: 'media',
+    reason: `Complementar / peso intermediário (${rules.presetLabel})`
+  };
 }
 
-export function buildDelegadoIncidencePreset(subjectsTree = []) {
+export function classifySubjectPriorityForProfile(materia, sigla = '', profileConfig = {}) {
+  const resolved = resolveContestPresetForProfile(profileConfig);
+  return classifySubjectWithRules(materia, sigla, resolved.rules).priority;
+}
+
+/**
+ * Monta o preset dinâmico para o perfil/concurso ativo, incluindo linhas de prévia
+ * comparando prioridade atual vs. proposta antes de o usuário confirmar.
+ */
+export function buildProfileIncidencePreset(subjectsTree = [], profileConfig = {}, existingMetaMap = {}) {
+  const preset = resolveContestPresetForProfile(profileConfig);
   const entries = [];
+  const previewRows = [];
   let p1 = 0;
   let p2 = 0;
   let p3 = 0;
+  let changedCount = 0;
 
   for (const subj of subjectsTree || []) {
     const materia = subj.materia || subj.materiaRaw || subj.sigla || '';
     const sigla = subj.sigla || '';
     if (!materia) continue;
-    const priority = classifyDelegadoSubjectPriority(materia, sigla);
-    if (priority === 'alta') p1++;
-    else if (priority === 'baixa') p3++;
+
+    const currentMeta = resolveSubjectMeta(existingMetaMap, materia, sigla);
+    let proposedPriority;
+    let reason;
+
+    if (preset.hasSpecificRules) {
+      const classified = classifySubjectWithRules(materia, sigla, preset.rules);
+      proposedPriority = classified.priority;
+      reason = classified.reason;
+    } else {
+      // Fallback neutro: preserva edição manual prévia se existir, ou inicia em P2 (peso 3)
+      proposedPriority = currentMeta.source === 'subject' ? currentMeta.key : 'media';
+      reason =
+        currentMeta.source === 'subject'
+          ? 'Prioridade atual mantida (editável na prévia)'
+          : 'Fallback neutro P2 · peso 3 (editável na prévia)';
+    }
+
+    const proposedInfo = getPriorityInfo(proposedPriority);
+    if (proposedPriority === 'alta') p1++;
+    else if (proposedPriority === 'baixa') p3++;
     else p2++;
+
+    const changed = currentMeta.key !== proposedPriority || currentMeta.source === 'default';
+    if (changed) changedCount++;
 
     const entry = normalizePriorityMetaEntry({
       type: 'subject',
       sigla,
       materia,
-      priority
+      priority: proposedPriority
     });
-    if (entry) entries.push(entry);
+    if (entry) {
+      entries.push(entry);
+      previewRows.push({
+        key: entry.key,
+        sigla,
+        materia,
+        topicsCount: Array.isArray(subj.topics) ? subj.topics.length : Number(subj.totalTopics || 0),
+        totalBlocks: Number(subj.totalBlocks || 0),
+        currentPriority: currentMeta.key,
+        currentCode: currentMeta.code,
+        currentSource: currentMeta.source,
+        proposedPriority,
+        proposedCode: proposedInfo.code,
+        proposedWeight: proposedInfo.weight,
+        changed,
+        reason
+      });
+    }
   }
 
   return {
+    preset,
     entries,
-    summary: { p1, p2, p3, total: entries.length }
+    previewRows,
+    summary: { p1, p2, p3, total: entries.length, changedCount }
   };
+}
+
+/**
+ * Compatibilidade retroativa para chamadas diretas ao preset de Delegado.
+ */
+export function classifyDelegadoSubjectPriority(materia, sigla = '') {
+  return classifySubjectWithRules(materia, sigla, DELEGADO_RULES).priority;
+}
+
+export function buildDelegadoIncidencePreset(subjectsTree = []) {
+  return buildProfileIncidencePreset(subjectsTree, { id: 'delegado', priorityPreset: 'delegado' });
 }
 
 /**

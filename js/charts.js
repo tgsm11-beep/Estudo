@@ -201,18 +201,26 @@ export function renderSubjectBars(subjectsSummary, options = {}) {
 
   const enriched = [...subjectsSummary].map((s, idx) => {
     const prio = resolvePrio ? resolvePrio(s) : null;
+    const covDen = Number(s.filtrosTotal) || Number(s.blocosTotal) || 0;
+    const covNum = Number(s.filtrosIniciados) || Number(s.blocosPreenchidos) || 0;
+    const coveragePct = covDen > 0 ? (covNum / covDen) * 100 : 100;
+    const errorRate = s.total > 0 ? ((Number(s.erros) || 0) / s.total) * 100 : 0;
     return {
       ...s,
       _origIdx: idx,
       _prioCode: prio?.code || '',
       _prioWeight: prio?.weight || 3,
-      _prioTone: prio?.tone || 'neutral'
+      _prioTone: prio?.tone || 'neutral',
+      _coveragePct: coveragePct,
+      _errorRate: errorRate
     };
   });
 
   const ordered = enriched.sort((a, b) => {
     if (sortMode === 'weighted') {
       if (b._prioWeight !== a._prioWeight) return b._prioWeight - a._prioWeight;
+      if (Math.abs(a._coveragePct - b._coveragePct) > 0.05) return a._coveragePct - b._coveragePct;
+      if (Math.abs(b._errorRate - a._errorRate) > 0.05) return b._errorRate - a._errorRate;
       return a._origIdx - b._origIdx;
     }
     if (a.total === 0 && b.total === 0) return a._origIdx - b._origIdx;

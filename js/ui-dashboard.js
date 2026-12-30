@@ -369,7 +369,7 @@ export function renderDashboard(container, state, actions) {
         <div class="card-header">
           <div>
             <h3 class="card-title">Desempenho por Matéria</h3>
-            <p class="card-caption">Clique em qualquer disciplina para abrir seus filtros · ${state.sortMode === 'weighted' ? 'Ordenado por incidência (P1 → P3)' : 'Ordenado por aproveitamento / edital'}</p>
+            <p class="card-caption">Clique em qualquer disciplina para abrir seus filtros · ${state.sortMode === 'weighted' ? 'Regra: P1/P2/P3 (peso 5/3/1) → menor cobertura/erros → ordem do edital' : 'Ordenado por aproveitamento / edital'}</p>
           </div>
           <div class="sort-toggle-group" role="group" aria-label="Ordenação de matérias">
             <button type="button" class="sort-toggle-btn ${state.sortMode === 'weighted' ? 'is-active' : ''}" data-set-sort-mode="weighted">Incidência</button>

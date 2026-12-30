@@ -1,6 +1,7 @@
 import { formatInt } from './charts.js';
 import { GOAL_WEEK_PRESETS, MAX_GOAL_WEEKS } from './goal.js';
 import { computePdfCheckProgress, findPdfCheckRecord } from './pdf-checklist.js';
+import { PRIORITY_RULE_LEGEND, resolveContestPresetForProfile } from './priority.js';
 
 function escapeHtml(str) {
   return String(str ?? '')
@@ -263,22 +264,31 @@ export function renderMetaView(container, state, actions) {
       `
       : '';
 
+  const activePresetInfo = resolveContestPresetForProfile(window.ESTUDO_CONFIG || {});
   const priorityCoverageCardHtml = priorityCoverage?.tiers?.length
     ? `
       <section class="card priority-tier-card">
-        <div class="card-header" style="margin-bottom:12px;">
+        <div class="card-header" style="margin-bottom:10px;">
           <div>
             <h3 class="card-title">Cobertura por Faixa de Incidência (P1 · P2 · P3)</h3>
-            <p class="card-caption">Priorize disciplinas de maior peso em prova antes de temas acessórios · configure em "Gerenciar Edital / Matérias"</p>
+            <p class="card-caption">
+              Concurso ativo: <strong>${escapeHtml(activePresetInfo.contestName)}</strong> · ${escapeHtml(activePresetInfo.presetLabel)}
+              ${activePresetInfo.hasSpecificRules ? '' : ' (sem tabela específica — ajuste os pesos na prévia)'}
+            </p>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-            <button type="button" class="btn btn-ghost btn-xs" id="btn-apply-delegado-preset-meta" title="Aplicar preset de incidência para Delegado (sem apagar lançamentos)">
-              🎯 Preset Delegado
+            <button type="button" class="btn btn-secondary btn-xs" id="btn-apply-incidence-preset-meta"
+              title="${escapeHtml(activePresetInfo.buttonTooltip)}">
+              🎯 ${escapeHtml(activePresetInfo.buttonLabel)}
             </button>
-            <button type="button" class="btn btn-secondary btn-xs" id="btn-open-compare-card">
+            <button type="button" class="btn btn-ghost btn-xs" id="btn-open-compare-card">
               ⇄ Comparar Editais
             </button>
           </div>
+        </div>
+        <div class="priority-rule-legend" role="note" aria-label="${escapeHtml(PRIORITY_RULE_LEGEND.title)}">
+          <strong>ℹ ${escapeHtml(PRIORITY_RULE_LEGEND.title)}:</strong>
+          <span>${escapeHtml(PRIORITY_RULE_LEGEND.shortText)}</span>
         </div>
         <div class="priority-tier-grid">
           ${priorityCoverage.tiers
@@ -460,7 +470,7 @@ export function renderMetaView(container, state, actions) {
         <div class="card-header">
           <div>
             <h3 class="card-title">Cobertura por Matéria</h3>
-            <p class="card-caption">Tópicos iniciados e blocos pendentes no Ciclo 1 · ${sortMode === 'weighted' ? 'Prioridade P1→P3' : 'Volume pendente'}</p>
+            <p class="card-caption">Tópicos iniciados e blocos pendentes no Ciclo 1 · ${sortMode === 'weighted' ? 'Regra: P1/P2/P3 → menor cobertura/erros → edital' : 'Volume pendente'}</p>
           </div>
           <div class="sort-toggle-group" role="group" aria-label="Ordenação de cobertura">
             <button type="button" class="sort-toggle-btn ${sortMode === 'weighted' ? 'is-active' : ''}" data-set-sort-mode="weighted">Incidência</button>
@@ -489,7 +499,7 @@ export function renderMetaView(container, state, actions) {
         <div class="card-header">
           <div>
             <h3 class="card-title">Cronograma Semanal Sugerido</h3>
-            <p class="card-caption">${sortMode === 'weighted' ? 'Intercalação ponderada por incidência (P1 → P2 → P3)' : `Intercalação automática dos ${counts.remainingBlocks} ${isEnxuto ? 'tópicos' : 'blocos'} restantes`}</p>
+            <p class="card-caption">${sortMode === 'weighted' ? 'Intercalação ponderada: P1/P2/P3 (peso 5/3/1) → menor cobertura/erros → ordem do edital' : `Intercalação automática dos ${counts.remainingBlocks} ${isEnxuto ? 'tópicos' : 'blocos'} restantes`}</p>
           </div>
           <div class="sort-toggle-group" role="group" aria-label="Ordenação do cronograma semanal">
             <button type="button" class="sort-toggle-btn ${sortMode === 'weighted' ? 'is-active' : ''}" data-set-sort-mode="weighted">Maior incidência</button>
@@ -511,14 +521,8 @@ export function renderMetaView(container, state, actions) {
     actions.openCompareEditaisModal();
   });
 
-  container.querySelector('#btn-apply-delegado-preset-meta')?.addEventListener('click', async (e) => {
-    const btn = e.currentTarget;
-    btn.disabled = true;
-    try {
-      await actions.applyDelegadoPriorityPreset();
-    } finally {
-      btn.disabled = false;
-    }
+  container.querySelector('#btn-apply-incidence-preset-meta')?.addEventListener('click', () => {
+    actions.openPriorityPresetModal();
   });
 
   container.querySelector('#btn-clear-new-study-focus')?.addEventListener('click', () => {

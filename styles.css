@@ -4905,4 +4905,125 @@ body {
   }
 }
 
+/* Legenda transparente da regra de prioridade + Modal de prévia do preset */
+.priority-rule-legend {
+  margin-bottom: 12px;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  font-size: 0.78rem;
+  line-height: 1.45;
+  color: var(--ink-secondary);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: baseline;
+}
+
+.priority-rule-legend strong {
+  color: var(--ink);
+}
+
+.preset-preview-banner {
+  padding: 11px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  margin-bottom: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.83rem;
+}
+
+.preset-preview-banner.is-neutral {
+  border-color: var(--warning);
+  background: var(--warning-bg);
+}
+
+.preset-preview-banner-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.preset-safe-note {
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px dashed var(--success);
+  background: var(--success-bg);
+  color: var(--ink);
+  font-size: 0.78rem;
+  line-height: 1.4;
+}
+
+.preset-preview-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  max-height: 340px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.preset-preview-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  flex-wrap: wrap;
+}
+
+.preset-preview-row.is-changed {
+  border-left: 3px solid var(--brand);
+}
+
+.preset-preview-info {
+  flex: 1 1 240px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.preset-preview-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 0.86rem;
+}
+
+.preset-preview-reason {
+  font-size: 0.74rem;
+  color: var(--ink-muted);
+}
+
+.preset-preview-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+.preset-arrow {
+  color: var(--ink-muted);
+  font-size: 0.82rem;
+}
+
+@media (max-width: 600px) {
+  .preset-preview-controls {
+    width: 100%;
+    justify-content: flex-start;
+  }
+}
+
+
 

@@ -300,7 +300,7 @@ export function renderPlano(container, state, actions) {
   const sortMode = state.sortMode === 'weighted' ? 'weighted' : 'edital';
   const newFocus = state.goal?.newStudyFocusSummary;
   const goalSummaryText = activeGoal
-    ? `Meta ativa: ${activeGoal.targetWeeks} semana${activeGoal.targetWeeks === 1 ? '' : 's'} (${activeGoal.daysPerWeek}d/sem · ${String(activeGoal.hoursPerDay).replace('.', ',')}h/dia) · ${sortMode === 'weighted' ? 'Maior incidência primeiro (P1→P3)' : 'Ordem do edital'}.`
+    ? `Meta ativa: ${activeGoal.targetWeeks} semana${activeGoal.targetWeeks === 1 ? '' : 's'} (${activeGoal.daysPerWeek}d/sem · ${String(activeGoal.hoursPerDay).replace('.', ',')}h/dia) · ${sortMode === 'weighted' ? 'Ordem ponderada: P1/P2/P3 (peso 5/3/1) → menor cobertura/erros → ordem do edital' : 'Ordem do edital'}.`
     : 'Acompanhamento completo das semanas do Plano de Estudos.';
 
   container.innerHTML = `

@@ -37,10 +37,13 @@ import {
   subjectsToEditorText
 } from './planner.js';
 import {
+  PRIORITY_RULE_LEGEND,
+  buildProfileIncidencePreset,
   extractPriorityAndOriginMarkers,
   getPriorityInfo,
   normalizePriority,
   priorityToWeight,
+  resolveContestPresetForProfile,
   resolveItemMeta,
   resolveSubjectMeta
 } from './priority.js';
@@ -1116,8 +1119,14 @@ export function setupModals(getState, actions) {
     const totalTopics = tree.reduce((s, m) => s + m.topics.length, 0);
     const totalBlocks = tree.reduce((s, m) => s + m.totalBlocks, 0);
 
+    const activePreset = resolveContestPresetForProfile(window.ESTUDO_CONFIG || {});
     if (subEl) {
-      subEl.textContent = `Perfil ativo: ${window.ESTUDO_CONFIG?.id || 'trt-rs'} · ${tree.length} matérias · ${totalTopics} tópicos · ${totalBlocks} blocos (C1) — área BX:CF protegida.`;
+      subEl.textContent = `Concurso ativo: ${activePreset.contestName} (${window.ESTUDO_CONFIG?.id || 'trt-rs'}) · ${tree.length} matérias · ${totalTopics} tópicos · ${totalBlocks} blocos (C1) — área BX:CF protegida.`;
+    }
+    const sylPresetBtn = document.getElementById('btn-syl-incidence-preset');
+    if (sylPresetBtn) {
+      sylPresetBtn.title = activePreset.buttonTooltip;
+      sylPresetBtn.textContent = `🎯 ${activePreset.buttonLabel}`;
     }
 
     const pendingCount = (state.pendingSyllabusOps || []).length;
@@ -1591,18 +1600,8 @@ export function setupModals(getState, actions) {
 
   sylSearchInp?.addEventListener('input', renderSyllabusVisualList);
 
-  document.getElementById('btn-syl-delegado-preset')?.addEventListener('click', async (e) => {
-    const btn = e.currentTarget;
-    btn.disabled = true;
-    const origTxt = btn.textContent;
-    btn.textContent = 'Aplicando…';
-    try {
-      await actions.applyDelegadoPriorityPreset();
-      renderSyllabusVisualList();
-    } finally {
-      btn.disabled = false;
-      btn.textContent = origTxt;
-    }
+  document.getElementById('btn-syl-incidence-preset')?.addEventListener('click', () => {
+    actions.openPriorityPresetModal();
   });
 
   document.getElementById('btn-syl-open-compare')?.addEventListener('click', () => {
@@ -2806,6 +2805,148 @@ export function setupModals(getState, actions) {
     }
   });
 
+  // =========================================================================
+  // Modal 9: Prévia & Confirmação do Preset de Incidência (#modal-priority-preset)
+  // =========================================================================
+  const elPresetSubtitle = document.getElementById('preset-modal-subtitle');
+  const elPresetBanner = document.getElementById('preset-context-banner');
+  const elPresetRuleLegend = document.getElementById('preset-rule-legend');
+  const elPresetList = document.getElementById('preset-preview-list');
+  const elPresetP1 = document.getElementById('preset-cnt-p1');
+  const elPresetP2 = document.getElementById('preset-cnt-p2');
+  const elPresetP3 = document.getElementById('preset-cnt-p3');
+  const chkPresetWeighted = document.getElementById('preset-activate-weighted');
+  const btnConfirmPreset = document.getElementById('btn-confirm-apply-preset');
+
+  let presetDraftState = null; // { preset, rows: [...] }
+
+  function renderPriorityPresetPreview() {
+    if (!presetDraftState) return;
+    const { preset, rows } = presetDraftState;
+
+    if (elPresetSubtitle) {
+      elPresetSubtitle.textContent = `Concurso ativo: ${preset.contestName} (${preset.profileId}) · Tabela: ${preset.presetLabel}`;
+    }
+
+    if (elPresetBanner) {
+      elPresetBanner.classList.toggle('is-neutral', !preset.hasSpecificRules);
+      elPresetBanner.innerHTML = `
+        <div class="preset-preview-banner-top">
+          <span class="badge ${preset.hasSpecificRules ? 'badge-info' : 'badge-warning'}">${escapeHtml(preset.presetLabel)}</span>
+          <strong>${escapeHtml(preset.contestName)}</strong>
+        </div>
+        <span>${escapeHtml(preset.shortDescription)}</span>
+      `;
+    }
+
+    if (elPresetRuleLegend) {
+      elPresetRuleLegend.innerHTML = `
+        <strong>ℹ ${escapeHtml(PRIORITY_RULE_LEGEND.title)}:</strong>
+        <span>${escapeHtml(PRIORITY_RULE_LEGEND.shortText)}</span>
+      `;
+    }
+
+    let p1 = 0;
+    let p2 = 0;
+    let p3 = 0;
+    for (const r of rows) {
+      if (r.proposedPriority === 'alta') p1++;
+      else if (r.proposedPriority === 'baixa') p3++;
+      else p2++;
+    }
+    if (elPresetP1) elPresetP1.textContent = `${p1} mat.`;
+    if (elPresetP2) elPresetP2.textContent = `${p2} mat.`;
+    if (elPresetP3) elPresetP3.textContent = `${p3} mat.`;
+
+    if (!elPresetList) return;
+    if (rows.length === 0) {
+      elPresetList.innerHTML = `<div class="hours-empty-state"><p>Nenhuma matéria encontrada neste perfil.</p></div>`;
+      if (btnConfirmPreset) btnConfirmPreset.disabled = true;
+      return;
+    }
+
+    if (btnConfirmPreset) btnConfirmPreset.disabled = false;
+
+    const sortedRows = [...rows].sort((a, b) => {
+      const wa = priorityToWeight(a.proposedPriority);
+      const wb = priorityToWeight(b.proposedPriority);
+      if (wb !== wa) return wb - wa;
+      return a.origIndex - b.origIndex;
+    });
+
+    elPresetList.innerHTML = sortedRows
+      .map((r) => {
+        const curCode = r.currentCode || 'P2';
+        const propInfo = getPriorityInfo(r.proposedPriority);
+        const isChanged = r.currentPriority !== r.proposedPriority || r.currentSource === 'default';
+        return `
+          <div class="preset-preview-row ${isChanged ? 'is-changed' : ''}">
+            <div class="preset-preview-info">
+              <div class="preset-preview-title">
+                <span class="sigla-tag">${escapeHtml(r.sigla || 'MAT')}</span>
+                <strong>${escapeHtml(r.materia)}</strong>
+                <span class="field-hint">${r.topicsCount} tóp. · ${r.totalBlocks} bl.</span>
+              </div>
+              <div class="preset-preview-reason">${escapeHtml(r.reason)}</div>
+            </div>
+            <div class="preset-preview-controls">
+              <span class="prio-pill is-${curCode.toLowerCase()}" title="Prioridade atual">${curCode}</span>
+              <span class="preset-arrow" aria-hidden="true">→</span>
+              <select class="prio-select is-${propInfo.code.toLowerCase()}"
+                data-preset-row-key="${escapeHtml(r.key)}"
+                aria-label="Prioridade proposta para ${escapeHtml(r.materia)}">
+                <option value="alta" ${r.proposedPriority === 'alta' ? 'selected' : ''}>P1 Alta (peso 5)</option>
+                <option value="media" ${r.proposedPriority === 'media' ? 'selected' : ''}>P2 Média (peso 3)</option>
+                <option value="baixa" ${r.proposedPriority === 'baixa' ? 'selected' : ''}>P3 Baixa (peso 1)</option>
+              </select>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+
+    elPresetList.querySelectorAll('[data-preset-row-key]').forEach((sel) => {
+      sel.addEventListener('change', () => {
+        const key = sel.dataset.presetRowKey;
+        const target = presetDraftState?.rows?.find((r) => r.key === key);
+        if (!target) return;
+        const nextPrio = normalizePriority(sel.value);
+        target.proposedPriority = nextPrio;
+        target.proposedCode = getPriorityInfo(nextPrio).code;
+        target.proposedWeight = priorityToWeight(nextPrio);
+        target.reason = 'Ajustado manualmente na prévia';
+        renderPriorityPresetPreview();
+      });
+    });
+  }
+
+  btnConfirmPreset?.addEventListener('click', async () => {
+    if (!presetDraftState || presetDraftState.rows.length === 0) return;
+    btnConfirmPreset.disabled = true;
+    const origLabel = btnConfirmPreset.textContent;
+    btnConfirmPreset.textContent = 'Aplicando…';
+    try {
+      const entries = presetDraftState.rows.map((r) => ({
+        key: r.key,
+        type: 'subject',
+        sigla: r.sigla,
+        materia: r.materia,
+        priority: r.proposedPriority,
+        weight: priorityToWeight(r.proposedPriority)
+      }));
+      const activateWeighted = chkPresetWeighted ? Boolean(chkPresetWeighted.checked) : true;
+      await actions.applyProfilePriorityPreset(entries, {
+        activateWeighted,
+        contestName: presetDraftState.preset.contestName
+      });
+      closeModal('modal-priority-preset');
+      renderSyllabusVisualList();
+    } finally {
+      btnConfirmPreset.disabled = false;
+      btnConfirmPreset.textContent = origLabel;
+    }
+  });
+
   return {
     openCycleModal({ rowNumber, sigla, filtro, bloco, cycleNum } = {}) {
       const state = getState();
@@ -3119,6 +3260,19 @@ export function setupModals(getState, actions) {
       }
       setCompareSourceBMode(cmpSourceBMode);
       openModal('modal-compare-editais');
+    },
+
+    openPriorityPresetModal() {
+      const state = getState();
+      const tree = buildSyllabusTree(getRawItems());
+      const built = buildProfileIncidencePreset(tree, window.ESTUDO_CONFIG || {}, state.priorityMeta || {});
+      presetDraftState = {
+        preset: built.preset,
+        rows: built.previewRows.map((row, idx) => ({ ...row, origIndex: idx }))
+      };
+      if (chkPresetWeighted) chkPresetWeighted.checked = true;
+      renderPriorityPresetPreview();
+      openModal('modal-priority-preset');
     }
   };
 }

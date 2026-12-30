@@ -5,6 +5,7 @@
       studentName: 'Jéssica Menezes da Costa',
       appTitle: 'Painel de Estudo — TRT RS',
       appSubtitle: 'AJAJ + TJAA · Controle de Questões por Ciclo',
+      priorityPreset: 'trt',
       spreadsheetId: '1W2kFEJlSTIypslGCFxg9f_TVsqr_jUpeZw-LMDKozX4',
       sheetName: 'Registro de Questões',
       mode: 'cycles_matrix', // 'cycles_matrix' | 'flat_table'
@@ -148,6 +149,7 @@
     lockProfile: Boolean((studentSession && studentSession.lockProfile) || active.lockProfile),
     hoursLogSheetName: active.hoursLogSheetName || 'Log de Horas',
     priorityMetaSheetName: active.priorityMetaSheetName || 'Prioridades_Edital',
+    priorityPreset: active.priorityPreset || '',
     sortMode:
       localStorage.getItem(`estudo_sort_mode_${active.id}`) === 'weighted' ? 'weighted' : 'edital',
     hoursLogTypes: Array.isArray(active.hoursLogTypes) && active.hoursLogTypes.length > 0

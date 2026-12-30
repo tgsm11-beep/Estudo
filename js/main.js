@@ -25,7 +25,6 @@ import {
 } from './pdf-checklist.js';
 import { buildSyllabusTree, computeSyllabusDiff } from './planner.js';
 import {
-  buildDelegadoIncidencePreset,
   loadNewStudyFocusLocal,
   loadPriorityMetaLocal,
   loadSortModeLocal,
@@ -1538,22 +1537,41 @@ const actions = {
     }
   },
 
-  async applyDelegadoPriorityPreset() {
+  openPriorityPresetModal() {
     const rawItems = state.analytics?.rawEnrichedItems || state.baseRegistro || [];
     const tree = buildSyllabusTree(rawItems);
     if (tree.length === 0) {
-      toast('Nenhuma matéria encontrada neste perfil para aplicar o preset.', 'warning');
+      toast('Nenhuma matéria encontrada neste perfil para configurar o preset.', 'warning');
       return;
     }
-    const { entries, summary } = buildDelegadoIncidencePreset(tree);
+    modals.openPriorityPresetModal();
+  },
+
+  async applyProfilePriorityPreset(entries = [], { activateWeighted = true, contestName = '' } = {}) {
+    if (!Array.isArray(entries) || entries.length === 0) {
+      toast('Nenhuma matéria selecionada para aplicar o preset.', 'warning');
+      return;
+    }
     await actions.updatePriorityMeta(entries, { silent: true });
-    state.sortMode = 'weighted';
-    config.sortMode = 'weighted';
-    saveSortModeLocal('weighted', config.id);
+    if (activateWeighted) {
+      state.sortMode = 'weighted';
+      config.sortMode = 'weighted';
+      saveSortModeLocal('weighted', config.id);
+    }
     recomputeAndRender();
     actions._refreshGoalLinkedViews();
+
+    let p1 = 0;
+    let p2 = 0;
+    let p3 = 0;
+    for (const e of entries) {
+      if (e.priority === 'alta') p1++;
+      else if (e.priority === 'baixa') p3++;
+      else p2++;
+    }
+    const label = contestName || config.id || 'perfil ativo';
     toast(
-      `Preset Delegado aplicado sem apagar lançamentos: ${summary.p1} P1 (Alta) · ${summary.p2} P2 (Média) · ${summary.p3} P3 (Baixa).`,
+      `Preset de incidência aplicado para ${label} (sem apagar lançamentos nem alterar BX:CF): ${p1} P1 · ${p2} P2 · ${p3} P3.`,
       'success'
     );
   },
