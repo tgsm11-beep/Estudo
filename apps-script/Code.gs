@@ -132,7 +132,9 @@ function doGet(e) {
       if (!sheet) {
         return jsonResponse({ ok: false, error: 'Aba não encontrada: ' + sheetName });
       }
-      var rows = sheet.getDataRange().getDisplayValues();
+      var rawRows = sheet.getDataRange().getDisplayValues();
+      var shouldSanitize = String(params.sanitizeErrors || '').toLowerCase() !== 'false';
+      var rows = shouldSanitize ? sanitizeDisplayMatrix_(rawRows) : rawRows;
       return jsonResponse({
         ok: true,
         spreadsheetId: targetSs.getId(),
@@ -147,7 +149,7 @@ function doGet(e) {
     var dir = loadAccessDirectory_(masterSs);
     return jsonResponse({
       ok: true,
-      service: 'Painel de Estudo (Apps Script v8)',
+      service: 'Painel de Estudo (Apps Script v9)',
       authRequired: dir.authConfigured,
       features: [
         'write',
@@ -159,7 +161,8 @@ function doGet(e) {
         'syllabus_editor',
         'sheet_structure',
         'blocks_legend',
-        'sheet_health'
+        'sheet_health',
+        'closing_matrix_sync'
       ],
       timestamp: new Date().toISOString()
     });
@@ -324,7 +327,8 @@ function doPost(e) {
           'syllabus_editor',
           'sheet_structure',
           'blocks_legend',
-          'sheet_health'
+          'sheet_health',
+          'closing_matrix_sync'
         ],
         message: 'Conexão verificada com sucesso!'
       });
@@ -680,11 +684,22 @@ function applyOperation_(ss, op) {
 
     var row = Number(op.rowNumber);
     var cycleNum = Number(op.cycleNum);
+    var detectedCycles = detectCycleColumns_(sheet);
+    var matchedCycle = null;
+    for (var ci = 0; ci < detectedCycles.length; ci++) {
+      if (detectedCycles[ci].num === cycleNum) {
+        matchedCycle = detectedCycles[ci];
+        break;
+      }
+    }
+
     var explicitCol = op.startCol !== undefined && op.startCol !== null ? Number(op.startCol) : NaN;
     var startCol0 =
-      !isNaN(explicitCol) && explicitCol === Math.floor(explicitCol) && explicitCol >= 0 && explicitCol <= 300
-        ? explicitCol
-        : CYCLE_START_COLS[cycleNum];
+      matchedCycle
+        ? matchedCycle.dateCol
+        : !isNaN(explicitCol) && explicitCol === Math.floor(explicitCol) && explicitCol >= 0 && explicitCol <= 300
+          ? explicitCol
+          : CYCLE_START_COLS[cycleNum];
 
     if (!row || row < 5) throw new Error('Linha inválida: ' + row);
     if (startCol0 === undefined) throw new Error('Ciclo inválido: ' + cycleNum);
@@ -693,15 +708,18 @@ function applyOperation_(ss, op) {
     var range = sheet.getRange(row, startCol0 + 1, 1, 4);
     if (op.clear) {
       range.clearContent();
-      return;
+    } else {
+      var d = op.data || {};
+      var seguros = d.seguros === '' || d.seguros === null || d.seguros === undefined ? '' : Number(d.seguros);
+      var duvidas = d.duvidas === '' || d.duvidas === null || d.duvidas === undefined ? '' : Number(d.duvidas);
+      var erros   = d.erros   === '' || d.erros   === null || d.erros   === undefined ? '' : Number(d.erros);
+
+      range.setValues([[d.date || '', seguros, duvidas, erros]]);
     }
 
-    var d = op.data || {};
-    var seguros = d.seguros === '' || d.seguros === null || d.seguros === undefined ? '' : Number(d.seguros);
-    var duvidas = d.duvidas === '' || d.duvidas === null || d.duvidas === undefined ? '' : Number(d.duvidas);
-    var erros   = d.erros   === '' || d.erros   === null || d.erros   === undefined ? '' : Number(d.erros);
-
-    range.setValues([[d.date || '', seguros, duvidas, erros]]);
+    // Garante que fórmulas Total/Apr.(%) e totalização de linha em BX:CA existam nessa linha
+    ensureCycleFormulasForRows_(sheet, row, 1, detectedCycles);
+    ensureRowClosingFormulasForRange_(sheet, row, 1, detectedCycles);
     return;
   }
 
@@ -755,8 +773,30 @@ function resolveSpreadsheetId_() {
   return DEFAULT_SPREADSHEET_ID;
 }
 
+function sanitizeDisplayText_(val) {
+  var s = String(val === undefined || val === null ? '' : val).trim();
+  if (!s || isSheetErrorToken_(s)) return '';
+  return s;
+}
+
+function sanitizeDisplayMatrix_(rows) {
+  if (!Array.isArray(rows)) return [];
+  var out = [];
+  for (var r = 0; r < rows.length; r++) {
+    var row = rows[r] || [];
+    var cleanRow = [];
+    for (var c = 0; c < row.length; c++) {
+      var cell = row[c];
+      cleanRow.push(isSheetErrorToken_(cell) ? '' : cell);
+    }
+    out.push(cleanRow);
+  }
+  return out;
+}
+
 function toNum_(val) {
   if (typeof val === 'number') return isNaN(val) ? 0 : val;
+  if (isSheetErrorToken_(val)) return 0;
   var cleaned = String(val || '').replace(/\./g, '').replace(',', '.').replace(/[^\d.-]/g, '');
   var n = Number(cleaned);
   return isNaN(n) ? 0 : n;
@@ -939,7 +979,9 @@ function enviarRelatorioEstudo(opts) {
   if (!sh) throw new Error('Aba "' + DEFAULT_SHEET_NAME + '" não encontrada.');
 
   var lastRow = sh.getLastRow();
-  var maxCols = Math.min(74, Math.max(12, sh.getLastColumn()));
+  var cycleCols = detectCycleColumns_(sh);
+  var closingInfo = detectClosingMatrixCols_(sh, cycleCols);
+  var maxCols = Math.min(closingInfo.startCol, Math.max(12, sh.getLastColumn()));
   var values = sh.getRange(1, 1, lastRow, maxCols).getDisplayValues();
 
   var currentMat = '';
@@ -959,9 +1001,9 @@ function enviarRelatorioEstudo(opts) {
 
   for (var i = 4; i < values.length; i++) {
     var r = values[i];
-    var m = String(r[1] || '').trim();
-    var filtro = String(r[2] || '').trim();
-    var bloco = String(r[3] || '').trim();
+    var m = sanitizeDisplayText_(r[1]);
+    var filtro = sanitizeDisplayText_(r[2]);
+    var bloco = sanitizeDisplayText_(r[3]);
 
     if (m && !filtro && !bloco) {
       currentMat = m;
@@ -983,14 +1025,14 @@ function enviarRelatorioEstudo(opts) {
     var seg = 0, duv = 0, err = 0, tot = 0;
     var lastDate = null;
 
-    for (var j = 0; j < CYCLE_BLOCKS.length; j++) {
-      var s = CYCLE_BLOCKS[j].startCol;
-      if (s >= r.length) break;
-      var dStr = String(r[s] || '').trim();
-      var cSeg = toNum_(r[s + 1]);
-      var cDuv = toNum_(r[s + 2]);
-      var cErr = toNum_(r[s + 3]);
-      var cTot = toNum_(r[s + 4]) || (cSeg + cDuv + cErr);
+    for (var j = 0; j < cycleCols.length; j++) {
+      var cd = cycleCols[j];
+      if (cd.dateCol >= r.length) break;
+      var dStr = sanitizeDisplayText_(r[cd.dateCol]);
+      var cSeg = toNum_(r[cd.segCol]);
+      var cDuv = toNum_(r[cd.duvCol]);
+      var cErr = toNum_(r[cd.errCol]);
+      var cTot = cSeg + cDuv + cErr;
 
       if (dStr || cTot > 0) {
         seg += cSeg;
@@ -1199,10 +1241,12 @@ function createStudy_(payload) {
     updateInicioMeta_(inicioSheet, studentName, examTitle, spec.endDateBR || '', isTrtRs);
   }
 
-  // 4) Reset limpo em "Registro de Questões" (limpa matérias, tópicos, blocos e ciclos antigos
-  //    em B5:D e F5:BV; atualiza B3; preserva formatação, validações e 100% da área BX:CF)
+  // 4) Reset limpo em "Registro de Questões" (limpa matérias, tópicos, blocos, ciclos antigos
+  //    e resíduos de valores/fórmulas na matriz final BX:CF a partir da linha 5; atualiza B3;
+  //    preserva formatação, larguras, validações de dados e proteções da faixa BX:CF)
   var regSheet = ss.getSheetByName(DEFAULT_SHEET_NAME);
   var populatedTopics = 0;
+  var closingSync = null;
   if (regSheet) {
     resetRegistroForNewStudy_(regSheet, examTitle, studentName, isTrtRs);
 
@@ -1236,6 +1280,9 @@ function createStudy_(payload) {
         populatedTopics = addRes && addRes.addedTopics ? addRes.addedTopics : 0;
       }
     }
+
+    // Reconstroi a faixa final BX:CF (totais por linha e resumo por matéria/bloco) sem alterar proteções/formatação
+    closingSync = ensureClosingMatrixFormulas_(regSheet, null, null, structureMode);
   }
 
   // 5) Sincroniza "Controle por Bloco", atualiza títulos/nota neutra, reancora gráficos
@@ -1298,6 +1345,7 @@ function createStudy_(payload) {
     structureMode: structureMode,
     blockMinutes: blockMinutes,
     populatedTopics: populatedTopics,
+    closingSync: closingSync,
     sheets: sheetsMeta
   };
 }
@@ -1414,16 +1462,35 @@ function resetRegistroForNewStudy_(regSheet, examTitle, studentName, isTrtRs) {
     scrubHeaderRows_(regSheet, 4, 5, examTitle, studentName);
   }
 
-  // Limpa completamente matérias, tópicos, blocos (B5:D) e ciclos/fórmulas antigos (F5:BV)
-  // NUNCA chama deleteRow() e NUNCA toca na área protegida BX:CF (col >= 75)
+  // Limpa completamente matérias, tópicos, blocos (B5:D), ciclos antigos (F5..fim dos ciclos)
+  // e resíduos de valores/fórmulas antigos da matriz final BX5:CF{lastRow}.
+  // Usa apenas clearContent() -> preserva 100% da formatação, larguras, validações,
+  // cabeçalhos das linhas 1..4 e proteções da faixa BX:CF (NUNCA chama deleteRow()).
   var lastRow = regSheet.getLastRow();
   if (lastRow < 5) return;
 
   var numRows = lastRow - 4;
-  var maxCycleCol = Math.min(74, Math.max(4, regSheet.getLastColumn())); // estritamente <= BV (col 74)
+  var cycleCols = detectCycleColumns_(regSheet);
+  var closingInfo = detectClosingMatrixCols_(regSheet, cycleCols);
+  var lastCycleCol1 = closingInfo.startCol; // 1-based col imediatamente antes de BX (ex.: col 75 = BW)
+  var sheetLastCol = Math.max(4, regSheet.getLastColumn());
+
   regSheet.getRange(5, 2, numRows, 3).clearContent(); // B5:D{lastRow}
-  if (maxCycleCol >= 6) {
-    regSheet.getRange(5, 6, numRows, maxCycleCol - 5).clearContent(); // F5:BV{lastRow}
+  if (lastCycleCol1 >= 6) {
+    var clearWidth = Math.min(lastCycleCol1, sheetLastCol) - 5;
+    if (clearWidth > 0) {
+      regSheet.getRange(5, 6, numRows, clearWidth).clearContent(); // F5:BW{lastRow}
+    }
+  }
+
+  // Limpa valores/fórmulas residuais da matriz de encerramento BX5:CF{lastRow} preservando proteções e estilos
+  if (sheetLastCol >= closingInfo.startCol + 1) {
+    try {
+      var closingWidth = Math.min(closingInfo.width, sheetLastCol - closingInfo.startCol);
+      if (closingWidth > 0) {
+        regSheet.getRange(5, closingInfo.startCol + 1, numRows, closingWidth).clearContent();
+      }
+    } catch (_) {}
   }
 }
 
@@ -1612,7 +1679,7 @@ function normalizeHoursDate_(rawDate) {
 function toDecimalNum_(val) {
   if (typeof val === 'number') return isNaN(val) ? 0 : val;
   var s = String(val === undefined || val === null ? '' : val).trim();
-  if (!s) return 0;
+  if (!s || isSheetErrorToken_(s)) return 0;
   var hasDot = s.indexOf('.') !== -1;
   var hasComma = s.indexOf(',') !== -1;
   var normalized = s;
@@ -1906,9 +1973,10 @@ function rowHasCycleHistory_(rowValues, optCycleCols) {
 
 function scanRegistroRows_(sheet) {
   var lastRow = Math.max(4, sheet.getLastRow());
-  var maxCols = Math.min(74, Math.max(4, sheet.getLastColumn())); // estritamente A..BV (nunca lê/altera BX:CF)
-  var values = lastRow >= 5 ? sheet.getRange(5, 1, lastRow - 4, maxCols).getDisplayValues() : [];
   var cycleCols = detectCycleColumns_(sheet);
+  var closingInfo = detectClosingMatrixCols_(sheet, cycleCols);
+  var maxCols = Math.min(closingInfo.startCol, Math.max(4, sheet.getLastColumn()));
+  var values = lastRow >= 5 ? sheet.getRange(5, 1, lastRow - 4, maxCols).getDisplayValues() : [];
 
   var rowsMeta = [];
   var existingTopicKeys = {};
@@ -1926,9 +1994,9 @@ function scanRegistroRows_(sheet) {
   for (var i = 0; i < values.length; i++) {
     var rowNum = i + 5;
     var r = values[i];
-    var matCell = String(r[1] || '').trim();
-    var fltCell = String(r[2] || '').trim();
-    var blkCell = String(r[3] || '').trim();
+    var matCell = sanitizeDisplayText_(r[1]);
+    var fltCell = sanitizeDisplayText_(r[2]);
+    var blkCell = sanitizeDisplayText_(r[3]);
 
     if (matCell || fltCell || blkCell) {
       lastContentRow = rowNum;
@@ -2009,8 +2077,56 @@ function getFormulaArgSep_(ss) {
 }
 
 /**
- * Detecta dinamicamente as colunas de cada ciclo a partir da linha 4 de "Registro de Questões"
- * (estritamente dentro de A..BV, nunca lendo/alterando BX:CF).
+ * Detecta dinamicamente o início da faixa de encerramento da matriz de ciclos (BX:CF,
+ * col 75..83 0-based) na aba "Registro de Questões", preservando seus cabeçalhos/proteções.
+ */
+function detectClosingMatrixCols_(sheet, optCycleCols) {
+  var lastCycleEnd = 73; // BV = 73 (0-based)
+  if (Array.isArray(optCycleCols) && optCycleCols.length > 0) {
+    lastCycleEnd = optCycleCols[optCycleCols.length - 1].aprCol;
+  }
+  var defaultStart = Math.max(75, lastCycleEnd + 2); // BX = 75 (0-based, col 76 1-based)
+  var startCol = defaultStart;
+
+  if (sheet && sheet.getRange) {
+    try {
+      var lastCol = Math.min(96, Math.max(defaultStart + 9, sheet.getLastColumn() || 84));
+      var headers = sheet.getRange(3, 1, 2, lastCol).getDisplayValues();
+      var r3 = headers[0] || [];
+      var r4 = headers[1] || [];
+      for (var c = Math.max(10, lastCycleEnd + 1); c < lastCol; c++) {
+        var h3 = normalizeSheetKey_(r3[c]);
+        var h4 = normalizeSheetKey_(r4[c]);
+        if (
+          h3.indexOf('NAO FACA NENHUMA ALTERACAO') !== -1 ||
+          h4.indexOf('AREA PROTEGIDA') !== -1
+        ) {
+          startCol = c;
+          break;
+        }
+      }
+    } catch (_) {}
+  }
+
+  return {
+    startCol: startCol,         // BX (0-based 75, 1-based 76)
+    endCol: startCol + 8,       // CF (0-based 83, 1-based 84)
+    width: 9,                   // BX..CF (4 cols totais por linha + 5 cols resumo por matéria/bloco)
+    rowSegCol: startCol,        // BX
+    rowDuvCol: startCol + 1,    // BY
+    rowErrCol: startCol + 2,    // BZ
+    rowTotCol: startCol + 3,    // CA
+    subjBlockCol: startCol + 4, // CB
+    subjSegCol: startCol + 5,   // CC
+    subjDuvCol: startCol + 6,   // CD
+    subjErrCol: startCol + 7,   // CE
+    subjTotCol: startCol + 8    // CF
+  };
+}
+
+/**
+ * Detecta dinamicamente as colunas de cada ciclo a partir da linha 4 de "Registro de Questões",
+ * encerrando estritamente antes da faixa final de consolidação (BX:CF).
  */
 function detectCycleColumns_(sheet) {
   var fallback = [];
@@ -2029,11 +2145,27 @@ function detectCycleColumns_(sheet) {
   if (!sheet || !sheet.getRange) return fallback;
 
   try {
-    var maxCol = Math.min(74, Math.max(11, sheet.getLastColumn() || 74)); // estritamente <= BV
-    var headerRow = sheet.getRange(4, 1, 1, maxCol).getDisplayValues()[0] || [];
-    var detected = [];
+    var scanLimit = Math.min(90, Math.max(12, sheet.getLastColumn() || 84));
+    var headerRows = sheet.getRange(3, 1, 2, scanLimit).getDisplayValues();
+    var row3 = headerRows[0] || [];
+    var headerRow = headerRows[1] || [];
 
-    for (var col = 4; col <= maxCol - 6; col++) {
+    // Identifica início da matriz final BX:CF para não confundir colunas de consolidação com ciclos
+    var stopBeforeCol = Math.min(scanLimit, 75);
+    for (var mc = 10; mc < scanLimit; mc++) {
+      var m3 = normalizeSheetKey_(row3[mc]);
+      var m4 = normalizeSheetKey_(headerRow[mc]);
+      if (
+        m3.indexOf('NAO FACA NENHUMA ALTERACAO') !== -1 ||
+        m4.indexOf('AREA PROTEGIDA') !== -1
+      ) {
+        stopBeforeCol = mc;
+        break;
+      }
+    }
+
+    var detected = [];
+    for (var col = 4; col <= stopBeforeCol - 6; col++) {
       var h0 = normalizeSheetKey_(headerRow[col]);
       if (h0 !== 'DATA') continue;
 
@@ -2043,7 +2175,7 @@ function detectCycleColumns_(sheet) {
       var totCol = -1;
       var aprCol = -1;
 
-      for (var k = 1; k <= 6 && col + k < maxCol; k++) {
+      for (var k = 1; k <= 6 && col + k < stopBeforeCol; k++) {
         var hk = normalizeSheetKey_(headerRow[col + k]);
         if (!hk) continue;
         if (segCol === -1 && (hk.indexOf('SEGURO') !== -1 || (hk.indexOf('ACERTO') !== -1 && hk.indexOf('DUVIDA') === -1))) {
@@ -2082,27 +2214,8 @@ function detectCycleColumns_(sheet) {
 function buildCycleTotalFormula_(cycleDef, rowNum, sep) {
   var segL = colIndexToLetter_(cycleDef.segCol);
   var errL = colIndexToLetter_(cycleDef.errCol);
-  return (
-    '=IFERROR(IF(COUNTA(' +
-    segL +
-    rowNum +
-    ':' +
-    errL +
-    rowNum +
-    ')=0' +
-    sep +
-    '""' +
-    sep +
-    'SUM(' +
-    segL +
-    rowNum +
-    ':' +
-    errL +
-    rowNum +
-    '))' +
-    sep +
-    '"")'
-  );
+  // Retorna 0 numérico quando vazio (compatível com a planilha modelo e seguro para somas em BX:CF)
+  return '=IFERROR(SUM(' + segL + rowNum + ':' + errL + rowNum + ')' + sep + '0)';
 }
 
 function buildCycleAprFormula_(cycleDef, rowNum, sep) {
@@ -2113,16 +2226,7 @@ function buildCycleAprFormula_(cycleDef, rowNum, sep) {
     '=IFERROR(IF(' +
     totL +
     rowNum +
-    '=""' +
-    sep +
-    '""' +
-    sep +
-    'IF(' +
-    totL +
-    rowNum +
-    '=0' +
-    sep +
-    '0' +
+    '>0' +
     sep +
     '((' +
     segL +
@@ -2133,7 +2237,9 @@ function buildCycleAprFormula_(cycleDef, rowNum, sep) {
     ')/' +
     totL +
     rowNum +
-    ')*100))' +
+    ')*100' +
+    sep +
+    '"")' +
     sep +
     '"")'
   );
@@ -2144,12 +2250,13 @@ function ensureCycleFormulasForRows_(sheet, startRow, numRows, optCycleCols) {
   var ss = sheet.getParent ? sheet.getParent() : null;
   var sep = getFormulaArgSep_(ss);
   var cycles = optCycleCols || detectCycleColumns_(sheet);
+  var closingInfo = detectClosingMatrixCols_(sheet, cycles);
 
   // Lê colunas B:D para aplicar fórmulas SOMENTE em linhas de dados (Bloco preenchido)
   var metaVals = sheet.getRange(startRow, 2, numRows, 3).getDisplayValues();
   var isDataFlags = [];
   for (var m = 0; m < numRows; m++) {
-    isDataFlags.push(Boolean(String(metaVals[m][2] || '').trim()));
+    isDataFlags.push(Boolean(sanitizeDisplayText_(metaVals[m][2])));
   }
 
   var repairedCells = 0;
@@ -2157,7 +2264,7 @@ function ensureCycleFormulasForRows_(sheet, startRow, numRows, optCycleCols) {
 
   for (var c = 0; c < cycles.length; c++) {
     var cd = cycles[c];
-    if (cd.aprCol >= 74) continue; // garantia estrita contra invasão de BX:CF
+    if (cd.aprCol >= closingInfo.startCol) continue; // garantia estrita antes da faixa BX:CF
 
     var totCol1 = cd.totCol + 1;
     var aprCol1 = cd.aprCol + 1;
@@ -2196,8 +2303,15 @@ function ensureCycleFormulasForRows_(sheet, startRow, numRows, optCycleCols) {
         var expectedTot = buildCycleTotalFormula_(cd, rNum, sep);
         var expectedApr = buildCycleAprFormula_(cd, rNum, sep);
 
-        var totBroken = !curTotF || isSheetErrorToken_(curTotD) || (sep === ';' && curTotF.indexOf(',') !== -1);
-        var aprBroken = !curAprF || isSheetErrorToken_(curAprD) || (sep === ';' && curAprF.indexOf(',') !== -1);
+        var totBroken =
+          !curTotF ||
+          isSheetErrorToken_(curTotD) ||
+          (sep === ';' && curTotF.indexOf(',') !== -1) ||
+          curTotF.indexOf('COUNTA(') !== -1; // migra fórmula antiga que retornava "" para 0 seguro em BX:CA
+        var aprBroken =
+          !curAprF ||
+          isSheetErrorToken_(curAprD) ||
+          (sep === ';' && curAprF.indexOf(',') !== -1);
 
         if (totBroken) {
           curTotF = expectedTot;
@@ -2239,7 +2353,12 @@ function ensureCycleFormulasForRows_(sheet, startRow, numRows, optCycleCols) {
             clearedStrayCells++;
           }
         } else {
-          if (!totF[j][0] || isSheetErrorToken_(totD[j][0]) || (sep === ';' && totF[j][0].indexOf(',') !== -1)) {
+          if (
+            !totF[j][0] ||
+            isSheetErrorToken_(totD[j][0]) ||
+            (sep === ';' && totF[j][0].indexOf(',') !== -1) ||
+            totF[j][0].indexOf('COUNTA(') !== -1
+          ) {
             totF[j][0] = buildCycleTotalFormula_(cd, rn, sep);
             writeTot = true;
             repairedCells++;
@@ -2279,13 +2398,266 @@ function ensureCycleFormulasForRows_(sheet, startRow, numRows, optCycleCols) {
 }
 
 /**
- * Remove cabeçalhos órfãos de matéria sem tópicos e repara fórmulas quebradas em A:BV
- * (NUNCA altera BX:CF nem apaga lançamentos válidos).
+ * Monta as 4 fórmulas de encerramento por linha (BX:CA) somando todos os ciclos detectados
+ * usando SUM(c1;c2;...) protegido com IFERROR(..., 0) para evitar #VALUE! / #ERROR!.
  */
-function cleanRegistroBrokenAndOrphanRows_(sheet) {
+function buildRowClosingFormulas_(cycleCols, rowNum, sep) {
+  if (!cycleCols || cycleCols.length === 0) return ['', '', '', ''];
+  var segRefs = [];
+  var duvRefs = [];
+  var errRefs = [];
+  var totRefs = [];
+  for (var i = 0; i < cycleCols.length; i++) {
+    var cd = cycleCols[i];
+    segRefs.push(colIndexToLetter_(cd.segCol) + rowNum);
+    duvRefs.push(colIndexToLetter_(cd.duvCol) + rowNum);
+    errRefs.push(colIndexToLetter_(cd.errCol) + rowNum);
+    totRefs.push(colIndexToLetter_(cd.totCol) + rowNum);
+  }
+  return [
+    '=IFERROR(SUM(' + segRefs.join(sep) + ')' + sep + '0)',
+    '=IFERROR(SUM(' + duvRefs.join(sep) + ')' + sep + '0)',
+    '=IFERROR(SUM(' + errRefs.join(sep) + ')' + sep + '0)',
+    '=IFERROR(SUM(' + totRefs.join(sep) + ')' + sep + '0)'
+  ];
+}
+
+/**
+ * Atualiza rapidamente apenas BX:CA para um intervalo específico de linhas (ex.: lançamento de ciclo),
+ * preservando cabeçalhos (1..4), formatação, validações e proteções da faixa BX:CF.
+ */
+function ensureRowClosingFormulasForRange_(sheet, startRow, numRows, optCycleCols) {
+  if (!sheet || numRows <= 0 || startRow < 5) return { synced: false, updatedRows: 0 };
+  var cycles = optCycleCols || detectCycleColumns_(sheet);
+  var closingInfo = detectClosingMatrixCols_(sheet, cycles);
+  var maxCols = sheet.getMaxColumns ? sheet.getMaxColumns() : sheet.getLastColumn();
+  if (maxCols < closingInfo.rowTotCol + 1) return { synced: false, updatedRows: 0 };
+
+  var ss = sheet.getParent ? sheet.getParent() : null;
+  var sep = getFormulaArgSep_(ss);
+  var metaVals = sheet.getRange(startRow, 2, numRows, 3).getDisplayValues();
+
+  try {
+    var bxRange = sheet.getRange(startRow, closingInfo.rowSegCol + 1, numRows, 4);
+    var curForms = bxRange.getFormulas();
+    var curDisps = bxRange.getDisplayValues();
+    var nextVals = [];
+    var changed = false;
+    var updatedRows = 0;
+
+    for (var i = 0; i < numRows; i++) {
+      var rNum = startRow + i;
+      var isData = Boolean(sanitizeDisplayText_(metaVals[i][2]));
+      if (!isData) {
+        var hasAny = curForms[i][0] || curForms[i][1] || curForms[i][2] || curForms[i][3] ||
+          isSheetErrorToken_(curDisps[i][0]) || isSheetErrorToken_(curDisps[i][1]) ||
+          isSheetErrorToken_(curDisps[i][2]) || isSheetErrorToken_(curDisps[i][3]);
+        if (hasAny) {
+          changed = true;
+          updatedRows++;
+        }
+        nextVals.push(['', '', '', '']);
+      } else {
+        var expected = buildRowClosingFormulas_(cycles, rNum, sep);
+        var rowBroken = false;
+        for (var k = 0; k < 4; k++) {
+          var cf = curForms[i][k] || '';
+          var cd = curDisps[i][k] || '';
+          if (
+            !cf ||
+            isSheetErrorToken_(cd) ||
+            cf.indexOf('+') !== -1 || // substitui legado =SUM(G6+N6+...) vulnerável a #VALUE!
+            (sep === ';' && cf.indexOf(',') !== -1)
+          ) {
+            rowBroken = true;
+            break;
+          }
+        }
+        if (rowBroken) {
+          nextVals.push(expected);
+          changed = true;
+          updatedRows++;
+        } else {
+          nextVals.push([curForms[i][0], curForms[i][1], curForms[i][2], curForms[i][3]]);
+        }
+      }
+    }
+
+    if (changed) {
+      bxRange.setValues(nextVals);
+    }
+    return { synced: true, updatedRows: updatedRows };
+  } catch (err) {
+    return { synced: false, updatedRows: 0, warning: err && err.message ? err.message : String(err) };
+  }
+}
+
+function buildClosingSubjectRollupFormula_(spans, srcColLetter, blockLetter, enxuto, sep) {
+  if (!spans || spans.length === 0) return '=IFERROR(0' + sep + '0)';
+  if (enxuto) {
+    var args = [];
+    for (var s = 0; s < spans.length; s++) {
+      args.push(srcColLetter + spans[s].startRow + ':' + srcColLetter + spans[s].endRow);
+    }
+    return '=IFERROR(SUM(' + args.join(sep) + ')' + sep + '0)';
+  }
+  var terms = [];
+  for (var s2 = 0; s2 < spans.length; s2++) {
+    var sp = spans[s2];
+    terms.push(
+      'SUMIF($D$' +
+        sp.startRow +
+        ':$D$' +
+        sp.endRow +
+        sep +
+        '"*' +
+        blockLetter +
+        '"' +
+        sep +
+        srcColLetter +
+        sp.startRow +
+        ':' +
+        srcColLetter +
+        sp.endRow +
+        ')'
+    );
+  }
+  return '=IFERROR(' + terms.join('+') + sep + '0)';
+}
+
+/**
+ * Sincroniza integralmente a faixa final BX5:CF{lastRow} de "Registro de Questões":
+ *  - BX:CA: totais relativos por linha somando todos os ciclos detectados (IFERROR + SUM)
+ *  - CB:CF: consolidado por matéria e bloco (A/B/C ou ÚNICO no modo enxuto) alinhado aos intervalos ativos
+ * Preserva 100% de cabeçalhos (linhas 1..4), formatação, larguras, validações e proteções da faixa BX:CF.
+ */
+function ensureClosingMatrixFormulas_(sheet, optScan, optCycleCols, optStructureMode) {
+  if (!sheet) return { synced: false, dataRows: 0, subjects: 0 };
+  var lastRow = sheet.getLastRow();
+  if (lastRow < 5) return { synced: true, dataRows: 0, subjects: 0 };
+
+  var ss = sheet.getParent ? sheet.getParent() : null;
+  var sep = getFormulaArgSep_(ss);
+  var cycles = optCycleCols || detectCycleColumns_(sheet);
+  var closingInfo = detectClosingMatrixCols_(sheet, cycles);
+  var maxCols = sheet.getMaxColumns ? sheet.getMaxColumns() : sheet.getLastColumn();
+  if (maxCols < closingInfo.rowTotCol + 1) {
+    return { synced: false, dataRows: 0, subjects: 0, reason: 'Planilha sem faixa BX:CF.' };
+  }
+
+  var scan = optScan || scanRegistroRows_(sheet);
+  var structureMode = inferStructureModeForSheet_(ss, scan, optStructureMode);
+  var isEnxuto = structureMode === 'enxuto';
+  var numRows = lastRow - 4;
+
+  var dataRowFlags = [];
+  for (var i = 0; i < numRows; i++) dataRowFlags.push(false);
+  for (var m = 0; m < scan.rowsMeta.length; m++) {
+    var rm = scan.rowsMeta[m];
+    var idx = rm.rowNumber - 5;
+    if (idx >= 0 && idx < numRows && rm.isDataRow) {
+      dataRowFlags[idx] = true;
+    }
+  }
+
+  var bxMatrix = [];
+  var dataRowsCount = 0;
+  for (var r = 0; r < numRows; r++) {
+    var rowNum = r + 5;
+    if (dataRowFlags[r]) {
+      bxMatrix.push(buildRowClosingFormulas_(cycles, rowNum, sep));
+      dataRowsCount++;
+    } else {
+      bxMatrix.push(['', '', '', '']);
+    }
+  }
+
+  var subjects = extractSubjectsSpansFromScan_(scan);
+  var hasRollupCols = maxCols >= closingInfo.subjTotCol + 1;
+  var cbMatrix = [];
+  if (hasRollupCols) {
+    for (var z = 0; z < numRows; z++) {
+      cbMatrix.push(['', '', '', '', '']);
+    }
+    var segL = colIndexToLetter_(closingInfo.rowSegCol);
+    var duvL = colIndexToLetter_(closingInfo.rowDuvCol);
+    var errL = colIndexToLetter_(closingInfo.rowErrCol);
+    var totL = colIndexToLetter_(closingInfo.rowTotCol);
+
+    for (var si = 0; si < subjects.length; si++) {
+      var subj = subjects[si];
+      if (!subj.spans || subj.spans.length === 0) continue;
+      var anchorRow = subj.spans[0].startRow;
+      var nextAnchorRow =
+        si + 1 < subjects.length && subjects[si + 1].spans && subjects[si + 1].spans.length > 0
+          ? subjects[si + 1].spans[0].startRow
+          : lastRow + 4;
+
+      // Sigla na linha acima da primeira linha de dados da matéria (igual ao modelo: CC5 = "DCO")
+      var labelIdx = anchorRow - 6;
+      if (labelIdx >= 0 && labelIdx < numRows && !cbMatrix[labelIdx][0] && !cbMatrix[labelIdx][1]) {
+        cbMatrix[labelIdx][1] = subj.sigla;
+      }
+
+      var blockDefs = isEnxuto
+        ? [{ label: 'ÚNICO', letter: 'A', enxuto: true }]
+        : [
+            { label: 'A', letter: 'A', enxuto: false },
+            { label: 'B', letter: 'B', enxuto: false },
+            { label: 'C', letter: 'C', enxuto: false }
+          ];
+
+      for (var bi = 0; bi < blockDefs.length; bi++) {
+        var targetRow = anchorRow + bi;
+        if (targetRow >= nextAnchorRow) break; // evita sobreposição com a próxima matéria
+        var tIdx = targetRow - 5;
+        if (tIdx < 0 || tIdx >= numRows) continue;
+        var bd = blockDefs[bi];
+        cbMatrix[tIdx] = [
+          bd.label,
+          buildClosingSubjectRollupFormula_(subj.spans, segL, bd.letter, bd.enxuto, sep),
+          buildClosingSubjectRollupFormula_(subj.spans, duvL, bd.letter, bd.enxuto, sep),
+          buildClosingSubjectRollupFormula_(subj.spans, errL, bd.letter, bd.enxuto, sep),
+          buildClosingSubjectRollupFormula_(subj.spans, totL, bd.letter, bd.enxuto, sep)
+        ];
+      }
+    }
+  }
+
+  try {
+    sheet.getRange(5, closingInfo.rowSegCol + 1, numRows, 4).setValues(bxMatrix);
+    if (hasRollupCols) {
+      sheet.getRange(5, closingInfo.subjBlockCol + 1, numRows, 5).setValues(cbMatrix);
+    }
+    return {
+      synced: true,
+      structureMode: structureMode,
+      dataRows: dataRowsCount,
+      subjects: subjects.length,
+      rangeA1:
+        colIndexToLetter_(closingInfo.startCol) +
+        '5:' +
+        colIndexToLetter_(hasRollupCols ? closingInfo.subjTotCol : closingInfo.rowTotCol) +
+        lastRow
+    };
+  } catch (err) {
+    return {
+      synced: false,
+      dataRows: dataRowsCount,
+      subjects: subjects.length,
+      warning: err && err.message ? err.message : String(err)
+    };
+  }
+}
+
+/**
+ * Remove cabeçalhos órfãos de matéria sem tópicos e repara fórmulas quebradas em todos os ciclos
+ * bem como na faixa final de encerramento BX:CF (preservando histórico, estilos e proteções).
+ */
+function cleanRegistroBrokenAndOrphanRows_(sheet, optStructureMode) {
   var lastRow = sheet.getLastRow();
   if (lastRow < 5) {
-    return { orphanHeadersCleared: 0, repairedCells: 0, clearedStrayCells: 0 };
+    return { orphanHeadersCleared: 0, repairedCells: 0, clearedStrayCells: 0, closingMatrix: { synced: true, dataRows: 0 } };
   }
 
   var scan = scanRegistroRows_(sheet);
@@ -2310,14 +2682,16 @@ function cleanRegistroBrokenAndOrphanRows_(sheet) {
     }
   }
 
-  // Repara fórmulas quebradas em todas as linhas de F5:BV{lastRow}
+  // Repara fórmulas quebradas em todos os ciclos detectados e ressincroniza a faixa final BX:CF
   var cycleCols = detectCycleColumns_(sheet);
   var fixRes = ensureCycleFormulasForRows_(sheet, 5, lastRow - 4, cycleCols);
+  var closingRes = ensureClosingMatrixFormulas_(sheet, null, cycleCols, optStructureMode);
 
   return {
     orphanHeadersCleared: orphanHeadersCleared,
     repairedCells: fixRes.repairedCells,
-    clearedStrayCells: fixRes.clearedStrayCells
+    clearedStrayCells: fixRes.clearedStrayCells,
+    closingMatrix: closingRes
   };
 }
 
@@ -2414,11 +2788,13 @@ function addSyllabusItemsLocked_(ss, items, sheetName, fallbackBlocksMode) {
     sheet.insertRowsAfter(maxRows, endRow - maxRows);
   }
 
-  // Grava ESTRITAMENTE nas colunas B:D (cols 2..4); nunca toca em F:BV existentes nem BX:CF
+  // Grava nas colunas B:D (cols 2..4); preserva lançamentos existentes nos ciclos e estilos/proteções de BX:CF
   sheet.getRange(startRow, 2, rowsToWrite.length, 3).setValues(rowsToWrite);
 
-  // Garante fórmulas de Total e Apr. (%) nas linhas de dados recém-criadas (estritamente em F:BV)
-  ensureCycleFormulasForRows_(sheet, startRow, rowsToWrite.length);
+  // Garante fórmulas de Total e Apr. (%) em todos os ciclos detectados e totais de linha em BX:CA
+  var cycleCols = detectCycleColumns_(sheet);
+  ensureCycleFormulasForRows_(sheet, startRow, rowsToWrite.length, cycleCols);
+  ensureRowClosingFormulasForRange_(sheet, startRow, rowsToWrite.length, cycleCols);
   SpreadsheetApp.flush();
 
   return {
@@ -2441,6 +2817,7 @@ function addSyllabusItems_(ss, payload) {
   lock.waitLock(15000);
   try {
     var sheetName = payload.sheetName || DEFAULT_SHEET_NAME;
+    var modeHint = payload.structureMode || payload.blocksMode || '';
     var res = addSyllabusItemsLocked_(
       ss,
       payload.items,
@@ -2448,8 +2825,12 @@ function addSyllabusItems_(ss, payload) {
       payload.blocksMode || payload.structureMode
     );
     if (res && res.ok && res.addedTopics > 0) {
+      var regSheet = ss.getSheetByName(sheetName);
+      if (regSheet) {
+        res.closingSync = ensureClosingMatrixFormulas_(regSheet, null, null, modeHint);
+      }
       res.controleSync = syncControlePorBloco_(ss, {
-        structureMode: payload.structureMode || payload.blocksMode || '',
+        structureMode: modeHint,
         profileId: payload.profileId || '',
         sheetName: sheetName
       });
@@ -2557,6 +2938,7 @@ function renameSyllabusItem_(ss, payload) {
       };
     }
 
+    var closingSync = ensureClosingMatrixFormulas_(sheet, null, null, payload.structureMode || '');
     var controleSync = syncControlePorBloco_(ss, {
       structureMode: payload.structureMode || '',
       profileId: payload.profileId || '',
@@ -2568,6 +2950,7 @@ function renameSyllabusItem_(ss, payload) {
       ok: true,
       targetType: targetType,
       updatedRows: updatedRows,
+      closingSync: closingSync,
       controleSync: controleSync,
       message: 'Renomeado com sucesso (' + updatedRows + ' linha(s) atualizada(s)).'
     };
@@ -2578,11 +2961,13 @@ function renameSyllabusItem_(ss, payload) {
 
 function clearCycleInputsForRow_(sheet, rowNumber, clearFormulasToo, optCycleCols) {
   var cycles = optCycleCols || detectCycleColumns_(sheet);
+  var closingInfo = detectClosingMatrixCols_(sheet, cycles);
+  var maxCycleIdx = Math.max(5, closingInfo.startCol - 1);
   var ranges = [];
   for (var c = 0; c < cycles.length; c++) {
     var cd = cycles[c];
     var endCol = clearFormulasToo ? cd.aprCol : cd.errCol;
-    if (endCol >= 74) endCol = 73; // estritamente <= BV
+    if (endCol > maxCycleIdx) endCol = maxCycleIdx;
     ranges.push(colIndexToLetter_(cd.dateCol) + rowNumber + ':' + colIndexToLetter_(endCol) + rowNumber);
   }
   if (ranges.length > 0) {
@@ -2720,7 +3105,7 @@ function deleteSyllabusItem_(ss, payload) {
       }
     }
 
-    // Limpa SOMENTE B:D (e fórmulas/entradas de ciclos F:BV) — NUNCA chama deleteRow() e NUNCA altera BX:CF
+    // Limpa SOMENTE B:D e entradas/fórmulas dos ciclos — NUNCA chama deleteRow(), preserva estilos e proteções de BX:CF
     var cycleCols = detectCycleColumns_(sheet);
     var removedCount = 0;
     var clearedHistory = 0;
@@ -2737,6 +3122,7 @@ function deleteSyllabusItem_(ss, payload) {
       removedCount++;
     }
 
+    var closingSync = ensureClosingMatrixFormulas_(sheet, null, cycleCols, payload.structureMode || '');
     var controleSync = syncControlePorBloco_(ss, {
       structureMode: payload.structureMode || '',
       profileId: payload.profileId || '',
@@ -2750,6 +3136,7 @@ function deleteSyllabusItem_(ss, payload) {
       removedRows: removedCount,
       keptWithHistory: keptRows.filter(function (x) { return x.isDataRow; }).length,
       clearedHistory: clearedHistory,
+      closingSync: closingSync,
       controleSync: controleSync,
       message:
         removedCount > 0
@@ -2821,6 +3208,7 @@ function syncSyllabus_(ss, payload) {
   lock.waitLock(15000);
   try {
     var sheetName = payload.sheetName || DEFAULT_SHEET_NAME;
+    var modeHint = payload.structureMode || payload.blocksMode || '';
     var result = addSyllabusItemsLocked_(
       ss,
       parsed.items,
@@ -2829,10 +3217,11 @@ function syncSyllabus_(ss, payload) {
     );
     var regSheet = ss.getSheetByName(sheetName);
     if (regSheet) {
-      result.cleanup = cleanRegistroBrokenAndOrphanRows_(regSheet);
+      result.cleanup = cleanRegistroBrokenAndOrphanRows_(regSheet, modeHint);
+      result.closingSync = result.cleanup && result.cleanup.closingMatrix;
     }
     result.controleSync = syncControlePorBloco_(ss, {
-      structureMode: payload.structureMode || payload.blocksMode || '',
+      structureMode: modeHint,
       profileId: payload.profileId || '',
       sheetName: sheetName
     });
@@ -3007,6 +3396,7 @@ function setSheetStructure_(ss, payload) {
       )
     );
 
+    var closingSync = ensureClosingMatrixFormulas_(sheet, null, cycleCols, structureMode);
     var controleSync = syncControlePorBloco_(ss, {
       structureMode: structureMode,
       profileId: payload.profileId || prevMeta.profileId || '',
@@ -3021,6 +3411,7 @@ function setSheetStructure_(ss, payload) {
       clearedEmptyBC: clearedEmptyBC,
       preservedWithHistory: preservedWithHistory,
       addedBlocks: addedBlocks,
+      closingSync: closingSync,
       controleSync: controleSync,
       message:
         structureMode === 'enxuto'
@@ -3703,9 +4094,9 @@ function repairSheetHealth_(ss, payload) {
   try {
     var sheetName = String(payload.sheetName || DEFAULT_SHEET_NAME).trim();
     var regSheet = ss.getSheetByName(sheetName);
-    var cleanup = { orphanHeadersCleared: 0, repairedCells: 0, clearedStrayCells: 0 };
+    var cleanup = { orphanHeadersCleared: 0, repairedCells: 0, clearedStrayCells: 0, closingMatrix: null };
     if (regSheet) {
-      cleanup = cleanRegistroBrokenAndOrphanRows_(regSheet);
+      cleanup = cleanRegistroBrokenAndOrphanRows_(regSheet, payload.structureMode || '');
     }
 
     var controleSync = syncControlePorBloco_(ss, {
@@ -3720,15 +4111,16 @@ function repairSheetHealth_(ss, payload) {
     var afterHealth = checkSheetHealth_(ss, payload);
     afterHealth.repaired = true;
     afterHealth.cleanup = cleanup;
+    afterHealth.closingSync = cleanup.closingMatrix || null;
     afterHealth.controleSync = controleSync;
     afterHealth.message =
       'Reparo concluído: ' +
       cleanup.repairedCells +
-      ' fórmula(s) corrigida(s), ' +
+      ' fórmula(s) de ciclo corrigida(s), ' +
       cleanup.clearedStrayCells +
       ' célula(s) solta(s) limpa(s), ' +
       cleanup.orphanHeadersCleared +
-      ' cabeçalho(s) órfão(s) removido(s) e Controle por Bloco ressincronizado.';
+      ' cabeçalho(s) órfão(s) removido(s), matriz final BX:CF e Controle por Bloco ressincronizados.';
     return afterHealth;
   } finally {
     lock.releaseLock();

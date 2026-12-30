@@ -314,7 +314,67 @@ export function parseInicio(csvText) {
 }
 
 /**
- * Parser fiel da aba "Registro de Questões" usando window.ESTUDO_CONFIG.columns e .cycles.
+ * Detecta dinamicamente os blocos de ciclos na linha 4 de "Registro de Questões"
+ * (encerrando antes da faixa de consolidação BX:CF / "ÁREA PROTEGIDA").
+ * Mantém fallback para config.cycles quando o cabeçalho não seguir o padrão esperado.
+ */
+export function detectRegistroCycleColumns(rows, fallbackCycles = []) {
+  const headerRow3 = rows[2] || [];
+  const headerRow4 = rows[3] || [];
+  if (headerRow4.length < 10) return fallbackCycles;
+
+  // Localiza início da matriz final BX:CF (padrão col 75 = BX)
+  let stopBeforeCol = Math.min(headerRow4.length, 75);
+  for (let c = 10; c < Math.min(headerRow4.length, 90); c++) {
+    const h3 = normalizeText(sanitizeCellText(headerRow3[c]));
+    const h4 = normalizeText(sanitizeCellText(headerRow4[c]));
+    if (
+      h3.includes('NAO FACA NENHUMA ALTERACAO') ||
+      h4.includes('AREA PROTEGIDA')
+    ) {
+      stopBeforeCol = c;
+      break;
+    }
+  }
+
+  const detected = [];
+  for (let col = 4; col <= stopBeforeCol - 5; col++) {
+    const h0 = normalizeText(sanitizeCellText(headerRow4[col]));
+    if (h0 !== 'DATA') continue;
+
+    let segCol = -1;
+    let duvCol = -1;
+    let errCol = -1;
+    for (let k = 1; k <= 6 && col + k < stopBeforeCol; k++) {
+      const hk = normalizeText(sanitizeCellText(headerRow4[col + k]));
+      if (!hk) continue;
+      if (segCol === -1 && (hk.includes('SEGURO') || (hk.includes('ACERTO') && !hk.includes('DUVIDA')))) {
+        segCol = col + k;
+      } else if (duvCol === -1 && hk.includes('DUVIDA')) {
+        duvCol = col + k;
+      } else if (errCol === -1 && hk.includes('ERRO')) {
+        errCol = col + k;
+      }
+    }
+
+    if (segCol !== -1 && duvCol !== -1 && errCol !== -1) {
+      detected.push({
+        num: detected.length + 1,
+        startCol: col,
+        segCol,
+        duvCol,
+        errCol
+      });
+      col = errCol;
+    }
+  }
+
+  return detected.length > 0 ? detected : fallbackCycles;
+}
+
+/**
+ * Parser fiel da aba "Registro de Questões" usando cabeçalho dinâmico (antes de BX:CF)
+ * com fallback para window.ESTUDO_CONFIG.columns e .cycles.
  * Preserva o rowNumber 1-based exato da planilha Google Sheets.
  */
 export function parseRegistro(csvText, config) {
@@ -322,7 +382,7 @@ export function parseRegistro(csvText, config) {
   const colMat = config.columns.materia;
   const colFlt = config.columns.filtro;
   const colBlk = config.columns.bloco;
-  const cyclesCfg = config.cycles;
+  const cyclesCfg = detectRegistroCycleColumns(rows, config.cycles || []);
 
   const items = [];
   let currentSubjectRaw = '';
@@ -355,10 +415,13 @@ export function parseRegistro(csvText, config) {
 
     for (const cDef of cyclesCfg) {
       const sc = cDef.startCol;
+      const segIdx = cDef.segCol != null ? cDef.segCol : sc + 1;
+      const duvIdx = cDef.duvCol != null ? cDef.duvCol : sc + 2;
+      const errIdx = cDef.errCol != null ? cDef.errCol : sc + 3;
       const dateRaw = sanitizeCellText(r[sc]);
-      const segRaw = sanitizeCellText(r[sc + 1]);
-      const duvRaw = sanitizeCellText(r[sc + 2]);
-      const errRaw = sanitizeCellText(r[sc + 3]);
+      const segRaw = sanitizeCellText(r[segIdx]);
+      const duvRaw = sanitizeCellText(r[duvIdx]);
+      const errRaw = sanitizeCellText(r[errIdx]);
 
       const hasInput = Boolean(dateRaw || segRaw || duvRaw || errRaw);
       if (!hasInput) continue;
@@ -374,7 +437,7 @@ export function parseRegistro(csvText, config) {
       cycles[cDef.num] = {
         cycleNum: cDef.num,
         startCol: sc,
-        rangeA1: `${colIndexToLetter(sc)}${rowNumber}:${colIndexToLetter(sc + 3)}${rowNumber}`,
+        rangeA1: `${colIndexToLetter(sc)}${rowNumber}:${colIndexToLetter(errIdx)}${rowNumber}`,
         date: dateRaw,
         parsedDate: parseDateBR(dateRaw),
         seguros,
