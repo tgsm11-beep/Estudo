@@ -3386,6 +3386,26 @@ export function setupModals(getState, actions) {
     }
   });
 
+  document.getElementById('btn-fb-google')?.addEventListener('click', async () => {
+    const btn = document.getElementById('btn-fb-google');
+    if (!btn || btn.disabled) return;
+    showFbAuthFeedback('');
+    const origHtml = btn.innerHTML;
+    btn.disabled = true;
+    btn.textContent = 'Conectando ao Google…';
+    try {
+      const res = await actions.loginFirebaseGoogle();
+      if (res?.ok) {
+        renderFirebaseAuthModal();
+      } else if (res?.error) {
+        showFbAuthFeedback(res.error, 'danger');
+      }
+    } finally {
+      btn.disabled = false;
+      btn.innerHTML = origHtml;
+    }
+  });
+
   document.getElementById('btn-fb-copy-uid')?.addEventListener('click', async () => {
     const uid = getState().firebaseUser?.uid || '';
     if (!uid) return;

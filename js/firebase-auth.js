@@ -93,7 +93,19 @@ export function mapFirebaseAuthError(err) {
     return 'Muitas tentativas seguidas. Aguarde alguns instantes antes de tentar novamente.';
   }
   if (code === 'auth/operation-not-allowed') {
-    return 'O provedor E-mail/Senha ainda não foi ativado no Firebase Console (Authentication → Sign-in method).';
+    return 'Este método de login ainda não foi ativado no Firebase Console (Authentication → Sign-in method).';
+  }
+  if (code === 'auth/unauthorized-domain') {
+    return 'Este domínio não está autorizado no Firebase Console (Authentication → Settings → Authorized domains).';
+  }
+  if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+    return 'Janela de login do Google fechada antes da conclusão. Tente novamente.';
+  }
+  if (code === 'auth/popup-blocked') {
+    return 'O navegador bloqueou o popup do Google. Redirecionando ou libere popups para este site.';
+  }
+  if (code === 'auth/account-exists-with-different-credential') {
+    return 'Já existe uma conta com este e-mail usando outro método de login (ex.: e-mail e senha).';
   }
   if (code === 'auth/network-request-failed') {
     return 'Falha de rede ao conectar ao Firebase. Verifique sua conexão.';
@@ -275,6 +287,58 @@ export async function signInWithEmail(email, password) {
   }
   const cred = await authMod.signInWithEmailAndPassword(auth, cleanEmail, password);
   return cred.user;
+}
+
+function isLikelyMobileWebview() {
+  if (typeof navigator === 'undefined') return false;
+  const ua = String(navigator.userAgent || '');
+  return /Android|iPhone|iPad|iPod|Mobile|CriOS|FxiOS|FBAN|FBAV|Instagram|Line/i.test(ua);
+}
+
+/**
+ * Login com Google via GoogleAuthProvider:
+ * usa signInWithPopup por padrão e faz fallback automático para signInWithRedirect
+ * quando popups estiverem bloqueados ou não suportados (comum em navegadores mobile).
+ */
+export async function signInWithGoogle({ preferRedirectOnMobile = false } = {}) {
+  const { auth, authMod } = await initFirebase();
+  const provider = new authMod.GoogleAuthProvider();
+  if (typeof provider.setCustomParameters === 'function') {
+    provider.setCustomParameters({ prompt: 'select_account' });
+  }
+
+  const shouldFallbackToRedirect = (err) => {
+    const code = String(err?.code || '').toLowerCase();
+    return (
+      code === 'auth/popup-blocked' ||
+      code === 'auth/operation-not-supported-in-this-environment' ||
+      code === 'auth/web-storage-unsupported' ||
+      (isLikelyMobileWebview() && code === 'auth/popup-closed-by-user')
+    );
+  };
+
+  if (preferRedirectOnMobile && isLikelyMobileWebview() && typeof authMod.signInWithRedirect === 'function') {
+    await authMod.signInWithRedirect(auth, provider);
+    return { redirected: true, user: null };
+  }
+
+  try {
+    const cred = await authMod.signInWithPopup(auth, provider);
+    return { redirected: false, user: cred?.user || null };
+  } catch (err) {
+    if (shouldFallbackToRedirect(err) && typeof authMod.signInWithRedirect === 'function') {
+      await authMod.signInWithRedirect(auth, provider);
+      return { redirected: true, user: null };
+    }
+    throw err;
+  }
+}
+
+export async function consumeGoogleRedirectResult() {
+  const { auth, authMod } = await initFirebase();
+  if (typeof authMod.getRedirectResult !== 'function') return null;
+  const res = await authMod.getRedirectResult(auth);
+  return res?.user || null;
 }
 
 export async function signUpWithEmail(email, password, displayName = '') {
