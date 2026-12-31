@@ -8,6 +8,21 @@ import {
   sanitizePlanWeeksForProfile
 } from './analytics.js';
 import { computeHoursLogSummary, computeStudyGoal, normalizeStudyGoal } from './goal.js';
+import {
+  buildStudentSessionFromPermission,
+  deletePermissionBinding,
+  fetchOrClaimStudentPermission,
+  listAllPermissionBindings,
+  loadProfileCloudState,
+  mapFirebaseAuthError,
+  observeFirebaseAuth,
+  saveStudentPermissionBinding,
+  sendPasswordReset,
+  signInWithEmail,
+  signOutFirebase,
+  signUpWithEmail,
+  syncProfileCloudState
+} from './firebase-auth.js';
 import { setupModals } from './modals.js';
 import { setupPomodoroUI } from './pomodoro-ui.js';
 import {
@@ -123,6 +138,9 @@ const state = {
   newStudyFocus: loadNewStudyFocusLocal(config.id),
   writeConfiguredServer: false,
   writeModeServer: 'client_or_local',
+  firebaseUser: null,
+  firebasePermission: null,
+  firebaseStatus: 'idle',
   fetchedAt: null,
   rawTabs: null,
   inicio: null,
@@ -221,6 +239,243 @@ function renderProfileSelector() {
     sel.title = `Curso exclusivo de ${owner} (bloqueado). Gerencie em ⚙ Sincronização & Perfis.`;
   } else {
     sel.title = 'Trocar perfil de estudo';
+  }
+}
+
+function updateAuthHeaderButton() {
+  const btn = document.getElementById('btn-firebase-auth');
+  const dot = document.getElementById('header-auth-dot');
+  const label = document.getElementById('header-auth-label');
+  const moreLabel = document.getElementById('more-auth-label');
+
+  const user = state.firebaseUser;
+  const perm = state.firebasePermission;
+
+  if (!user) {
+    btn?.classList.remove('is-signed-in', 'is-unlinked');
+    dot?.classList.add('hidden');
+    if (label) label.textContent = 'Entrar';
+    if (moreLabel) moreLabel.textContent = 'Entrar / Conta (Firebase)';
+    if (btn) btn.title = 'Entrar com e-mail/senha (Firebase Auth) e gerenciar permissões do aluno';
+    return;
+  }
+
+  const fullName = perm?.studentName || user.displayName || user.email || 'Conta';
+  const shortName = fullName.includes('@')
+    ? fullName.split('@')[0].slice(0, 14)
+    : fullName.split(/\s+/)[0].slice(0, 14);
+  const rolePrefix = perm?.role === 'admin' ? 'Admin · ' : perm?.role === 'mentor' ? 'Mentor · ' : '';
+  const isLinked = Boolean(perm && perm.active);
+
+  btn?.classList.add('is-signed-in');
+  btn?.classList.toggle('is-unlinked', !isLinked);
+  dot?.classList.remove('hidden');
+  if (label) label.textContent = `${rolePrefix}${shortName}`;
+  if (moreLabel) moreLabel.textContent = `Conta: ${shortName} (${isLinked ? 'Vinculado' : 'Sem vínculo'})`;
+  if (btn) {
+    btn.title = `${fullName} (${user.email || user.uid}) — ${isLinked ? 'Permissões Firestore ativas' : 'Aguardando vínculo no Firestore'}`;
+  }
+}
+
+async function hydrateCloudProfileState(uid, profileId) {
+  if (!uid || !profileId) return;
+  try {
+    const cloud = await loadProfileCloudState(uid, profileId);
+    if (!cloud || typeof cloud !== 'object') return;
+    let changed = false;
+
+    if (cloud.studyGoal && typeof cloud.studyGoal === 'object') {
+      const merged = normalizeStudyGoal({ ...config.studyGoal, ...cloud.studyGoal });
+      if (JSON.stringify(merged) !== JSON.stringify(normalizeStudyGoal(config.studyGoal))) {
+        saveStudyGoal(merged, profileId);
+        config.studyGoal = merged;
+        changed = true;
+      }
+    }
+
+    if (cloud.priorityMeta && typeof cloud.priorityMeta === 'object') {
+      const mergedPrio = { ...(state.priorityMeta || {}), ...cloud.priorityMeta };
+      if (JSON.stringify(mergedPrio) !== JSON.stringify(state.priorityMeta || {})) {
+        state.priorityMeta = savePriorityMetaLocal(mergedPrio, profileId);
+        changed = true;
+      }
+    }
+
+    if ((cloud.sortMode === 'weighted' || cloud.sortMode === 'edital') && cloud.sortMode !== state.sortMode) {
+      state.sortMode = cloud.sortMode;
+      config.sortMode = cloud.sortMode;
+      saveSortModeLocal(cloud.sortMode, profileId);
+      changed = true;
+    }
+
+    if (changed && state.analytics) {
+      recomputeAndRender();
+      actions._refreshGoalLinkedViews();
+    }
+  } catch {
+    // Cloud state sync é best-effort e nunca bloqueia o funcionamento local
+  }
+}
+
+function pushCloudProfileState(partial = {}) {
+  const uid = state.firebaseUser?.uid;
+  const perm = state.firebasePermission;
+  if (!uid || !perm || !perm.active) return;
+  const canAccess = perm.role === 'admin' || perm.allowedProfiles.includes('*') || perm.allowedProfiles.includes(config.id);
+  if (!canAccess) return;
+  syncProfileCloudState(uid, config.id, partial).catch(() => {});
+}
+
+function sessionsDiffer(prev, next) {
+  if (!prev || !next) return Boolean(prev) !== Boolean(next);
+  if (prev.authProvider !== next.authProvider) return true;
+  if ((prev.firebaseUid || '') !== (next.firebaseUid || '')) return true;
+  if ((prev.role || 'student') !== (next.role || 'student')) return true;
+  if (Boolean(prev.lockProfile) !== Boolean(next.lockProfile)) return true;
+  if ((prev.studentName || '') !== (next.studentName || '')) return true;
+  const prevA = [...(prev.allowedProfiles || [])].sort().join(',');
+  const nextA = [...(next.allowedProfiles || [])].sort().join(',');
+  return prevA !== nextA;
+}
+
+async function applyFirebasePermissionSession(user, permResult, { interactive = false } = {}) {
+  state.firebaseUser = user || null;
+
+  if (!user) {
+    state.firebasePermission = null;
+    state.firebaseStatus = 'signed_out';
+    updateAuthHeaderButton();
+    modals?.refreshFirebaseAuthModal();
+    return { ok: true, signedOut: true };
+  }
+
+  if (!permResult?.found || !permResult.permission) {
+    state.firebasePermission = null;
+    state.firebaseStatus = 'unlinked';
+    if (window.ESTUDO_STUDENT_SESSION?.authProvider === 'firebase') {
+      clearStudentSession();
+    }
+    updateAuthHeaderButton();
+    modals?.refreshFirebaseAuthModal();
+    if (interactive) {
+      toast('Conta autenticada, mas ainda sem vínculo de curso no Firestore. Compartilhe seu e-mail/UID com o mentor.', 'warning');
+    }
+    return { ok: true, unlinked: true };
+  }
+
+  const perm = permResult.permission;
+  state.firebasePermission = perm;
+
+  if (!perm.active) {
+    state.firebaseStatus = 'inactive';
+    if (window.ESTUDO_STUDENT_SESSION?.authProvider === 'firebase') {
+      clearStudentSession();
+    }
+    updateAuthHeaderButton();
+    modals?.refreshFirebaseAuthModal();
+    if (interactive) {
+      toast('O acesso desta conta está desativado no Firestore. Contate o mentor.', 'warning');
+    }
+    return { ok: false, error: 'Acesso desativado no Firestore.' };
+  }
+
+  // Reidrata perfis embutidos no documento do Firestore (suporte multi-dispositivo)
+  const existingProfiles = { ...(window.ESTUDO_ALL_PROFILES || window.ESTUDO_PROFILES || {}) };
+  const built = buildStudentSessionFromPermission(perm, existingProfiles);
+  if (!built.ok) {
+    state.firebaseStatus = 'error';
+    updateAuthHeaderButton();
+    modals?.refreshFirebaseAuthModal();
+    if (interactive) {
+      toast(built.error || 'Nenhum curso autorizado encontrado para esta conta.', 'warning');
+    }
+    return built;
+  }
+
+  for (const rawProf of built.profilesToHydrate || []) {
+    const validated = validateProfile(rawProf);
+    if (validated.ok) {
+      saveCustomProfile(validated.profile);
+      existingProfiles[validated.profile.id] = validated.profile;
+    }
+  }
+
+  const prevSession = window.ESTUDO_STUDENT_SESSION || null;
+  const saved = saveStudentSession(built.session);
+  state.firebaseStatus = 'signed_in';
+  updateAuthHeaderButton();
+  modals?.refreshFirebaseAuthModal();
+
+  const validAllowed = built.session.resolvedAllowedProfiles || saved.allowedProfiles || [];
+  const isWildcard = saved.allowedProfiles.includes('*');
+  const activeProfileUnauthorized = !isWildcard && !validAllowed.includes(config.id);
+  const changedSession = sessionsDiffer(prevSession, saved);
+
+  if (activeProfileUnauthorized || changedSession) {
+    const targetProfile = activeProfileUnauthorized ? saved.defaultProfile : config.id;
+    if (interactive) {
+      toast(
+        permResult.claimedFromInvite
+          ? `Convite ativado! Bem-vindo(a), ${saved.studentName || saved.email}. Carregando seus cursos…`
+          : `Bem-vindo(a), ${saved.studentName || saved.email}! Aplicando permissões…`,
+        'success'
+      );
+    }
+    const url = new URL(window.location.href);
+    if (targetProfile && targetProfile !== '*') {
+      url.searchParams.set('perfil', targetProfile);
+    }
+    if (url.toString() === window.location.href) {
+      window.location.reload();
+    } else {
+      window.location.href = url.toString();
+    }
+    return { ok: true, reloading: true };
+  }
+
+  // Já está no perfil autorizado com sessão sincronizada: carrega preferências em nuvem
+  hydrateCloudProfileState(user.uid, config.id);
+  if (interactive) {
+    toast(`Permissões atualizadas (${saved.studentName || saved.email}).`, 'success');
+  }
+  return { ok: true, session: saved };
+}
+
+let firebaseObserverStarted = false;
+async function startFirebaseAuthObserver() {
+  if (firebaseObserverStarted) return;
+  firebaseObserverStarted = true;
+  try {
+    await observeFirebaseAuth(async (user) => {
+      if (!user) {
+        const hadFirebaseSession = window.ESTUDO_STUDENT_SESSION?.authProvider === 'firebase';
+        state.firebaseUser = null;
+        state.firebasePermission = null;
+        state.firebaseStatus = 'signed_out';
+        updateAuthHeaderButton();
+        modals?.refreshFirebaseAuthModal();
+        if (hadFirebaseSession) {
+          clearStudentSession();
+          window.location.reload();
+        }
+        return;
+      }
+
+      state.firebaseUser = user;
+      updateAuthHeaderButton();
+      try {
+        const permResult = await fetchOrClaimStudentPermission(user);
+        await applyFirebasePermissionSession(user, permResult, { interactive: false });
+      } catch (err) {
+        state.firebaseStatus = 'error';
+        updateAuthHeaderButton();
+        modals?.refreshFirebaseAuthModal();
+        console.warn('[Firebase] Erro ao consultar permissões no Firestore:', err);
+      }
+    });
+  } catch (err) {
+    // Nunca impede o painel de funcionar offline ou via Apps Script
+    console.warn('[Firebase] Inicialização ignorada:', err);
   }
 }
 
@@ -978,6 +1233,7 @@ const actions = {
     const nextGoal = normalizeStudyGoal({ ...config.studyGoal, targetWeeks: weeks, autoWeeks: false });
     saveStudyGoal(nextGoal, config.id);
     config.studyGoal = nextGoal;
+    pushCloudProfileState({ studyGoal: nextGoal });
     if (state.emailPrefs?.syncedRemote) {
       state.emailPrefs = saveEmailPrefs({ syncedRemote: false }, config.id);
     }
@@ -992,6 +1248,7 @@ const actions = {
     const nextGoal = normalizeStudyGoal(goalObj);
     saveStudyGoal(nextGoal, config.id);
     config.studyGoal = nextGoal;
+    pushCloudProfileState({ studyGoal: nextGoal });
     if (state.emailPrefs?.syncedRemote) {
       state.emailPrefs = saveEmailPrefs({ syncedRemote: false }, config.id);
     }
@@ -1254,8 +1511,12 @@ const actions = {
     }
   },
 
-  exitStudentSession() {
+  async exitStudentSession() {
+    const wasFirebase = Boolean(state.firebaseUser || window.ESTUDO_STUDENT_SESSION?.authProvider === 'firebase');
     clearStudentSession();
+    if (wasFirebase) {
+      await signOutFirebase().catch(() => {});
+    }
     toast('Modo aluno encerrado. Restaurando perfis disponíveis…', 'default');
     const url = new URL(window.location.href);
     const hadParam = url.searchParams.has('perfil');
@@ -1505,6 +1766,7 @@ const actions = {
     state.sortMode = next;
     config.sortMode = next;
     saveSortModeLocal(next, config.id);
+    pushCloudProfileState({ sortMode: next });
     recomputeAndRender();
     actions._refreshGoalLinkedViews();
     toast(
@@ -1519,6 +1781,7 @@ const actions = {
     if (!Array.isArray(entries) || entries.length === 0) return;
     state.priorityMeta = upsertLocalPriorityEntries(state.priorityMeta, entries);
     savePriorityMetaLocal(state.priorityMeta, config.id);
+    pushCloudProfileState({ priorityMeta: state.priorityMeta });
     recomputeAndRender();
     actions._refreshGoalLinkedViews();
 
@@ -1557,6 +1820,7 @@ const actions = {
       state.sortMode = 'weighted';
       config.sortMode = 'weighted';
       saveSortModeLocal('weighted', config.id);
+      pushCloudProfileState({ sortMode: 'weighted' });
     }
     recomputeAndRender();
     actions._refreshGoalLinkedViews();
@@ -1578,6 +1842,128 @@ const actions = {
 
   openCompareEditaisModal() {
     modals.openCompareEditaisModal();
+  },
+
+  openFirebaseAuthModal() {
+    modals.openFirebaseAuthModal();
+  },
+
+  async loginFirebaseEmail(email, password) {
+    try {
+      const user = await signInWithEmail(email, password);
+      const permResult = await fetchOrClaimStudentPermission(user);
+      const applied = await applyFirebasePermissionSession(user, permResult, { interactive: true });
+      return { ok: true, applied };
+    } catch (err) {
+      const msg = mapFirebaseAuthError(err);
+      toast(msg, 'danger');
+      return { ok: false, error: msg };
+    }
+  },
+
+  async signupFirebaseEmail(email, password, displayName = '') {
+    try {
+      const user = await signUpWithEmail(email, password, displayName);
+      const permResult = await fetchOrClaimStudentPermission(user);
+      const applied = await applyFirebasePermissionSession(user, permResult, { interactive: true });
+      if (!permResult?.found) {
+        toast('Conta criada! Aguarde o mentor vincular seus cursos no Firestore usando seu e-mail ou UID.', 'info');
+      }
+      return { ok: true, applied };
+    } catch (err) {
+      const msg = mapFirebaseAuthError(err);
+      toast(msg, 'danger');
+      return { ok: false, error: msg };
+    }
+  },
+
+  async resetFirebasePassword(email) {
+    try {
+      await sendPasswordReset(email);
+      toast(`Link de redefinição enviado para ${email}.`, 'success');
+      return { ok: true };
+    } catch (err) {
+      const msg = mapFirebaseAuthError(err);
+      toast(msg, 'danger');
+      return { ok: false, error: msg };
+    }
+  },
+
+  async refreshFirebasePermission({ interactive = true } = {}) {
+    if (!state.firebaseUser) {
+      if (interactive) toast('Nenhuma conta Firebase autenticada no momento.', 'warning');
+      return { ok: false };
+    }
+    try {
+      const permResult = await fetchOrClaimStudentPermission(state.firebaseUser);
+      return await applyFirebasePermissionSession(state.firebaseUser, permResult, { interactive });
+    } catch (err) {
+      const msg = mapFirebaseAuthError(err);
+      if (interactive) toast(msg, 'danger');
+      return { ok: false, error: msg };
+    }
+  },
+
+  async signOutFirebaseAccount() {
+    try {
+      await signOutFirebase();
+      const hadFirebaseSession = window.ESTUDO_STUDENT_SESSION?.authProvider === 'firebase';
+      state.firebaseUser = null;
+      state.firebasePermission = null;
+      state.firebaseStatus = 'signed_out';
+      if (hadFirebaseSession) {
+        clearStudentSession();
+      }
+      updateAuthHeaderButton();
+      modals?.refreshFirebaseAuthModal();
+      toast('Sessão Firebase encerrada.', 'default');
+      if (hadFirebaseSession) {
+        const url = new URL(window.location.href);
+        url.searchParams.delete('perfil');
+        if (url.toString() === window.location.href) window.location.reload();
+        else window.location.href = url.toString();
+      }
+      return { ok: true };
+    } catch (err) {
+      toast(mapFirebaseAuthError(err), 'danger');
+      return { ok: false };
+    }
+  },
+
+  async saveFirestoreBinding(bindingInput) {
+    try {
+      const res = await saveStudentPermissionBinding(bindingInput, state.firebaseUser);
+      toast(
+        res.targetType === 'uid'
+          ? `Vínculo salvo em student_permissions/${res.id}!`
+          : `Convite salvo em student_invites/${res.id}! O aluno terá acesso automático ao entrar.`,
+        'success'
+      );
+      return true;
+    } catch (err) {
+      toast(mapFirebaseAuthError(err), 'danger');
+      return false;
+    }
+  },
+
+  async loadFirestoreBindings() {
+    try {
+      return await listAllPermissionBindings();
+    } catch (err) {
+      toast(mapFirebaseAuthError(err), 'warning');
+      return null;
+    }
+  },
+
+  async removeFirestoreBinding(source, docId) {
+    try {
+      await deletePermissionBinding(source, docId);
+      toast(`Vínculo "${docId}" removido do Firestore.`, 'default');
+      return true;
+    } catch (err) {
+      toast(mapFirebaseAuthError(err), 'danger');
+      return false;
+    }
   },
 
   clearNewStudyFocus() {
@@ -1658,6 +2044,7 @@ function init() {
 
   applyTheme(state.settings.theme || 'light');
   renderProfileSelector();
+  updateAuthHeaderButton();
 
   try {
     const blockedProfile = sessionStorage.getItem('estudo_blocked_profile');
@@ -1695,6 +2082,7 @@ function init() {
     applyTheme(nextTheme);
   };
 
+  document.getElementById('btn-firebase-auth')?.addEventListener('click', () => actions.openFirebaseAuthModal());
   document.getElementById('btn-compare-editais')?.addEventListener('click', () => actions.openCompareEditaisModal());
   document.getElementById('btn-ai-schedule')?.addEventListener('click', () => actions.openAiScheduleModal());
   document.getElementById('btn-export-pdf')?.addEventListener('click', () => actions.openPdfReportModal());
@@ -1729,7 +2117,8 @@ function init() {
     item.addEventListener('click', () => {
       const act = item.dataset.moreAction;
       closeMoreMenu();
-      if (act === 'compare-editais') actions.openCompareEditaisModal();
+      if (act === 'firebase-auth') actions.openFirebaseAuthModal();
+      else if (act === 'compare-editais') actions.openCompareEditaisModal();
       else if (act === 'ai-schedule') actions.openAiScheduleModal();
       else if (act === 'pdf-report') actions.openPdfReportModal();
       else if (act === 'pomodoro') pomodoro.openPomodoroModal();
@@ -1750,6 +2139,7 @@ function init() {
     if (e.key === 'Escape') closeMoreMenu();
   });
 
+  startFirebaseAuthObserver();
   loadData();
 }
 

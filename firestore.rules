@@ -1,0 +1,321 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model — Estudo (estudo-aprovacao)
+// ===============================================================
+//
+// Collection: student_permissions/{uid}
+// Document ID: Firebase Auth UID (string, 1..128 chars)
+// Fields:
+//   - uid: string (required, immutable, == {uid}, 1..128 chars)
+//   - email: string (required, lowercased valid email 3..254 chars, or '' for UID-only admin bindings)
+//   - studentName: string (required, 0..120 chars)
+//   - role: string (required, enum: 'student' | 'mentor' | 'admin')
+//   - allowedProfiles: list<string> (required, size 1..30)
+//   - defaultProfile: string (required, 1..64 chars)
+//   - lockProfile: bool (required)
+//   - active: bool (required)
+//   - profiles: map (optional, size <= 30) - custom profile definitions
+//   - updatedAt: string (required, 1..64 chars)
+//   - updatedBy: string (optional, 0..128 chars)
+//
+// Collection: student_invites/{emailLower}
+// Document ID: Lowercased email address (string, 3..254 chars)
+// Fields:
+//   - email: string (required, immutable, == {emailLower}, lowercased valid email, 3..254 chars)
+//   - studentName: string (required, 0..120 chars)
+//   - role: string (required, enum: 'student' | 'mentor' — never 'admin')
+//   - allowedProfiles: list<string> (required, size 1..30)
+//   - defaultProfile: string (required, 1..64 chars)
+//   - lockProfile: bool (required)
+//   - active: bool (required)
+//   - profiles: map (optional, size <= 30)
+//   - updatedAt: string (required, 1..64 chars)
+//   - updatedBy: string (optional, 0..128 chars)
+//
+// Collection: student_state/{uid}/profiles/{profileId}
+// Document ID: Profile slug (string, 1..64 chars)
+// Fields:
+//   - studyGoal: map (optional, size <= 20, bounded numeric/string values)
+//   - priorityMeta: map (optional, size <= 2000)
+//   - sortMode: string (optional, enum: 'edital' | 'weighted')
+//   - updatedAt: string (required, 1..64 chars) or timestamp
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Authentication & Authorization Helpers
+    // ===============================================================
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function myPermPath() {
+      return /databases/$(database)/documents/student_permissions/$(request.auth.uid);
+    }
+
+    function hasMyPerm() {
+      return isSignedIn() && exists(myPermPath());
+    }
+
+    function myPerm() {
+      return get(myPermPath()).data;
+    }
+
+    function isActiveAdmin() {
+      return hasMyPerm() && myPerm().active == true && myPerm().role == 'admin';
+    }
+
+    function isActiveMentorOrAdmin() {
+      return hasMyPerm() && myPerm().active == true && myPerm().role in ['admin', 'mentor'];
+    }
+
+    function isOwnEmail(emailLower) {
+      return isSignedIn() &&
+             request.auth.token.email is string &&
+             request.auth.token.email.size() >= 3 &&
+             request.auth.token.email.size() <= 254 &&
+             request.auth.token.email.lower() == emailLower;
+    }
+
+    function canAccessProfile(profileId) {
+      return hasMyPerm() &&
+             myPerm().active == true &&
+             myPerm().allowedProfiles is list &&
+             (profileId in myPerm().allowedProfiles || '*' in myPerm().allowedProfiles);
+    }
+
+    // ===============================================================
+    // Primitive & Schema Validation Helpers
+    // ===============================================================
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function isValidLowerEmail(email) {
+      return email is string &&
+             email.size() >= 3 &&
+             email.size() <= 254 &&
+             email == email.lower() &&
+             email.matches("^[a-z0-9._%+-]+@[a-z0-9.-]+\\.[a-z]{2,}$");
+    }
+
+    function isValidAllowedProfiles(listVal) {
+      return listVal is list &&
+             listVal.size() >= 1 &&
+             listVal.size() <= 30 &&
+             listVal[0] is string &&
+             listVal[0].size() >= 1 &&
+             listVal[0].size() <= 64;
+    }
+
+    function isValidOptionalProfilesMap(data) {
+      return !('profiles' in data) ||
+             (data.profiles is map && data.profiles.size() <= 30);
+    }
+
+    function isValidUpdatedAtString(val) {
+      return val is string && val.size() >= 1 && val.size() <= 64;
+    }
+
+    function isValidOptionalUpdatedBy(data) {
+      return !('updatedBy' in data) ||
+             (data.updatedBy is string && data.updatedBy.size() <= 128);
+    }
+
+    // ===============================================================
+    // Domain Validators (Called in BOTH create and update)
+    // ===============================================================
+
+    function isValidStudentPermission(data, uid) {
+      return hasOnlyAllowedFields([
+               'uid', 'email', 'studentName', 'role', 'allowedProfiles',
+               'defaultProfile', 'lockProfile', 'active', 'profiles',
+               'updatedAt', 'updatedBy'
+             ]) &&
+             hasRequiredFields([
+               'uid', 'email', 'studentName', 'role', 'allowedProfiles',
+               'defaultProfile', 'lockProfile', 'active', 'updatedAt'
+             ]) &&
+             data.uid is string &&
+             data.uid == uid &&
+             data.uid.size() >= 1 &&
+             data.uid.size() <= 128 &&
+             (data.email == '' || isValidLowerEmail(data.email)) &&
+             data.studentName is string &&
+             data.studentName.size() <= 120 &&
+             data.role is string &&
+             data.role in ['student', 'mentor', 'admin'] &&
+             isValidAllowedProfiles(data.allowedProfiles) &&
+             data.defaultProfile is string &&
+             data.defaultProfile.size() >= 1 &&
+             data.defaultProfile.size() <= 64 &&
+             data.lockProfile is bool &&
+             data.active is bool &&
+             isValidOptionalProfilesMap(data) &&
+             isValidUpdatedAtString(data.updatedAt) &&
+             isValidOptionalUpdatedBy(data);
+    }
+
+    function isValidStudentInvite(data, emailLower) {
+      return hasOnlyAllowedFields([
+               'email', 'studentName', 'role', 'allowedProfiles',
+               'defaultProfile', 'lockProfile', 'active', 'profiles',
+               'updatedAt', 'updatedBy'
+             ]) &&
+             hasRequiredFields([
+               'email', 'studentName', 'role', 'allowedProfiles',
+               'defaultProfile', 'lockProfile', 'active', 'updatedAt'
+             ]) &&
+             isValidLowerEmail(data.email) &&
+             data.email == emailLower &&
+             data.studentName is string &&
+             data.studentName.size() <= 120 &&
+             data.role is string &&
+             data.role in ['student', 'mentor'] &&
+             isValidAllowedProfiles(data.allowedProfiles) &&
+             data.defaultProfile is string &&
+             data.defaultProfile.size() >= 1 &&
+             data.defaultProfile.size() <= 64 &&
+             data.lockProfile is bool &&
+             data.active is bool &&
+             isValidOptionalProfilesMap(data) &&
+             isValidUpdatedAtString(data.updatedAt) &&
+             isValidOptionalUpdatedBy(data);
+    }
+
+    function invitePathForCaller() {
+      return /databases/$(database)/documents/student_invites/$(request.auth.token.email.lower());
+    }
+
+    // First-time self-claim must match the pre-provisioned invite field-for-field
+    // and can never grant the 'admin' role or inject unauthorized profiles.
+    function matchesCallerInvite(data) {
+      let invite = get(invitePathForCaller()).data;
+      return data.uid == request.auth.uid &&
+             data.email == request.auth.token.email.lower() &&
+             invite.email == request.auth.token.email.lower() &&
+             data.role == invite.role &&
+             data.role in ['student', 'mentor'] &&
+             data.allowedProfiles == invite.allowedProfiles &&
+             data.defaultProfile == invite.defaultProfile &&
+             data.lockProfile == invite.lockProfile &&
+             data.active == invite.active &&
+             (invite.studentName == '' || data.studentName == invite.studentName) &&
+             (
+               (!('profiles' in invite) && !('profiles' in data)) ||
+               ('profiles' in invite && 'profiles' in data && data.profiles == invite.profiles)
+             );
+    }
+
+    function canSelfClaimFromInvite(uid) {
+      return isOwner(uid) &&
+             request.auth.token.email is string &&
+             request.auth.token.email.size() >= 3 &&
+             request.auth.token.email.size() <= 254 &&
+             exists(invitePathForCaller()) &&
+             matchesCallerInvite(request.resource.data);
+    }
+
+    function isValidStudyGoal(goal) {
+      return goal is map &&
+             goal.size() <= 20 &&
+             (!('startDate' in goal) || (goal.startDate is string && goal.startDate.size() <= 32)) &&
+             (!('targetWeeks' in goal) || (goal.targetWeeks is number && goal.targetWeeks >= 1 && goal.targetWeeks <= 365)) &&
+             (!('daysPerWeek' in goal) || (goal.daysPerWeek is number && goal.daysPerWeek >= 1 && goal.daysPerWeek <= 7)) &&
+             (!('hoursPerDay' in goal) || (goal.hoursPerDay is number && goal.hoursPerDay > 0 && goal.hoursPerDay <= 24)) &&
+             (!('minutesPerQuestion' in goal) || (goal.minutesPerQuestion is number && goal.minutesPerQuestion > 0 && goal.minutesPerQuestion <= 120)) &&
+             (!('structureMode' in goal) || (goal.structureMode is string && goal.structureMode.size() <= 32)) &&
+             (!('blockMinutes' in goal) || (goal.blockMinutes is number && goal.blockMinutes >= 5 && goal.blockMinutes <= 480)) &&
+             (!('autoWeeks' in goal) || goal.autoWeeks is bool);
+    }
+
+    function isValidStudentProfileState(data, profileId) {
+      return profileId is string &&
+             profileId.size() >= 1 &&
+             profileId.size() <= 64 &&
+             hasOnlyAllowedFields(['studyGoal', 'priorityMeta', 'sortMode', 'updatedAt']) &&
+             hasRequiredFields(['updatedAt']) &&
+             (isValidUpdatedAtString(data.updatedAt) || data.updatedAt is timestamp) &&
+             (!('studyGoal' in data) || isValidStudyGoal(data.studyGoal)) &&
+             (!('priorityMeta' in data) || (data.priorityMeta is map && data.priorityMeta.size() <= 2000)) &&
+             (!('sortMode' in data) || (data.sortMode is string && data.sortMode in ['edital', 'weighted']));
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // 1. Per-user authorization bindings (PII protected: no student listing)
+    match /student_permissions/{uid} {
+      allow get: if isOwner(uid) || isActiveMentorOrAdmin();
+      allow list: if isActiveMentorOrAdmin();
+
+      // Case A: Authenticated user self-claims exact values from their pre-provisioned invite.
+      // Case B: Active admin/mentor creates binding (mentors cannot assign 'admin').
+      allow create: if isValidStudentPermission(request.resource.data, uid) && (
+        canSelfClaimFromInvite(uid) ||
+        (isActiveMentorOrAdmin() && (isActiveAdmin() || request.resource.data.role != 'admin'))
+      );
+
+      // Students cannot modify their own permissions; mentors cannot edit admins or escalate to admin.
+      allow update: if isActiveMentorOrAdmin() &&
+                       isValidStudentPermission(request.resource.data, uid) &&
+                       request.resource.data.uid == resource.data.uid &&
+                       (isActiveAdmin() || (resource.data.role != 'admin' && request.resource.data.role != 'admin'));
+
+      // Admins can delete any binding; mentors can only delete non-admin bindings.
+      allow delete: if isActiveAdmin() ||
+                       (isActiveMentorOrAdmin() && resource.data.role != 'admin');
+    }
+
+    // 2. Pre-provisioned student/mentor invites keyed by lowercased email
+    match /student_invites/{emailLower} {
+      allow get: if isOwnEmail(emailLower) || isActiveMentorOrAdmin();
+      allow list: if isActiveMentorOrAdmin();
+
+      allow create: if isActiveMentorOrAdmin() &&
+                       isValidStudentInvite(request.resource.data, emailLower);
+
+      allow update: if isActiveMentorOrAdmin() &&
+                       isValidStudentInvite(request.resource.data, emailLower) &&
+                       request.resource.data.email == resource.data.email;
+
+      // Owner can clean up their own invite after claiming; active mentor/admin can revoke any invite.
+      allow delete: if (isOwnEmail(emailLower) && hasMyPerm()) ||
+                       isActiveMentorOrAdmin();
+    }
+
+    // 3. Per-student, per-profile cloud study preferences
+    match /student_state/{uid}/profiles/{profileId} {
+      allow read: if isSignedIn() && (
+        (isOwner(uid) && canAccessProfile(profileId)) ||
+        isActiveMentorOrAdmin()
+      );
+
+      allow create, update: if isOwner(uid) &&
+                               canAccessProfile(profileId) &&
+                               isValidStudentProfileState(request.resource.data, profileId);
+
+      allow delete: if isActiveAdmin();
+    }
+
+    // 4. Default deny catch-all for all other paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

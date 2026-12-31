@@ -8,6 +8,7 @@ import {
   saveAiSchedulePrefs
 } from './ai-schedule.js';
 import { formatPct } from './charts.js';
+import { buildCompactProfileSnapshot } from './firebase-auth.js';
 import { MAX_GOAL_WEEKS, computeStudyGoal, normalizeStudyGoal } from './goal.js';
 import { colIndexToLetter, formatDateBR } from './parser.js';
 import {
@@ -767,29 +768,58 @@ export function setupModals(getState, actions) {
     const activeCard = document.getElementById('student-session-active');
     const formWrap = document.getElementById('student-session-form-wrap');
     const nameEl = document.getElementById('student-session-name');
+    const firebaseBadge = document.getElementById('student-session-firebase-badge');
     const lockBadge = document.getElementById('student-session-lock-badge');
     const tokenBadge = document.getElementById('student-session-token-badge');
     const coursesEl = document.getElementById('student-session-courses');
+    const fbStatusTitle = document.getElementById('settings-firebase-status-title');
+    const fbStatusDesc = document.getElementById('settings-firebase-status-desc');
+    const fbOpenBtn = document.getElementById('btn-open-firebase-auth-settings');
+
+    if (fbStatusTitle && fbStatusDesc) {
+      if (state.firebaseUser) {
+        const roleLabel =
+          state.firebasePermission?.role === 'admin'
+            ? 'Admin'
+            : state.firebasePermission?.role === 'mentor'
+              ? 'Mentor'
+              : 'Aluno';
+        fbStatusTitle.textContent = `🔐 Conectado via Firebase (${roleLabel}): ${state.firebaseUser.email || state.firebaseUser.uid}`;
+        fbStatusDesc.textContent = state.firebasePermission
+          ? 'Permissões vinculadas via Cloud Firestore ativas neste dispositivo.'
+          : 'Conta autenticada, aguardando vínculo de cursos no Firestore.';
+        if (fbOpenBtn) fbOpenBtn.textContent = 'Gerenciar Conta Firebase';
+      } else {
+        fbStatusTitle.textContent = '🔐 Login com E-mail/Senha (Firebase Auth + Firestore)';
+        fbStatusDesc.textContent =
+          'Entre com sua conta Firebase para carregar automaticamente seus cursos autorizados e isolar o painel por aluno.';
+        if (fbOpenBtn) fbOpenBtn.textContent = 'Entrar / Conta Firebase';
+      }
+    }
 
     if (session) {
       if (badge) {
-        badge.textContent = 'Modo Aluno Ativo';
+        badge.textContent = session.authProvider === 'firebase' ? 'Firebase Auth Ativo' : 'Modo Aluno Ativo';
         badge.className = 'badge badge-success';
       }
       activeCard?.classList.remove('hidden');
       formWrap?.classList.add('hidden');
 
       if (nameEl) {
-        nameEl.textContent = session.studentName || state.studentName || session.studentId || 'Aluno';
+        nameEl.textContent = session.studentName || state.studentName || session.email || session.studentId || 'Aluno';
       }
+      firebaseBadge?.classList.toggle('hidden', session.authProvider !== 'firebase');
       lockBadge?.classList.toggle('hidden', !cfg.lockProfile);
       tokenBadge?.classList.toggle('hidden', !session.studentToken);
 
       if (coursesEl) {
-        const labels = (session.allowedProfiles || []).map((id) => {
-          const p = window.ESTUDO_PROFILES?.[id] || window.ESTUDO_ALL_PROFILES?.[id];
-          return (p?.appTitle || id).replace(/^Painel de Estudo\s*[—–-]\s*/i, '');
-        });
+        const hasWildcard = (session.allowedProfiles || []).includes('*');
+        const labels = hasWildcard
+          ? ['Todos os perfis (Acesso total)']
+          : (session.allowedProfiles || []).map((id) => {
+              const p = window.ESTUDO_PROFILES?.[id] || window.ESTUDO_ALL_PROFILES?.[id];
+              return (p?.appTitle || id).replace(/^Painel de Estudo\s*[—–-]\s*/i, '');
+            });
         coursesEl.textContent = `Cursos autorizados: ${labels.join(', ') || '—'}`;
       }
     } else {
@@ -822,7 +852,7 @@ export function setupModals(getState, actions) {
       checklist.innerHTML = allProfiles
         .map((p) => {
           const label = (p.appTitle || p.id).replace(/^Painel de Estudo\s*[—–-]\s*/i, '');
-          const checked = selectedIds.has(p.id) ? 'checked' : '';
+          const checked = selectedIds.has(p.id) || selectedIds.has('*') ? 'checked' : '';
           return `
             <label class="student-profile-chip">
               <input type="checkbox" value="${escapeHtml(p.id)}" ${checked}>
@@ -834,6 +864,11 @@ export function setupModals(getState, actions) {
         .join('');
     }
   }
+
+  document.getElementById('btn-open-firebase-auth-settings')?.addEventListener('click', () => {
+    closeModal('modal-settings');
+    actions.openFirebaseAuthModal();
+  });
 
   document.getElementById('btn-switch-student')?.addEventListener('click', () => {
     const formWrap = document.getElementById('student-session-form-wrap');
@@ -2947,6 +2982,474 @@ export function setupModals(getState, actions) {
     }
   });
 
+  // =========================================================================
+  // Modal 14: Conta Firebase (E-mail/Senha) & Vínculo de Permissões Firestore
+  // =========================================================================
+  let fbAuthTab = 'login'; // 'login' | 'signup'
+  let fbBindingsLoaded = false;
+
+  const fbSignedOutEl = document.getElementById('fb-auth-signed-out');
+  const fbSignedInEl = document.getElementById('fb-auth-signed-in');
+  const fbFormAuth = document.getElementById('form-fb-auth');
+  const fbSignupNameWrap = document.getElementById('fb-signup-name-wrap');
+  const fbNameInp = document.getElementById('fb-auth-name');
+  const fbEmailInp = document.getElementById('fb-auth-email');
+  const fbPassInp = document.getElementById('fb-auth-password');
+  const fbFeedbackEl = document.getElementById('fb-auth-feedback');
+  const fbSubmitBtn = document.getElementById('btn-fb-submit');
+  const fbResetPassBtn = document.getElementById('btn-fb-reset-password');
+
+  const fbAdminSection = document.getElementById('fb-admin-section');
+  const fbBindForm = document.getElementById('form-fb-binding');
+  const fbBindTypeSel = document.getElementById('fb-bind-type');
+  const fbBindRoleSel = document.getElementById('fb-bind-role');
+  const fbBindRoleAdminOpt = document.getElementById('fb-bind-role-admin-opt');
+  const fbBindEmailInp = document.getElementById('fb-bind-email');
+  const fbBindNameInp = document.getElementById('fb-bind-name');
+  const fbBindUidWrap = document.getElementById('fb-bind-uid-wrap');
+  const fbBindUidInp = document.getElementById('fb-bind-uid');
+  const fbBindProfilesList = document.getElementById('fb-bind-profiles-list');
+  const fbBindDefaultSel = document.getElementById('fb-bind-default-profile');
+  const fbBindLockChk = document.getElementById('fb-bind-lock');
+  const fbBindSaveBtn = document.getElementById('btn-fb-save-binding');
+  const fbBindingsListEl = document.getElementById('fb-bindings-list');
+  const fbBindingsCountEl = document.getElementById('fb-bindings-count');
+
+  function showFbAuthFeedback(msg, tone = 'danger') {
+    if (!fbFeedbackEl) return;
+    if (!msg) {
+      fbFeedbackEl.classList.add('hidden');
+      fbFeedbackEl.textContent = '';
+      return;
+    }
+    fbFeedbackEl.textContent = msg;
+    fbFeedbackEl.className = `fb-auth-feedback is-${tone}`;
+    fbFeedbackEl.classList.remove('hidden');
+  }
+
+  function setFbAuthTab(tab) {
+    fbAuthTab = tab === 'signup' ? 'signup' : 'login';
+    document.querySelectorAll('[data-fb-tab]').forEach((btn) => {
+      const active = btn.dataset.fbTab === fbAuthTab;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-selected', String(active));
+    });
+    fbSignupNameWrap?.classList.toggle('hidden', fbAuthTab !== 'signup');
+    if (fbPassInp) {
+      fbPassInp.setAttribute('autocomplete', fbAuthTab === 'signup' ? 'new-password' : 'current-password');
+    }
+    if (fbSubmitBtn) {
+      fbSubmitBtn.textContent = fbAuthTab === 'signup' ? 'Criar conta' : 'Entrar com e-mail';
+    }
+    fbResetPassBtn?.classList.toggle('hidden', fbAuthTab === 'signup');
+    showFbAuthFeedback('');
+  }
+
+  document.querySelectorAll('[data-fb-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => setFbAuthTab(btn.dataset.fbTab));
+  });
+
+  function syncFbBindDefaultOptions() {
+    if (!fbBindDefaultSel || !fbBindProfilesList) return;
+    const checked = Array.from(fbBindProfilesList.querySelectorAll('input[type="checkbox"]:checked'))
+      .map((el) => el.value)
+      .filter(Boolean);
+    const allProfiles = Object.values(window.ESTUDO_ALL_PROFILES || window.ESTUDO_PROFILES || {});
+    const isWildcard = checked.includes('*');
+    const candidateIds = isWildcard ? allProfiles.map((p) => p.id) : checked;
+    const prev = fbBindDefaultSel.value;
+
+    if (candidateIds.length === 0) {
+      fbBindDefaultSel.innerHTML = '<option value="">Selecione ao menos um curso acima</option>';
+      return;
+    }
+    fbBindDefaultSel.innerHTML = candidateIds
+      .map((id) => {
+        const p = (window.ESTUDO_ALL_PROFILES || window.ESTUDO_PROFILES || {})[id];
+        const label = (p?.appTitle || id).replace(/^Painel de Estudo\s*[—–-]\s*/i, '');
+        return `<option value="${escapeHtml(id)}">${escapeHtml(label)} (${escapeHtml(id)})</option>`;
+      })
+      .join('');
+    if (candidateIds.includes(prev)) {
+      fbBindDefaultSel.value = prev;
+    }
+  }
+
+  function renderFbBindProfileCheckboxes(selectedIds = []) {
+    if (!fbBindProfilesList) return;
+    const allProfiles = Object.values(window.ESTUDO_ALL_PROFILES || window.ESTUDO_PROFILES || {});
+    const selSet = new Set(
+      selectedIds.length > 0 ? selectedIds : [window.ESTUDO_CONFIG?.id || 'trt-rs']
+    );
+    const isActorAdmin = getState().firebasePermission?.role === 'admin';
+
+    const items = allProfiles.map((p) => {
+      const label = (p.appTitle || p.id).replace(/^Painel de Estudo\s*[—–-]\s*/i, '');
+      const checked = selSet.has(p.id) ? 'checked' : '';
+      return `
+        <label class="student-profile-chip">
+          <input type="checkbox" value="${escapeHtml(p.id)}" ${checked}>
+          <span>${escapeHtml(label)}</span>
+          <code style="font-size:0.72rem;opacity:0.7;">${escapeHtml(p.id)}</code>
+        </label>
+      `;
+    });
+
+    if (isActorAdmin) {
+      items.push(`
+        <label class="student-profile-chip">
+          <input type="checkbox" value="*" ${selSet.has('*') ? 'checked' : ''}>
+          <span>Todos os cursos (*)</span>
+          <code style="font-size:0.72rem;opacity:0.7;">*</code>
+        </label>
+      `);
+    }
+
+    fbBindProfilesList.innerHTML = items.join('');
+    fbBindProfilesList.querySelectorAll('input[type="checkbox"]').forEach((chk) => {
+      chk.addEventListener('change', syncFbBindDefaultOptions);
+    });
+    syncFbBindDefaultOptions();
+  }
+
+  function syncFbBindTypeUI() {
+    const type = fbBindTypeSel?.value || 'email';
+    const isUid = type === 'uid';
+    fbBindUidWrap?.classList.toggle('hidden', !isUid);
+    if (fbBindUidInp) fbBindUidInp.required = isUid;
+
+    const isActorAdmin = getState().firebasePermission?.role === 'admin';
+    if (fbBindRoleAdminOpt) {
+      const allowAdmin = isActorAdmin && isUid;
+      fbBindRoleAdminOpt.disabled = !allowAdmin;
+      fbBindRoleAdminOpt.hidden = !allowAdmin;
+      if (!allowAdmin && fbBindRoleSel?.value === 'admin') {
+        fbBindRoleSel.value = 'student';
+      }
+    }
+  }
+
+  fbBindTypeSel?.addEventListener('change', syncFbBindTypeUI);
+
+  function renderFbBindingsList(data) {
+    if (!fbBindingsListEl) return;
+    const permissions = data?.permissions || [];
+    const invites = data?.invites || [];
+    const total = permissions.length + invites.length;
+    if (fbBindingsCountEl) fbBindingsCountEl.textContent = String(total);
+
+    if (total === 0) {
+      fbBindingsListEl.innerHTML =
+        '<p class="field-hint">Nenhum vínculo ou convite encontrado no Firestore ainda.</p>';
+      return;
+    }
+
+    const isActorAdmin = getState().firebasePermission?.role === 'admin';
+    const allRows = [
+      ...permissions.map((p) => ({ ...p, kindLabel: 'Ativo (UID)' })),
+      ...invites.map((i) => ({ ...i, kindLabel: 'Convite (E-mail)' }))
+    ];
+
+    fbBindingsListEl.innerHTML = allRows
+      .map((row) => {
+        const roleBadge =
+          row.role === 'admin'
+            ? '<span class="badge badge-danger">Admin</span>'
+            : row.role === 'mentor'
+              ? '<span class="badge badge-warning">Mentor</span>'
+              : '<span class="badge badge-info">Aluno</span>';
+        const kindBadge =
+          row.source === 'invite'
+            ? '<span class="badge badge-neutral">Convite</span>'
+            : '<span class="badge badge-success">Vinculado</span>';
+        const canDelete = isActorAdmin || row.role !== 'admin';
+        const coursesStr = (row.allowedProfiles || []).join(', ');
+
+        return `
+          <div class="fb-binding-row">
+            <div class="fb-binding-row-info">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <strong>${escapeHtml(row.studentName || row.email || row.docId)}</strong>
+                ${roleBadge}
+                ${kindBadge}
+                ${row.lockProfile ? '<span class="badge badge-warning">Bloqueado</span>' : ''}
+              </div>
+              <small class="field-hint">
+                ${escapeHtml(row.email || '—')}
+                ${row.uid ? ` · UID: <code>${escapeHtml(row.uid.slice(0, 14))}…</code>` : ''}
+              </small>
+              <small class="field-hint">
+                Cursos: <code>${escapeHtml(coursesStr)}</code> · Padrão: <code>${escapeHtml(row.defaultProfile || '—')}</code>
+              </small>
+            </div>
+            <div class="fb-binding-row-actions">
+              ${
+                canDelete
+                  ? `<button type="button" class="btn btn-danger-ghost btn-xs" data-fb-del-source="${escapeHtml(row.source)}" data-fb-del-id="${escapeHtml(row.docId)}">Remover</button>`
+                  : ''
+              }
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+
+    fbBindingsListEl.querySelectorAll('[data-fb-del-id]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const source = btn.dataset.fbDelSource;
+        const docId = btn.dataset.fbDelId;
+        if (!window.confirm(`Remover vínculo "${docId}" do Firestore?`)) return;
+        btn.disabled = true;
+        try {
+          const ok = await actions.removeFirestoreBinding(source, docId);
+          if (ok) await loadAndRenderFbBindings();
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    });
+  }
+
+  async function loadAndRenderFbBindings() {
+    if (!fbBindingsListEl) return;
+    fbBindingsListEl.innerHTML = '<p class="field-hint">Carregando vínculos do Firestore…</p>';
+    const res = await actions.loadFirestoreBindings();
+    if (res) {
+      fbBindingsLoaded = true;
+      renderFbBindingsList(res);
+    } else {
+      fbBindingsListEl.innerHTML =
+        '<p class="field-hint">Não foi possível listar vínculos. Verifique se sua conta possui papel Mentor/Admin e se as regras foram publicadas.</p>';
+    }
+  }
+
+  function renderFirebaseAuthModal() {
+    const state = getState();
+    const user = state.firebaseUser || null;
+    const perm = state.firebasePermission || null;
+
+    if (!user) {
+      fbSignedOutEl?.classList.remove('hidden');
+      fbSignedInEl?.classList.add('hidden');
+      setFbAuthTab(fbAuthTab);
+      return;
+    }
+
+    fbSignedOutEl?.classList.add('hidden');
+    fbSignedInEl?.classList.remove('hidden');
+
+    const nameEl = document.getElementById('fb-account-name');
+    const emailEl = document.getElementById('fb-account-email');
+    const uidEl = document.getElementById('fb-account-uid');
+    const roleBadge = document.getElementById('fb-account-role-badge');
+    const statusBadge = document.getElementById('fb-account-status-badge');
+    const coursesEl = document.getElementById('fb-account-courses');
+    const unlinkedBanner = document.getElementById('fb-unlinked-banner');
+    const unlinkedMsg = document.getElementById('fb-unlinked-message');
+
+    if (nameEl) {
+      nameEl.textContent = perm?.studentName || user.displayName || user.email || 'Usuário Firebase';
+    }
+    if (emailEl) emailEl.textContent = user.email || '—';
+    if (uidEl) uidEl.textContent = user.uid || '—';
+
+    if (roleBadge) {
+      const role = perm?.role || 'student';
+      roleBadge.textContent = role === 'admin' ? 'Admin' : role === 'mentor' ? 'Mentor' : 'Aluno';
+      roleBadge.className = `badge ${role === 'admin' ? 'badge-danger' : role === 'mentor' ? 'badge-warning' : 'badge-info'}`;
+    }
+
+    if (statusBadge) {
+      if (!perm) {
+        statusBadge.textContent = 'Sem vínculo';
+        statusBadge.className = 'badge badge-warning';
+      } else if (!perm.active) {
+        statusBadge.textContent = 'Desativado';
+        statusBadge.className = 'badge badge-danger';
+      } else {
+        statusBadge.textContent = 'Vinculado (Firestore)';
+        statusBadge.className = 'badge badge-success';
+      }
+    }
+
+    if (coursesEl) {
+      if (!perm) {
+        coursesEl.textContent = 'Cursos autorizados: nenhum vínculo encontrado ainda no Firestore.';
+      } else if (perm.role === 'admin' || perm.allowedProfiles.includes('*')) {
+        coursesEl.textContent = 'Cursos autorizados: todos os cursos (*) · acesso liberado.';
+      } else {
+        const labels = perm.allowedProfiles.map((id) => {
+          const p = window.ESTUDO_ALL_PROFILES?.[id] || window.ESTUDO_PROFILES?.[id];
+          return (p?.appTitle || id).replace(/^Painel de Estudo\s*[—–-]\s*/i, '');
+        });
+        coursesEl.textContent = `Cursos autorizados: ${labels.join(', ')}${perm.lockProfile ? ' (seletor bloqueado)' : ''}`;
+      }
+    }
+
+    const isUnlinkedOrInactive = !perm || !perm.active;
+    unlinkedBanner?.classList.toggle('hidden', !isUnlinkedOrInactive);
+    if (unlinkedMsg && isUnlinkedOrInactive) {
+      unlinkedMsg.innerHTML = !perm
+        ? `Envie seu e-mail (<code>${escapeHtml(user.email || '')}</code>) ou UID acima ao mentor para cadastrar seu acesso em <code>student_permissions/${escapeHtml(user.uid)}</code> ou <code>student_invites/${escapeHtml((user.email || '').toLowerCase())}</code>, depois clique em <strong>Atualizar vínculo</strong>.`
+        : 'O acesso desta conta está marcado como <code>active: false</code> no Firestore. Fale com o mentor para reativar.';
+    }
+
+    const canManage = Boolean(perm && perm.active && (perm.role === 'admin' || perm.role === 'mentor'));
+    fbAdminSection?.classList.toggle('hidden', !canManage);
+    if (canManage) {
+      renderFbBindProfileCheckboxes();
+      syncFbBindTypeUI();
+      if (!fbBindingsLoaded) {
+        loadAndRenderFbBindings();
+      }
+    }
+  }
+
+  fbFormAuth?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const email = (fbEmailInp?.value || '').trim();
+    const password = fbPassInp?.value || '';
+    const displayName = (fbNameInp?.value || '').trim();
+    if (!email || !password) {
+      showFbAuthFeedback('Preencha e-mail e senha para continuar.', 'warning');
+      return;
+    }
+
+    showFbAuthFeedback('');
+    if (fbSubmitBtn) {
+      fbSubmitBtn.disabled = true;
+      fbSubmitBtn.textContent = fbAuthTab === 'signup' ? 'Criando conta…' : 'Entrando…';
+    }
+    try {
+      const res =
+        fbAuthTab === 'signup'
+          ? await actions.signupFirebaseEmail(email, password, displayName)
+          : await actions.loginFirebaseEmail(email, password);
+      if (res?.ok) {
+        if (fbPassInp) fbPassInp.value = '';
+        renderFirebaseAuthModal();
+      } else if (res?.error) {
+        showFbAuthFeedback(res.error, 'danger');
+      }
+    } finally {
+      if (fbSubmitBtn) {
+        fbSubmitBtn.disabled = false;
+        fbSubmitBtn.textContent = fbAuthTab === 'signup' ? 'Criar conta' : 'Entrar com e-mail';
+      }
+    }
+  });
+
+  fbResetPassBtn?.addEventListener('click', async () => {
+    const email = (fbEmailInp?.value || '').trim();
+    if (!email) {
+      showFbAuthFeedback('Digite seu e-mail no campo acima para receber o link de redefinição de senha.', 'warning');
+      fbEmailInp?.focus();
+      return;
+    }
+    fbResetPassBtn.disabled = true;
+    try {
+      const res = await actions.resetFirebasePassword(email);
+      if (res?.ok) {
+        showFbAuthFeedback(`E-mail de redefinição enviado para ${email}. Verifique sua caixa de entrada e spam.`, 'success');
+      } else if (res?.error) {
+        showFbAuthFeedback(res.error, 'danger');
+      }
+    } finally {
+      fbResetPassBtn.disabled = false;
+    }
+  });
+
+  document.getElementById('btn-fb-copy-uid')?.addEventListener('click', async () => {
+    const uid = getState().firebaseUser?.uid || '';
+    if (!uid) return;
+    await copyTextSafe(uid).catch(() => {});
+    actions.toast('UID copiado para a área de transferência!', 'success');
+  });
+
+  document.getElementById('btn-fb-refresh-perm')?.addEventListener('click', async () => {
+    const btn = document.getElementById('btn-fb-refresh-perm');
+    if (btn) btn.disabled = true;
+    try {
+      await actions.refreshFirebasePermission({ interactive: true });
+      renderFirebaseAuthModal();
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+
+  document.getElementById('btn-fb-signout')?.addEventListener('click', async () => {
+    fbBindingsLoaded = false;
+    await actions.signOutFirebaseAccount();
+    renderFirebaseAuthModal();
+  });
+
+  document.getElementById('btn-fb-reload-bindings')?.addEventListener('click', () => {
+    loadAndRenderFbBindings();
+  });
+
+  fbBindForm?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const targetType = fbBindTypeSel?.value === 'uid' ? 'uid' : 'email';
+    const uid = (fbBindUidInp?.value || '').trim();
+    const email = (fbBindEmailInp?.value || '').trim().toLowerCase();
+    const studentName = (fbBindNameInp?.value || '').trim();
+    const role = fbBindRoleSel?.value || 'student';
+    const lockProfile = Boolean(fbBindLockChk?.checked);
+    const allowedProfiles = Array.from(
+      fbBindProfilesList?.querySelectorAll('input[type="checkbox"]:checked') || []
+    )
+      .map((el) => el.value)
+      .filter(Boolean);
+    const defaultProfile = fbBindDefaultSel?.value || allowedProfiles[0] || 'trt-rs';
+
+    if (allowedProfiles.length === 0) {
+      actions.toast('Selecione ao menos um curso autorizado para o aluno.', 'warning');
+      return;
+    }
+
+    // Embute snapshots enxutos dos perfis customizados para o aluno abrir em qualquer dispositivo
+    const allProfilesMap = window.ESTUDO_ALL_PROFILES || window.ESTUDO_PROFILES || {};
+    const profileIdsToEmbed = allowedProfiles.includes('*')
+      ? Object.keys(allProfilesMap)
+      : allowedProfiles;
+    const profiles = {};
+    for (const pid of profileIdsToEmbed) {
+      if (pid === 'trt-rs') continue;
+      const snap = buildCompactProfileSnapshot(allProfilesMap[pid], studentName);
+      if (snap) profiles[pid] = snap;
+    }
+
+    if (fbBindSaveBtn) {
+      fbBindSaveBtn.disabled = true;
+      fbBindSaveBtn.textContent = 'Salvando…';
+    }
+    try {
+      const ok = await actions.saveFirestoreBinding({
+        targetType,
+        uid,
+        email,
+        studentName,
+        role,
+        allowedProfiles,
+        defaultProfile,
+        lockProfile,
+        active: true,
+        profiles
+      });
+      if (ok) {
+        fbBindForm.reset();
+        renderFbBindProfileCheckboxes();
+        syncFbBindTypeUI();
+        await loadAndRenderFbBindings();
+      }
+    } finally {
+      if (fbBindSaveBtn) {
+        fbBindSaveBtn.disabled = false;
+        fbBindSaveBtn.textContent = 'Salvar vínculo no Firestore';
+      }
+    }
+  });
+
   return {
     openCycleModal({ rowNumber, sigla, filtro, bloco, cycleNum } = {}) {
       const state = getState();
@@ -3273,6 +3776,19 @@ export function setupModals(getState, actions) {
       if (chkPresetWeighted) chkPresetWeighted.checked = true;
       renderPriorityPresetPreview();
       openModal('modal-priority-preset');
+    },
+
+    openFirebaseAuthModal() {
+      renderFirebaseAuthModal();
+      openModal('modal-firebase-auth');
+    },
+
+    refreshFirebaseAuthModal() {
+      const modalEl = document.getElementById('modal-firebase-auth');
+      if (modalEl && !modalEl.classList.contains('hidden')) {
+        renderFirebaseAuthModal();
+      }
+      renderStudentModeSection();
     }
   };
 }

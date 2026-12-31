@@ -1,0 +1,518 @@
+/**
+ * Integração Firebase Authentication (e-mail/senha) + Cloud Firestore
+ * para vínculo de permissões e isolamento de cursos por aluno.
+ *
+ * Coleções Firestore utilizadas:
+ *  - student_permissions/{uid}         : permissão ativa vinculada ao UID do Firebase Auth
+ *  - student_invites/{emailLower}      : vínculo pré-cadastrado por e-mail (resgatado no 1º login)
+ *  - student_state/{uid}/profiles/{id} : preferências em nuvem isoladas por aluno e perfil
+ */
+
+const FIREBASE_SDK_VERSION = '11.6.1';
+
+export const DEFAULT_FIREBASE_CONFIG = {
+  apiKey: 'AIzaSyBfS8jBEIkAiGPc7pEDL8JWJy_SaHqOz8A',
+  authDomain: 'estudo-aprovacao.firebaseapp.com',
+  projectId: 'estudo-aprovacao',
+  storageBucket: 'estudo-aprovacao.firebasestorage.app',
+  messagingSenderId: '527493427075',
+  appId: '1:527493427075:web:abadf7d502b75a208910b6',
+  measurementId: 'G-0SXNL4YMFY'
+};
+
+export const FIRESTORE_COLLECTIONS = {
+  permissions: 'student_permissions',
+  invites: 'student_invites',
+  studentState: 'student_state'
+};
+
+let sdkOverrideForTests = null;
+let initPromise = null;
+
+/**
+ * Permite injetar mocks do SDK Firebase em testes unitários Node.js.
+ */
+export function _setFirebaseSdkForTests(mockBundle) {
+  sdkOverrideForTests = mockBundle || null;
+  initPromise = null;
+}
+
+export function getFirebaseConfig() {
+  if (typeof window !== 'undefined' && window.ESTUDO_FIREBASE_CONFIG?.apiKey) {
+    return window.ESTUDO_FIREBASE_CONFIG;
+  }
+  return DEFAULT_FIREBASE_CONFIG;
+}
+
+async function loadFirebaseModules() {
+  if (sdkOverrideForTests) return sdkOverrideForTests;
+  const base = `https://www.gstatic.com/firebasejs/${FIREBASE_SDK_VERSION}`;
+  const [appMod, authMod, fsMod] = await Promise.all([
+    import(`${base}/firebase-app.js`),
+    import(`${base}/firebase-auth.js`),
+    import(`${base}/firebase-firestore.js`)
+  ]);
+  return { appMod, authMod, fsMod };
+}
+
+export async function initFirebase() {
+  if (initPromise) return initPromise;
+  initPromise = (async () => {
+    const cfg = getFirebaseConfig();
+    if (!cfg || !cfg.apiKey || !cfg.projectId) {
+      throw new Error('Configuração Firebase ausente.');
+    }
+    const { appMod, authMod, fsMod } = await loadFirebaseModules();
+    const existing = typeof appMod.getApps === 'function' ? appMod.getApps() : [];
+    const app = existing.length > 0 ? existing[0] : appMod.initializeApp(cfg);
+    const auth = authMod.getAuth(app);
+    const db = fsMod.getFirestore(app);
+    return { app, auth, db, authMod, fsMod, config: cfg };
+  })().catch((err) => {
+    initPromise = null;
+    throw err;
+  });
+  return initPromise;
+}
+
+export function mapFirebaseAuthError(err) {
+  const code = String(err?.code || '').trim().toLowerCase();
+  if (code === 'auth/invalid-credential' || code === 'auth/wrong-password' || code === 'auth/user-not-found') {
+    return 'E-mail ou senha incorretos. Verifique os dados e tente novamente.';
+  }
+  if (code === 'auth/invalid-email') {
+    return 'Formato de e-mail inválido.';
+  }
+  if (code === 'auth/email-already-in-use') {
+    return 'Este e-mail já está cadastrado. Use a aba "Entrar" ou recupere sua senha.';
+  }
+  if (code === 'auth/weak-password') {
+    return 'A senha precisa ter pelo menos 6 caracteres.';
+  }
+  if (code === 'auth/too-many-requests') {
+    return 'Muitas tentativas seguidas. Aguarde alguns instantes antes de tentar novamente.';
+  }
+  if (code === 'auth/operation-not-allowed') {
+    return 'O provedor E-mail/Senha ainda não foi ativado no Firebase Console (Authentication → Sign-in method).';
+  }
+  if (code === 'auth/network-request-failed') {
+    return 'Falha de rede ao conectar ao Firebase. Verifique sua conexão.';
+  }
+  if (code === 'permission-denied' || code === 'firestore/permission-denied') {
+    return 'Permissão negada no Firestore. Verifique se as regras de segurança (firestore.rules) e o vínculo do aluno estão publicados.';
+  }
+  if (code === 'unavailable' || code === 'firestore/unavailable') {
+    return 'Cloud Firestore indisponível no momento. Tente novamente em instantes.';
+  }
+  return err instanceof Error ? err.message : String(err || 'Erro ao comunicar com o Firebase.');
+}
+
+/**
+ * Normaliza um documento de permissão vindo do Firestore (student_permissions ou student_invites).
+ */
+export function normalizeFirestorePermissionDoc(raw, fallbackUid = '', fallbackEmail = '') {
+  if (!raw || typeof raw !== 'object') return null;
+
+  const uid = String(raw.uid || fallbackUid || '').trim();
+  const email = String(raw.email || fallbackEmail || '').trim().toLowerCase();
+  const studentName = String(raw.studentName || '').trim().slice(0, 120);
+  const rawRole = String(raw.role || 'student').trim().toLowerCase();
+  const role = rawRole === 'admin' || rawRole === 'mentor' ? rawRole : 'student';
+
+  const rawAllowed = Array.isArray(raw.allowedProfiles)
+    ? raw.allowedProfiles
+        .map((id) => String(id || '').trim().toLowerCase())
+        .filter(Boolean)
+    : [];
+  const allowedProfiles = [...new Set(rawAllowed)];
+
+  if (allowedProfiles.length === 0) return null;
+
+  const hasWildcard = allowedProfiles.includes('*') || role === 'admin';
+  const rawDefault = String(raw.defaultProfile || '').trim().toLowerCase();
+  const defaultProfile =
+    rawDefault && (hasWildcard || allowedProfiles.includes(rawDefault))
+      ? rawDefault
+      : allowedProfiles.find((id) => id !== '*') || 'trt-rs';
+
+  const lockProfile =
+    role === 'admin'
+      ? false
+      : raw.lockProfile !== undefined
+        ? Boolean(raw.lockProfile)
+        : !hasWildcard && allowedProfiles.length <= 1;
+
+  const active = raw.active !== false;
+  const profiles =
+    raw.profiles && typeof raw.profiles === 'object' && !Array.isArray(raw.profiles)
+      ? raw.profiles
+      : {};
+
+  return {
+    uid,
+    email,
+    studentName,
+    role,
+    allowedProfiles,
+    defaultProfile,
+    lockProfile,
+    active,
+    profiles,
+    updatedAt: String(raw.updatedAt || '').trim(),
+    updatedBy: String(raw.updatedBy || '').trim()
+  };
+}
+
+/**
+ * Converte a permissão normalizada do Firestore em:
+ *  - session: objeto compatível com localStorage `estudo_student_session` e `config.js`
+ *  - profilesToHydrate: definições de perfis embutidas no Firestore para auto-configuração no dispositivo
+ */
+export function buildStudentSessionFromPermission(permission, allProfilesMap = {}) {
+  if (!permission || !permission.active) {
+    return { ok: false, reason: 'inactive', error: 'O acesso deste aluno está desativado no Firestore.' };
+  }
+
+  const allProfiles = { ...(allProfilesMap || {}) };
+  const profilesToHydrate = [];
+
+  for (const [pKey, pDef] of Object.entries(permission.profiles || {})) {
+    if (!pDef || typeof pDef !== 'object') continue;
+    const id = String(pDef.id || pKey || '').trim().toLowerCase();
+    if (!id || id === 'trt-rs' || !pDef.spreadsheetId) continue;
+    profilesToHydrate.push({
+      ...pDef,
+      id,
+      studentName: pDef.studentName || permission.studentName || ''
+    });
+    allProfiles[id] = { ...(allProfiles[id] || {}), ...pDef, id };
+  }
+
+  const isWildcard = permission.role === 'admin' || permission.allowedProfiles.includes('*');
+  const validAllowed = isWildcard
+    ? Object.keys(allProfiles)
+    : permission.allowedProfiles.filter((id) => Boolean(allProfiles[id]));
+
+  if (validAllowed.length === 0) {
+    return {
+      ok: false,
+      reason: 'no_matching_profiles',
+      error: `Nenhum dos perfis autorizados (${permission.allowedProfiles.join(', ')}) possui planilha cadastrada. Peça ao mentor para incluir o spreadsheetId no vínculo.`
+    };
+  }
+
+  const defaultProfile = validAllowed.includes(permission.defaultProfile)
+    ? permission.defaultProfile
+    : validAllowed[0];
+
+  const session = {
+    authProvider: 'firebase',
+    firebaseUid: permission.uid || '',
+    studentId: permission.uid || defaultProfile,
+    studentName: permission.studentName || '',
+    email: permission.email || '',
+    role: permission.role,
+    studentToken: '',
+    allowedProfiles: isWildcard ? ['*'] : validAllowed,
+    resolvedAllowedProfiles: validAllowed,
+    defaultProfile,
+    lockProfile: permission.role === 'admin' ? false : Boolean(permission.lockProfile)
+  };
+
+  return {
+    ok: true,
+    session,
+    profilesToHydrate
+  };
+}
+
+/**
+ * Monta um snapshot enxuto de um perfil para salvar dentro de `profiles` no Firestore,
+ * permitindo que o aluno acesse seu curso automaticamente em qualquer celular/computador.
+ */
+export function buildCompactProfileSnapshot(profileObj, fallbackStudentName = '') {
+  if (!profileObj || !profileObj.id || !profileObj.spreadsheetId) return null;
+  const cleanSheets = {};
+  for (const [k, def] of Object.entries(profileObj.sheets || {})) {
+    if (!def || typeof def !== 'object') continue;
+    const gid = Number(def.gid);
+    if (!Number.isInteger(gid) || gid < 0) continue;
+    cleanSheets[k] = { name: String(def.name || k), gid };
+  }
+  return {
+    id: String(profileObj.id).trim().toLowerCase(),
+    studentName: String(profileObj.studentName || fallbackStudentName || '').trim(),
+    appTitle: String(profileObj.appTitle || `Painel de Estudo — ${profileObj.id}`).trim(),
+    appSubtitle: String(profileObj.appSubtitle || 'Controle de Questões por Ciclo').trim(),
+    priorityPreset: String(profileObj.priorityPreset || '').trim(),
+    spreadsheetId: String(profileObj.spreadsheetId).trim(),
+    sheetName: String(profileObj.sheetName || cleanSheets.registro?.name || 'Registro de Questões').trim(),
+    sheets: cleanSheets,
+    appsScriptUrl: String(profileObj.appsScriptUrl || '').trim()
+  };
+}
+
+export async function signInWithEmail(email, password) {
+  const { auth, authMod } = await initFirebase();
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (!cleanEmail || !password) {
+    throw new Error('Informe e-mail e senha para entrar.');
+  }
+  const cred = await authMod.signInWithEmailAndPassword(auth, cleanEmail, password);
+  return cred.user;
+}
+
+export async function signUpWithEmail(email, password, displayName = '') {
+  const { auth, authMod } = await initFirebase();
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (!cleanEmail || !password) {
+    throw new Error('Informe e-mail e senha para criar sua conta.');
+  }
+  const cred = await authMod.createUserWithEmailAndPassword(auth, cleanEmail, password);
+  const cleanName = String(displayName || '').trim().slice(0, 120);
+  if (cleanName && typeof authMod.updateProfile === 'function') {
+    await authMod.updateProfile(cred.user, { displayName: cleanName }).catch(() => {});
+  }
+  return cred.user;
+}
+
+export async function sendPasswordReset(email) {
+  const { auth, authMod } = await initFirebase();
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (!cleanEmail) {
+    throw new Error('Informe o e-mail da conta para enviar o link de redefinição.');
+  }
+  await authMod.sendPasswordResetEmail(auth, cleanEmail);
+  return true;
+}
+
+export async function signOutFirebase() {
+  const { auth, authMod } = await initFirebase();
+  await authMod.signOut(auth);
+  return true;
+}
+
+export async function observeFirebaseAuth(callback) {
+  const { auth, authMod } = await initFirebase();
+  return authMod.onAuthStateChanged(auth, (user) => {
+    callback(user || null);
+  });
+}
+
+/**
+ * Busca a permissão do usuário autenticado em `student_permissions/{uid}`.
+ * Se ainda não existir, verifica convite pré-cadastrado em `student_invites/{emailLower}`
+ * e reivindica o vínculo de forma segura (copiando exatamente os campos do convite).
+ */
+export async function fetchOrClaimStudentPermission(user) {
+  if (!user || !user.uid) {
+    return { found: false, uid: '', email: '' };
+  }
+  const { db, fsMod } = await initFirebase();
+  const uid = String(user.uid).trim();
+  const emailLower = String(user.email || '').trim().toLowerCase();
+
+  const permRef = fsMod.doc(db, FIRESTORE_COLLECTIONS.permissions, uid);
+  const permSnap = await fsMod.getDoc(permRef);
+
+  if (permSnap.exists()) {
+    const normalized = normalizeFirestorePermissionDoc(permSnap.data(), uid, emailLower);
+    return {
+      found: Boolean(normalized),
+      permission: normalized,
+      claimedFromInvite: false,
+      uid,
+      email: emailLower
+    };
+  }
+
+  if (emailLower) {
+    const inviteRef = fsMod.doc(db, FIRESTORE_COLLECTIONS.invites, emailLower);
+    const inviteSnap = await fsMod.getDoc(inviteRef);
+    if (inviteSnap.exists()) {
+      const inviteRaw = inviteSnap.data() || {};
+      const inviteNorm = normalizeFirestorePermissionDoc(inviteRaw, uid, emailLower);
+      if (inviteNorm) {
+        const claimDoc = {
+          uid,
+          email: emailLower,
+          studentName: typeof inviteRaw.studentName === 'string' ? inviteRaw.studentName : '',
+          role: inviteRaw.role === 'mentor' ? 'mentor' : 'student',
+          allowedProfiles: Array.isArray(inviteRaw.allowedProfiles)
+            ? inviteRaw.allowedProfiles
+            : inviteNorm.allowedProfiles,
+          defaultProfile:
+            typeof inviteRaw.defaultProfile === 'string' && inviteRaw.defaultProfile
+              ? inviteRaw.defaultProfile
+              : inviteNorm.defaultProfile,
+          lockProfile: Boolean(inviteRaw.lockProfile),
+          active: Boolean(inviteRaw.active),
+          updatedAt: new Date().toISOString()
+        };
+        if (Object.prototype.hasOwnProperty.call(inviteRaw, 'profiles') && inviteRaw.profiles && typeof inviteRaw.profiles === 'object') {
+          claimDoc.profiles = inviteRaw.profiles;
+        }
+        await fsMod.setDoc(permRef, claimDoc);
+        // Remove o convite já consumido (best-effort)
+        if (typeof fsMod.deleteDoc === 'function') {
+          await fsMod.deleteDoc(inviteRef).catch(() => {});
+        }
+        return {
+          found: true,
+          permission: normalizeFirestorePermissionDoc(claimDoc, uid, emailLower),
+          claimedFromInvite: true,
+          uid,
+          email: emailLower
+        };
+      }
+    }
+  }
+
+  return {
+    found: false,
+    permission: null,
+    claimedFromInvite: false,
+    uid,
+    email: emailLower
+  };
+}
+
+/**
+ * Grava vínculo de permissão no Firestore (usado por Mentor/Admin).
+ * - Se `targetType === 'uid'` (ou `uid` informado): grava em `student_permissions/{uid}`.
+ * - Se `targetType === 'email'` (pré-cadastro antes do 1º login): grava em `student_invites/{emailLower}`.
+ */
+export async function saveStudentPermissionBinding(input, actorUser = null) {
+  const { db, fsMod } = await initFirebase();
+
+  const targetType = input?.targetType === 'uid' ? 'uid' : 'email';
+  const uid = String(input?.uid || '').trim();
+  const email = String(input?.email || '').trim().toLowerCase();
+  const studentName = String(input?.studentName || '').trim().slice(0, 120);
+  const rawRole = String(input?.role || 'student').trim().toLowerCase();
+  const role = rawRole === 'mentor' || rawRole === 'admin' ? rawRole : 'student';
+  const allowedProfiles = [
+    ...new Set(
+      (Array.isArray(input?.allowedProfiles) ? input.allowedProfiles : [])
+        .map((id) => String(id || '').trim().toLowerCase())
+        .filter(Boolean)
+    )
+  ];
+
+  const emailRegex = /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/;
+  if (targetType === 'uid' && !uid) {
+    throw new Error('Informe o UID do usuário no Firebase Authentication.');
+  }
+  if (!email || !emailRegex.test(email)) {
+    throw new Error('Informe um e-mail válido para vincular o aluno no Firestore.');
+  }
+  if (allowedProfiles.length === 0) {
+    throw new Error('Selecione ao menos um curso/perfil autorizado.');
+  }
+  if (targetType === 'email' && role === 'admin') {
+    throw new Error('Convites por e-mail aceitam apenas perfil Aluno ou Mentor.');
+  }
+
+  const defaultProfile =
+    input?.defaultProfile && (allowedProfiles.includes('*') || allowedProfiles.includes(input.defaultProfile))
+      ? String(input.defaultProfile).trim().toLowerCase()
+      : allowedProfiles.find((id) => id !== '*') || 'trt-rs';
+
+  const lockProfile = role === 'admin' ? false : Boolean(input?.lockProfile);
+  const active = input?.active !== false;
+  const profiles =
+    input?.profiles && typeof input.profiles === 'object' && !Array.isArray(input.profiles)
+      ? input.profiles
+      : {};
+
+  const nowIso = new Date().toISOString();
+  const updatedBy = String(actorUser?.email || actorUser?.uid || '').trim().slice(0, 128);
+
+  if (targetType === 'uid') {
+    const docData = {
+      uid,
+      email,
+      studentName,
+      role,
+      allowedProfiles,
+      defaultProfile,
+      lockProfile,
+      active,
+      profiles,
+      updatedAt: nowIso,
+      updatedBy
+    };
+    await fsMod.setDoc(fsMod.doc(db, FIRESTORE_COLLECTIONS.permissions, uid), docData);
+    return { ok: true, targetType: 'uid', id: uid, record: docData };
+  }
+
+  const inviteData = {
+    email,
+    studentName,
+    role,
+    allowedProfiles,
+    defaultProfile,
+    lockProfile,
+    active,
+    profiles,
+    updatedAt: nowIso,
+    updatedBy
+  };
+  await fsMod.setDoc(fsMod.doc(db, FIRESTORE_COLLECTIONS.invites, email), inviteData);
+  return { ok: true, targetType: 'email', id: email, record: inviteData };
+}
+
+export async function listAllPermissionBindings() {
+  const { db, fsMod } = await initFirebase();
+  const [permSnap, inviteSnap] = await Promise.all([
+    fsMod.getDocs(fsMod.collection(db, FIRESTORE_COLLECTIONS.permissions)),
+    fsMod.getDocs(fsMod.collection(db, FIRESTORE_COLLECTIONS.invites))
+  ]);
+
+  const permissions = [];
+  permSnap.forEach((docSnap) => {
+    const norm = normalizeFirestorePermissionDoc(docSnap.data(), docSnap.id);
+    if (norm) permissions.push({ ...norm, docId: docSnap.id, source: 'permission' });
+  });
+
+  const invites = [];
+  inviteSnap.forEach((docSnap) => {
+    const norm = normalizeFirestorePermissionDoc(docSnap.data(), '', docSnap.id);
+    if (norm) invites.push({ ...norm, docId: docSnap.id, source: 'invite' });
+  });
+
+  return { permissions, invites };
+}
+
+export async function deletePermissionBinding(source, docId) {
+  const { db, fsMod } = await initFirebase();
+  const col =
+    source === 'invite' ? FIRESTORE_COLLECTIONS.invites : FIRESTORE_COLLECTIONS.permissions;
+  await fsMod.deleteDoc(fsMod.doc(db, col, String(docId || '').trim()));
+  return { ok: true };
+}
+
+/**
+ * Sincroniza preferências do perfil (studyGoal, priorityMeta, sortMode) na coleção isolada
+ * `student_state/{uid}/profiles/{profileId}` do aluno autenticado.
+ */
+export async function syncProfileCloudState(uid, profileId, partial = {}) {
+  if (!uid || !profileId) return null;
+  const { db, fsMod } = await initFirebase();
+  const payload = { updatedAt: new Date().toISOString() };
+  if (partial.studyGoal && typeof partial.studyGoal === 'object') payload.studyGoal = partial.studyGoal;
+  if (partial.priorityMeta && typeof partial.priorityMeta === 'object') payload.priorityMeta = partial.priorityMeta;
+  if (partial.sortMode === 'weighted' || partial.sortMode === 'edital') payload.sortMode = partial.sortMode;
+
+  const ref = fsMod.doc(db, FIRESTORE_COLLECTIONS.studentState, uid, 'profiles', profileId);
+  await fsMod.setDoc(ref, payload, { merge: true });
+  return payload;
+}
+
+export async function loadProfileCloudState(uid, profileId) {
+  if (!uid || !profileId) return null;
+  const { db, fsMod } = await initFirebase();
+  const ref = fsMod.doc(db, FIRESTORE_COLLECTIONS.studentState, uid, 'profiles', profileId);
+  const snap = await fsMod.getDoc(ref);
+  return snap.exists() ? snap.data() : null;
+}

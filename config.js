@@ -54,6 +54,17 @@
     }
   };
 
+  // Configuração do projeto Firebase (Estudo-aprovacao — Authentication e-mail/senha + Firestore)
+  const FIREBASE_CONFIG = {
+    apiKey: 'AIzaSyBfS8jBEIkAiGPc7pEDL8JWJy_SaHqOz8A',
+    authDomain: 'estudo-aprovacao.firebaseapp.com',
+    projectId: 'estudo-aprovacao',
+    storageBucket: 'estudo-aprovacao.firebasestorage.app',
+    messagingSenderId: '527493427075',
+    appId: '1:527493427075:web:abadf7d502b75a208910b6',
+    measurementId: 'G-0SXNL4YMFY'
+  };
+
   let savedProfiles = {};
   try {
     savedProfiles = JSON.parse(localStorage.getItem('estudo_custom_profiles') || '{}');
@@ -61,7 +72,10 @@
 
   const allProfiles = { ...DEFAULT_PROFILES, ...savedProfiles };
 
-  // Modo Aluno: estudo_student_session = { studentId, studentName, studentToken, allowedProfiles[], defaultProfile, lockProfile }
+  // Modo Aluno: estudo_student_session = {
+  //   studentId, studentName, studentToken, allowedProfiles[], defaultProfile, lockProfile,
+  //   authProvider ('firebase' | 'token' | 'local'), firebaseUid, email, role ('student' | 'mentor' | 'admin')
+  // }
   let rawSession = null;
   try {
     rawSession = JSON.parse(localStorage.getItem('estudo_student_session') || 'null');
@@ -71,16 +85,20 @@
   let visibleProfiles = allProfiles;
 
   if (rawSession && typeof rawSession === 'object' && !Array.isArray(rawSession)) {
-    const rawAllowed = Array.isArray(rawSession.allowedProfiles)
-      ? rawSession.allowedProfiles
-          .map((id) => String(id || '').trim().toLowerCase())
-          .filter((id) => Boolean(id && allProfiles[id]))
+    const rawRole = String(rawSession.role || 'student').trim().toLowerCase();
+    const role = rawRole === 'admin' || rawRole === 'mentor' ? rawRole : 'student';
+    const rawList = Array.isArray(rawSession.allowedProfiles)
+      ? rawSession.allowedProfiles.map((id) => String(id || '').trim().toLowerCase()).filter(Boolean)
       : [];
 
-    const uniqueAllowed = [...new Set(rawAllowed)];
-    if (uniqueAllowed.length > 0) {
+    const hasWildcard = rawList.includes('*') || role === 'admin';
+    const resolvedAllowed = hasWildcard
+      ? Object.keys(allProfiles)
+      : [...new Set(rawList.filter((id) => Boolean(allProfiles[id])))];
+
+    if (resolvedAllowed.length > 0) {
       const filteredMap = {};
-      uniqueAllowed.forEach((id) => {
+      resolvedAllowed.forEach((id) => {
         filteredMap[id] = allProfiles[id];
       });
       visibleProfiles = filteredMap;
@@ -88,15 +106,19 @@
       const defaultProfile =
         rawSession.defaultProfile && filteredMap[rawSession.defaultProfile]
           ? rawSession.defaultProfile
-          : uniqueAllowed[0];
+          : resolvedAllowed[0];
 
       studentSession = {
-        studentId: String(rawSession.studentId || defaultProfile).trim(),
+        studentId: String(rawSession.studentId || rawSession.firebaseUid || defaultProfile).trim(),
         studentName: String(rawSession.studentName || '').trim(),
         studentToken: String(rawSession.studentToken || '').trim(),
-        allowedProfiles: uniqueAllowed,
+        authProvider: String(rawSession.authProvider || (rawSession.firebaseUid ? 'firebase' : rawSession.studentToken ? 'token' : 'local')),
+        firebaseUid: String(rawSession.firebaseUid || '').trim(),
+        email: String(rawSession.email || '').trim().toLowerCase(),
+        role,
+        allowedProfiles: resolvedAllowed,
         defaultProfile,
-        lockProfile: Boolean(rawSession.lockProfile)
+        lockProfile: role === 'admin' ? false : Boolean(rawSession.lockProfile)
       };
     }
   }
@@ -139,6 +161,7 @@
     savedGoal = JSON.parse(localStorage.getItem(`estudo_goal_${active.id}`) || 'null');
   } catch (_) {}
 
+  window.ESTUDO_FIREBASE_CONFIG = FIREBASE_CONFIG;
   window.ESTUDO_ALL_PROFILES = allProfiles;
   window.ESTUDO_PROFILES = visibleProfiles;
   window.ESTUDO_STUDENT_SESSION = studentSession;
@@ -146,6 +169,10 @@
     ...active,
     studentName: (studentSession && studentSession.studentName) || active.studentName || '',
     studentToken: (studentSession && studentSession.studentToken) || '',
+    studentEmail: (studentSession && studentSession.email) || '',
+    studentRole: (studentSession && studentSession.role) || '',
+    firebaseUid: (studentSession && studentSession.firebaseUid) || '',
+    authProvider: (studentSession && studentSession.authProvider) || '',
     lockProfile: Boolean((studentSession && studentSession.lockProfile) || active.lockProfile),
     hoursLogSheetName: active.hoursLogSheetName || 'Log de Horas',
     priorityMetaSheetName: active.priorityMetaSheetName || 'Prioridades_Edital',

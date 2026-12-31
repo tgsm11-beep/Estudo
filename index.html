@@ -73,6 +73,12 @@
           <span id="header-pomo-label">Pomodoro</span>
         </button>
 
+        <button id="btn-firebase-auth" class="btn btn-secondary btn-header-auth header-secondary-action" type="button" title="Entrar com e-mail/senha (Firebase Auth) e gerenciar permissões do aluno">
+          <span id="header-auth-dot" class="auth-live-dot hidden" aria-hidden="true"></span>
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+          <span id="header-auth-label">Entrar</span>
+        </button>
+
         <button id="btn-new-hours" class="btn btn-secondary btn-header-hours" type="button" title="Lançar horas de estudo executadas hoje">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
           <span>+ Horas</span>
@@ -90,6 +96,10 @@
           </button>
           <div id="header-more-menu" class="header-more-menu hidden" role="menu">
             <div id="header-more-status" class="header-more-status">Carregando status…</div>
+            <button type="button" class="header-more-item" role="menuitem" data-more-action="firebase-auth">
+              <span>🔐</span> <span id="more-auth-label">Conta &amp; Login (Firebase)</span>
+            </button>
+            <div class="header-more-sep" role="separator"></div>
             <button type="button" class="header-more-item" role="menuitem" data-more-action="compare-editais">
               <span>⇄</span> Comparar Editais
             </button>
@@ -732,15 +742,28 @@
           <div class="guide-header">
             <div>
               <h3>Modo Aluno &amp; Isolamento de Cursos</h3>
-              <p class="guide-steps">Restrinja este navegador aos cursos autorizados de um aluno específico (por código do Apps Script ou seleção local).</p>
+              <p class="guide-steps">Autentique com <strong>Firebase Auth (e-mail/senha) + Firestore</strong> ou restrinja este navegador por código do Apps Script / seleção local.</p>
             </div>
             <span id="student-mode-badge" class="badge badge-neutral">Modo Livre</span>
+          </div>
+
+          <div class="firebase-settings-shortcut">
+            <div class="firebase-settings-shortcut-info">
+              <strong id="settings-firebase-status-title">🔐 Login com E-mail/Senha (Firebase Auth + Firestore)</strong>
+              <small id="settings-firebase-status-desc" class="field-hint">
+                Entre com sua conta Firebase para carregar automaticamente seus cursos autorizados e isolar o painel por aluno.
+              </small>
+            </div>
+            <button id="btn-open-firebase-auth-settings" class="btn btn-primary btn-sm" type="button">
+              Abrir Conta Firebase
+            </button>
           </div>
 
           <div id="student-session-active" class="student-session-card hidden">
             <div class="student-session-info">
               <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                 <strong id="student-session-name">—</strong>
+                <span id="student-session-firebase-badge" class="badge badge-success hidden">Firebase Auth</span>
                 <span id="student-session-lock-badge" class="badge badge-warning hidden">Curso bloqueado</span>
                 <span id="student-session-token-badge" class="badge badge-info hidden">Token ativo</span>
               </div>
@@ -1487,6 +1510,184 @@
             Confirmar e aplicar preset
           </button>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Conta Firebase (E-mail/Senha) & Vínculo de Permissões no Firestore -->
+  <div id="modal-firebase-auth" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-fb-auth-title">
+    <div class="modal-dialog modal-dialog-lg">
+      <div class="modal-header">
+        <div>
+          <h2 id="modal-fb-auth-title">🔐 Conta &amp; Permissões (Firebase)</h2>
+          <p class="modal-subtitle" id="fb-auth-subtitle">
+            Projeto <code>estudo-aprovacao</code> · Login por e-mail/senha com isolamento de cursos via Cloud Firestore.
+          </p>
+        </div>
+        <button class="btn btn-ghost btn-icon modal-close" type="button" data-close-modal="modal-firebase-auth" aria-label="Fechar">✕</button>
+      </div>
+
+      <div class="modal-body">
+        <!-- Estado 1: Desconectado (Login / Criar conta) -->
+        <div id="fb-auth-signed-out">
+          <div class="fb-auth-tabs" role="tablist" aria-label="Modo de autenticação">
+            <button type="button" class="fb-auth-tab is-active" role="tab" aria-selected="true" data-fb-tab="login">Entrar</button>
+            <button type="button" class="fb-auth-tab" role="tab" aria-selected="false" data-fb-tab="signup">Criar conta</button>
+          </div>
+
+          <form id="form-fb-auth" class="fb-auth-form" autocomplete="on">
+            <div id="fb-signup-name-wrap" class="form-field hidden">
+              <label for="fb-auth-name">Nome completo do aluno</label>
+              <input id="fb-auth-name" type="text" maxlength="120" autocomplete="name" placeholder="Ex.: Tiago Carvalho">
+            </div>
+
+            <div class="form-field">
+              <label for="fb-auth-email">E-mail</label>
+              <input id="fb-auth-email" type="email" required autocomplete="email" placeholder="aluno@exemplo.com">
+            </div>
+
+            <div class="form-field">
+              <label for="fb-auth-password">Senha</label>
+              <input id="fb-auth-password" type="password" required minlength="6" autocomplete="current-password" placeholder="Mínimo 6 caracteres">
+            </div>
+
+            <div id="fb-auth-feedback" class="fb-auth-feedback hidden" role="alert"></div>
+
+            <div class="fb-auth-actions">
+              <button id="btn-fb-reset-password" class="btn btn-ghost btn-sm" type="button">Esqueci minha senha</button>
+              <button id="btn-fb-submit" class="btn btn-primary" type="submit">Entrar com e-mail</button>
+            </div>
+          </form>
+
+          <p class="field-hint" style="margin-top:10px;">
+            Após entrar, o painel consulta seu vínculo em <code>student_permissions/{uid}</code> (ou resgata seu convite em <code>student_invites/{email}</code>) e libera automaticamente apenas os cursos autorizados.
+          </p>
+        </div>
+
+        <!-- Estado 2: Conectado -->
+        <div id="fb-auth-signed-in" class="hidden">
+          <div class="fb-account-card">
+            <div class="fb-account-head">
+              <div class="fb-account-identity">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <strong id="fb-account-name">—</strong>
+                  <span id="fb-account-role-badge" class="badge badge-info">Aluno</span>
+                  <span id="fb-account-status-badge" class="badge badge-success">Ativo</span>
+                </div>
+                <small id="fb-account-email" class="field-hint">—</small>
+              </div>
+              <div class="fb-account-actions">
+                <button id="btn-fb-refresh-perm" class="btn btn-secondary btn-xs" type="button">↻ Atualizar vínculo</button>
+                <button id="btn-fb-signout" class="btn btn-danger-ghost btn-xs" type="button">Sair da conta</button>
+              </div>
+            </div>
+
+            <div class="fb-uid-row">
+              <span class="field-hint">UID Firebase:</span>
+              <code id="fb-account-uid" class="fb-uid-code">—</code>
+              <button id="btn-fb-copy-uid" class="btn btn-ghost btn-xs" type="button">Copiar UID</button>
+            </div>
+
+            <div id="fb-account-courses-box" class="fb-account-courses">
+              <small id="fb-account-courses" class="field-hint">Cursos autorizados: —</small>
+            </div>
+          </div>
+
+          <!-- Aviso quando autenticado mas sem documento em student_permissions/{uid} -->
+          <div id="fb-unlinked-banner" class="fb-unlinked-banner hidden" role="status">
+            <strong>⚠ Conta autenticada, mas ainda sem vínculo de curso no Firestore</strong>
+            <p id="fb-unlinked-message">
+              Envie seu e-mail ou UID acima ao mentor para vincular seus cursos em <code>student_permissions/{uid}</code> ou <code>student_invites/{email}</code>, depois clique em <strong>Atualizar vínculo</strong>.
+            </p>
+          </div>
+
+          <!-- Painel exclusivo de Mentor / Admin para gerenciar vínculos no Firestore -->
+          <div id="fb-admin-section" class="fb-admin-section hidden">
+            <hr class="divider">
+            <div class="guide-header">
+              <div>
+                <h3>👥 Vincular Alunos &amp; Cursos no Firestore</h3>
+                <p class="guide-steps">
+                  Pré-cadastre por <strong>e-mail</strong> (<code>student_invites</code>, resgatado no 1º login) ou vincule diretamente por <strong>UID</strong> (<code>student_permissions</code>). Os dados da planilha são incluídos automaticamente para abrir em qualquer dispositivo.
+                </p>
+              </div>
+              <button id="btn-fb-reload-bindings" class="btn btn-ghost btn-xs" type="button">↻ Recarregar lista</button>
+            </div>
+
+            <form id="form-fb-binding" class="fb-binding-form">
+              <div class="form-grid-2">
+                <div class="form-field">
+                  <label for="fb-bind-type">Tipo de vínculo</label>
+                  <select id="fb-bind-type">
+                    <option value="email">Pré-cadastro por E-mail (convite automático)</option>
+                    <option value="uid">Vínculo direto por UID do Firebase</option>
+                  </select>
+                </div>
+                <div class="form-field">
+                  <label for="fb-bind-role">Papel</label>
+                  <select id="fb-bind-role">
+                    <option value="student">Aluno (acesso isolado)</option>
+                    <option value="mentor">Mentor (gerencia alunos)</option>
+                    <option value="admin" id="fb-bind-role-admin-opt">Admin (acesso total)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="form-grid-2">
+                <div class="form-field">
+                  <label for="fb-bind-email">E-mail do aluno *</label>
+                  <input id="fb-bind-email" type="email" required placeholder="aluno@exemplo.com">
+                </div>
+                <div class="form-field">
+                  <label for="fb-bind-name">Nome do aluno</label>
+                  <input id="fb-bind-name" type="text" maxlength="120" placeholder="Ex.: Tiago Carvalho">
+                </div>
+              </div>
+
+              <div id="fb-bind-uid-wrap" class="form-field hidden">
+                <label for="fb-bind-uid">UID do usuário (Firebase Authentication) *</label>
+                <input id="fb-bind-uid" type="text" maxlength="128" placeholder="Ex.: xY7z9AbCdEfGhIjKlMnOpQrStUvW">
+              </div>
+
+              <div class="form-field">
+                <label>Cursos autorizados para este aluno *</label>
+                <div id="fb-bind-profiles-list" class="student-profiles-checklist"></div>
+              </div>
+
+              <div class="form-grid-2">
+                <div class="form-field">
+                  <label for="fb-bind-default-profile">Curso padrão ao entrar</label>
+                  <select id="fb-bind-default-profile"></select>
+                </div>
+                <div class="form-field" style="justify-content:flex-end;">
+                  <label class="checkbox-field" for="fb-bind-lock" style="margin-top:22px;">
+                    <input id="fb-bind-lock" type="checkbox" checked>
+                    <span>Bloquear seletor de cursos (isolamento estrito)</span>
+                  </label>
+                </div>
+              </div>
+
+              <div class="fb-binding-actions">
+                <button id="btn-fb-save-binding" class="btn btn-primary btn-sm" type="submit">Salvar vínculo no Firestore</button>
+              </div>
+            </form>
+
+            <div class="fb-bindings-list-wrap">
+              <div class="fb-bindings-list-head">
+                <strong>Vínculos e convites cadastrados</strong>
+                <span id="fb-bindings-count" class="badge badge-neutral">0</span>
+              </div>
+              <div id="fb-bindings-list" class="fb-bindings-list">
+                <p class="field-hint">Clique em "Recarregar lista" para visualizar os vínculos salvos no Firestore.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <span class="field-hint">Firebase Auth + Cloud Firestore</span>
+        <button class="btn btn-ghost" type="button" data-close-modal="modal-firebase-auth">Fechar</button>
       </div>
     </div>
   </div>

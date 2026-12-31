@@ -30,16 +30,37 @@ export function saveStudentSession(session) {
     localStorage.removeItem(STUDENT_SESSION_KEY);
     return null;
   }
+  const hasWildcard = allowed.includes('*');
+  const rawDefault = String(session.defaultProfile || '').trim().toLowerCase();
+  const fallbackDefault = allowed.find((id) => id !== '*') || 'trt-rs';
+  const defaultProfile =
+    rawDefault && (hasWildcard || allowed.includes(rawDefault)) ? rawDefault : fallbackDefault;
+  const rawRole = String(session.role || '').trim().toLowerCase();
+  const role = rawRole === 'admin' || rawRole === 'mentor' || rawRole === 'student' ? rawRole : 'student';
+  const rawProvider = String(session.authProvider || '').trim().toLowerCase();
+  const authProvider =
+    rawProvider === 'firebase' || rawProvider === 'token' || rawProvider === 'local'
+      ? rawProvider
+      : session.studentToken
+        ? 'token'
+        : 'local';
+
   const normalized = {
-    studentId: String(session.studentId || allowed[0]).trim(),
+    authProvider,
+    firebaseUid: String(session.firebaseUid || '').trim(),
+    email: String(session.email || '').trim().toLowerCase(),
+    role,
+    studentId: String(session.studentId || session.firebaseUid || defaultProfile).trim(),
     studentName: String(session.studentName || '').trim(),
     studentToken: String(session.studentToken || '').trim(),
     allowedProfiles: allowed,
-    defaultProfile: session.defaultProfile && allowed.includes(session.defaultProfile) ? session.defaultProfile : allowed[0],
-    lockProfile: Boolean(session.lockProfile)
+    defaultProfile,
+    lockProfile: role === 'admin' ? false : Boolean(session.lockProfile)
   };
   localStorage.setItem(STUDENT_SESSION_KEY, JSON.stringify(normalized));
-  localStorage.setItem(ACTIVE_PROFILE_KEY, normalized.defaultProfile);
+  if (defaultProfile && defaultProfile !== '*') {
+    localStorage.setItem(ACTIVE_PROFILE_KEY, defaultProfile);
+  }
   return normalized;
 }
 
