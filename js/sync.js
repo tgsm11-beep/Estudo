@@ -4,7 +4,7 @@ const THEME_KEY = 'estudo_theme';
 const CUSTOM_PROFILES_KEY = 'estudo_custom_profiles';
 const ACTIVE_PROFILE_KEY = 'estudo_active_profile';
 const STUDENT_SESSION_KEY = 'estudo_student_session';
-const BUILTIN_PROFILE_IDS = new Set(['trt-rs']);
+const BUILTIN_PROFILE_IDS = new Set(['trt-rs', 'delegado-de-policia']);
 
 export function loadStudentSession() {
   try {

@@ -20,6 +20,20 @@ export const DEFAULT_FIREBASE_CONFIG = {
   measurementId: 'G-0SXNL4YMFY'
 };
 
+export const ADMIN_UID = '8TFYrtoiKmhuzUx6TjAM2GoC3gW2';
+export const ADMIN_EMAIL = 'tgsm11@gmail.com';
+
+export function isAuthorizedAdmin(user, permission = null) {
+  if (!user) return false;
+  const uid = String(user.uid || user.firebaseUid || '').trim();
+  const email = String(user.email || '').trim().toLowerCase();
+  if (uid !== ADMIN_UID || email !== ADMIN_EMAIL) return false;
+  if (permission) {
+    return permission.active !== false && permission.role === 'admin';
+  }
+  return true;
+}
+
 export const FIRESTORE_COLLECTIONS = {
   permissions: 'student_permissions',
   invites: 'student_invites',
@@ -143,8 +157,9 @@ export function normalizeFirestorePermissionDoc(raw, fallbackUid = '', fallbackE
   const uid = String(raw.uid || fallbackUid || '').trim();
   const email = String(raw.email || fallbackEmail || '').trim().toLowerCase();
   const studentName = String(raw.studentName || '').trim().slice(0, 120);
+  const isExclusiveAdmin = uid === ADMIN_UID && email === ADMIN_EMAIL;
   const rawRole = String(raw.role || 'student').trim().toLowerCase();
-  const role = rawRole === 'admin' || rawRole === 'mentor' ? rawRole : 'student';
+  const role = rawRole === 'admin' && isExclusiveAdmin ? 'admin' : rawRole === 'mentor' ? 'mentor' : 'student';
 
   const rawAllowed = Array.isArray(raw.allowedProfiles)
     ? raw.allowedProfiles
@@ -155,7 +170,7 @@ export function normalizeFirestorePermissionDoc(raw, fallbackUid = '', fallbackE
 
   if (allowedProfiles.length === 0) return null;
 
-  const hasWildcard = allowedProfiles.includes('*') || role === 'admin';
+  const hasWildcard = isExclusiveAdmin && (allowedProfiles.includes('*') || role === 'admin');
   const rawDefault = String(raw.defaultProfile || '').trim().toLowerCase();
   const defaultProfile =
     rawDefault && (hasWildcard || allowedProfiles.includes(rawDefault))
@@ -163,7 +178,7 @@ export function normalizeFirestorePermissionDoc(raw, fallbackUid = '', fallbackE
       : allowedProfiles.find((id) => id !== '*') || 'trt-rs';
 
   const lockProfile =
-    role === 'admin'
+    isExclusiveAdmin
       ? false
       : raw.lockProfile !== undefined
         ? Boolean(raw.lockProfile)
@@ -206,7 +221,7 @@ export function buildStudentSessionFromPermission(permission, allProfilesMap = {
   for (const [pKey, pDef] of Object.entries(permission.profiles || {})) {
     if (!pDef || typeof pDef !== 'object') continue;
     const id = String(pDef.id || pKey || '').trim().toLowerCase();
-    if (!id || id === 'trt-rs' || !pDef.spreadsheetId) continue;
+    if (!id || id === 'trt-rs' || id === 'delegado-de-policia' || !pDef.spreadsheetId) continue;
     profilesToHydrate.push({
       ...pDef,
       id,
@@ -215,7 +230,9 @@ export function buildStudentSessionFromPermission(permission, allProfilesMap = {
     allProfiles[id] = { ...(allProfiles[id] || {}), ...pDef, id };
   }
 
-  const isWildcard = permission.role === 'admin' || permission.allowedProfiles.includes('*');
+  const isExclusiveAdmin =
+    permission.uid === ADMIN_UID && permission.email === ADMIN_EMAIL && permission.role === 'admin';
+  const isWildcard = isExclusiveAdmin && (permission.role === 'admin' || permission.allowedProfiles.includes('*'));
   const validAllowed = isWildcard
     ? Object.keys(allProfiles)
     : permission.allowedProfiles.filter((id) => Boolean(allProfiles[id]));
@@ -238,12 +255,12 @@ export function buildStudentSessionFromPermission(permission, allProfilesMap = {
     studentId: permission.uid || defaultProfile,
     studentName: permission.studentName || '',
     email: permission.email || '',
-    role: permission.role,
+    role: isExclusiveAdmin ? 'admin' : 'student',
     studentToken: '',
     allowedProfiles: isWildcard ? ['*'] : validAllowed,
     resolvedAllowedProfiles: validAllowed,
     defaultProfile,
-    lockProfile: permission.role === 'admin' ? false : Boolean(permission.lockProfile)
+    lockProfile: isExclusiveAdmin ? false : Boolean(permission.lockProfile)
   };
 
   return {
@@ -380,8 +397,8 @@ export async function observeFirebaseAuth(callback) {
 
 /**
  * Busca a permissão do usuário autenticado em `student_permissions/{uid}`.
- * Se ainda não existir, verifica convite pré-cadastrado em `student_invites/{emailLower}`
- * e reivindica o vínculo de forma segura (copiando exatamente os campos do convite).
+ * Se ainda não existir, consulta convite pré-cadastrado em `student_invites/{emailLower}`
+ * em modo somente leitura (escritas em `student_permissions` e `student_invites` são exclusivas do Admin).
  */
 export async function fetchOrClaimStudentPermission(user) {
   if (!user || !user.uid) {
@@ -400,6 +417,7 @@ export async function fetchOrClaimStudentPermission(user) {
       found: Boolean(normalized),
       permission: normalized,
       claimedFromInvite: false,
+      fromInvite: false,
       uid,
       email: emailLower
     };
@@ -412,34 +430,11 @@ export async function fetchOrClaimStudentPermission(user) {
       const inviteRaw = inviteSnap.data() || {};
       const inviteNorm = normalizeFirestorePermissionDoc(inviteRaw, uid, emailLower);
       if (inviteNorm) {
-        const claimDoc = {
-          uid,
-          email: emailLower,
-          studentName: typeof inviteRaw.studentName === 'string' ? inviteRaw.studentName : '',
-          role: inviteRaw.role === 'mentor' ? 'mentor' : 'student',
-          allowedProfiles: Array.isArray(inviteRaw.allowedProfiles)
-            ? inviteRaw.allowedProfiles
-            : inviteNorm.allowedProfiles,
-          defaultProfile:
-            typeof inviteRaw.defaultProfile === 'string' && inviteRaw.defaultProfile
-              ? inviteRaw.defaultProfile
-              : inviteNorm.defaultProfile,
-          lockProfile: Boolean(inviteRaw.lockProfile),
-          active: Boolean(inviteRaw.active),
-          updatedAt: new Date().toISOString()
-        };
-        if (Object.prototype.hasOwnProperty.call(inviteRaw, 'profiles') && inviteRaw.profiles && typeof inviteRaw.profiles === 'object') {
-          claimDoc.profiles = inviteRaw.profiles;
-        }
-        await fsMod.setDoc(permRef, claimDoc);
-        // Remove o convite já consumido (best-effort)
-        if (typeof fsMod.deleteDoc === 'function') {
-          await fsMod.deleteDoc(inviteRef).catch(() => {});
-        }
         return {
           found: true,
-          permission: normalizeFirestorePermissionDoc(claimDoc, uid, emailLower),
+          permission: inviteNorm,
           claimedFromInvite: true,
+          fromInvite: true,
           uid,
           email: emailLower
         };
@@ -451,17 +446,22 @@ export async function fetchOrClaimStudentPermission(user) {
     found: false,
     permission: null,
     claimedFromInvite: false,
+    fromInvite: false,
     uid,
     email: emailLower
   };
 }
 
 /**
- * Grava vínculo de permissão no Firestore (usado por Mentor/Admin).
+ * Grava vínculo de permissão no Firestore (exclusivo do Administrador autorizado).
  * - Se `targetType === 'uid'` (ou `uid` informado): grava em `student_permissions/{uid}`.
- * - Se `targetType === 'email'` (pré-cadastro antes do 1º login): grava em `student_invites/{emailLower}`.
+ * - Se `targetType === 'email'` (pré-cadastro): grava em `student_invites/{emailLower}`.
  */
 export async function saveStudentPermissionBinding(input, actorUser = null) {
+  if (!isAuthorizedAdmin(actorUser)) {
+    throw new Error('Acesso negado: apenas o administrador autorizado (tgsm11@gmail.com) pode gerenciar vínculos no Firestore.');
+  }
+
   const { db, fsMod } = await initFirebase();
 
   const targetType = input?.targetType === 'uid' ? 'uid' : 'email';
@@ -469,7 +469,8 @@ export async function saveStudentPermissionBinding(input, actorUser = null) {
   const email = String(input?.email || '').trim().toLowerCase();
   const studentName = String(input?.studentName || '').trim().slice(0, 120);
   const rawRole = String(input?.role || 'student').trim().toLowerCase();
-  const role = rawRole === 'mentor' || rawRole === 'admin' ? rawRole : 'student';
+  const isTargetAdmin = uid === ADMIN_UID && email === ADMIN_EMAIL;
+  const role = rawRole === 'admin' && isTargetAdmin ? 'admin' : rawRole === 'mentor' ? 'mentor' : 'student';
   const allowedProfiles = [
     ...new Set(
       (Array.isArray(input?.allowedProfiles) ? input.allowedProfiles : [])
@@ -488,7 +489,7 @@ export async function saveStudentPermissionBinding(input, actorUser = null) {
   if (allowedProfiles.length === 0) {
     throw new Error('Selecione ao menos um curso/perfil autorizado.');
   }
-  if (targetType === 'email' && role === 'admin') {
+  if (targetType === 'email' && rawRole === 'admin') {
     throw new Error('Convites por e-mail aceitam apenas perfil Aluno ou Mentor.');
   }
 
@@ -541,7 +542,10 @@ export async function saveStudentPermissionBinding(input, actorUser = null) {
   return { ok: true, targetType: 'email', id: email, record: inviteData };
 }
 
-export async function listAllPermissionBindings() {
+export async function listAllPermissionBindings(actorUser = null) {
+  if (actorUser && !isAuthorizedAdmin(actorUser)) {
+    throw new Error('Acesso negado: apenas o administrador autorizado pode listar vínculos.');
+  }
   const { db, fsMod } = await initFirebase();
   const [permSnap, inviteSnap] = await Promise.all([
     fsMod.getDocs(fsMod.collection(db, FIRESTORE_COLLECTIONS.permissions)),
@@ -563,7 +567,10 @@ export async function listAllPermissionBindings() {
   return { permissions, invites };
 }
 
-export async function deletePermissionBinding(source, docId) {
+export async function deletePermissionBinding(source, docId, actorUser = null) {
+  if (actorUser && !isAuthorizedAdmin(actorUser)) {
+    throw new Error('Acesso negado: apenas o administrador autorizado pode remover vínculos.');
+  }
   const { db, fsMod } = await initFirebase();
   const col =
     source === 'invite' ? FIRESTORE_COLLECTIONS.invites : FIRESTORE_COLLECTIONS.permissions;

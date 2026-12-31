@@ -14,6 +14,7 @@ import {
   deletePermissionBinding,
   fetchOrClaimStudentPermission,
   formatFirebaseErrorDetail,
+  isAuthorizedAdmin,
   listAllPermissionBindings,
   loadProfileCloudState,
   mapFirebaseAuthError,
@@ -212,6 +213,10 @@ function applyTheme(theme) {
   }
 }
 
+function isCurrentUserAdmin() {
+  return isAuthorizedAdmin(state.firebaseUser, state.firebasePermission);
+}
+
 function renderProfileSelector() {
   const wrap = document.getElementById('profile-selector-wrap');
   const lockIcon = document.getElementById('profile-lock-icon');
@@ -220,9 +225,10 @@ function renderProfileSelector() {
 
   const session = window.ESTUDO_STUDENT_SESSION || null;
   const profiles = Object.values(window.ESTUDO_PROFILES || {});
-  const isLocked = Boolean(config.lockProfile || (session && profiles.length <= 1));
+  const isAdmin = isCurrentUserAdmin();
+  const isLocked = isAdmin ? false : Boolean(config.lockProfile || profiles.length <= 1);
 
-  if (!session && profiles.length <= 1) {
+  if (!isAdmin && profiles.length <= 1) {
     wrap?.classList.add('hidden');
     sel.classList.add('hidden');
     return;
@@ -243,7 +249,7 @@ function renderProfileSelector() {
 
   if (isLocked) {
     const owner = session?.studentName || config.studentName || 'aluno';
-    sel.title = `Curso exclusivo de ${owner} (bloqueado). Gerencie em ⚙ Sincronização & Perfis.`;
+    sel.title = `Curso exclusivo de ${owner} (bloqueado).`;
   } else {
     sel.title = 'Trocar perfil de estudo';
   }
@@ -271,7 +277,7 @@ function updateAuthHeaderButton() {
   const shortName = fullName.includes('@')
     ? fullName.split('@')[0].slice(0, 14)
     : fullName.split(/\s+/)[0].slice(0, 14);
-  const rolePrefix = perm?.role === 'admin' ? 'Admin · ' : perm?.role === 'mentor' ? 'Mentor · ' : '';
+  const rolePrefix = isCurrentUserAdmin() ? 'Admin · ' : '';
   const hasError = Boolean(state.firebaseError || state.firebaseStatus === 'error');
   const isLinked = Boolean(!hasError && perm && perm.active);
   const statusShort = hasError ? 'Erro Firestore' : isLinked ? 'Vinculado' : 'Sem vínculo';
@@ -500,9 +506,9 @@ function syncAuthGateUI() {
   gateEl?.classList.toggle('hidden', isUnlocked);
   shellEl?.classList.toggle('hidden', !isUnlocked);
 
-  const role = state.firebasePermission?.role || '';
-  document.body.classList.toggle('role-student', isUnlocked && role === 'student');
-  document.body.classList.toggle('role-admin', isUnlocked && (role === 'admin' || role === 'mentor'));
+  const isAdmin = isCurrentUserAdmin();
+  document.body.classList.toggle('role-student', isUnlocked && !isAdmin);
+  document.body.classList.toggle('role-admin', isUnlocked && isAdmin);
 
   if (isUnlocked) return;
 
@@ -2433,6 +2439,10 @@ const actions = {
   },
 
   async saveFirestoreBinding(bindingInput) {
+    if (!isCurrentUserAdmin()) {
+      toast('Acesso restrito: apenas o administrador autorizado (tgsm11@gmail.com) pode salvar vínculos.', 'danger');
+      return false;
+    }
     try {
       const res = await saveStudentPermissionBinding(bindingInput, state.firebaseUser);
       state.firebaseBindingsError = null;
@@ -2452,8 +2462,11 @@ const actions = {
   },
 
   async loadFirestoreBindings() {
+    if (!isCurrentUserAdmin()) {
+      return null;
+    }
     try {
-      const res = await listAllPermissionBindings();
+      const res = await listAllPermissionBindings(state.firebaseUser);
       state.firebaseBindingsError = null;
       return res;
     } catch (err) {
@@ -2465,8 +2478,12 @@ const actions = {
   },
 
   async removeFirestoreBinding(source, docId) {
+    if (!isCurrentUserAdmin()) {
+      toast('Acesso restrito: apenas o administrador autorizado (tgsm11@gmail.com) pode remover vínculos.', 'danger');
+      return false;
+    }
     try {
-      await deletePermissionBinding(source, docId);
+      await deletePermissionBinding(source, docId, state.firebaseUser);
       state.firebaseBindingsError = null;
       toast(`Vínculo "${docId}" removido do Firestore.`, 'default');
       return true;

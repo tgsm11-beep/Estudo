@@ -8,7 +8,7 @@ import {
   saveAiSchedulePrefs
 } from './ai-schedule.js';
 import { formatPct } from './charts.js';
-import { buildCompactProfileSnapshot } from './firebase-auth.js';
+import { buildCompactProfileSnapshot, isAuthorizedAdmin } from './firebase-auth.js';
 import { MAX_GOAL_WEEKS, computeStudyGoal, normalizeStudyGoal } from './goal.js';
 import { colIndexToLetter, formatDateBR } from './parser.js';
 import {
@@ -3075,13 +3075,18 @@ export function setupModals(getState, actions) {
     }
   }
 
+  function isModalUserAdmin() {
+    const st = getState();
+    return isAuthorizedAdmin(st.firebaseUser, st.firebasePermission);
+  }
+
   function renderFbBindProfileCheckboxes(selectedIds = []) {
     if (!fbBindProfilesList) return;
     const allProfiles = Object.values(window.ESTUDO_ALL_PROFILES || window.ESTUDO_PROFILES || {});
     const selSet = new Set(
       selectedIds.length > 0 ? selectedIds : [window.ESTUDO_CONFIG?.id || 'trt-rs']
     );
-    const isActorAdmin = getState().firebasePermission?.role === 'admin';
+    const isActorAdmin = isModalUserAdmin();
 
     const items = allProfiles.map((p) => {
       const label = (p.appTitle || p.id).replace(/^Painel de Estudo\s*[—–-]\s*/i, '');
@@ -3118,7 +3123,7 @@ export function setupModals(getState, actions) {
     fbBindUidWrap?.classList.toggle('hidden', !isUid);
     if (fbBindUidInp) fbBindUidInp.required = isUid;
 
-    const isActorAdmin = getState().firebasePermission?.role === 'admin';
+    const isActorAdmin = isModalUserAdmin();
     if (fbBindRoleAdminOpt) {
       const allowAdmin = isActorAdmin && isUid;
       fbBindRoleAdminOpt.disabled = !allowAdmin;
@@ -3144,7 +3149,7 @@ export function setupModals(getState, actions) {
       return;
     }
 
-    const isActorAdmin = getState().firebasePermission?.role === 'admin';
+    const isActorAdmin = isModalUserAdmin();
     const allRows = [
       ...permissions.map((p) => ({ ...p, kindLabel: 'Ativo (UID)' })),
       ...invites.map((i) => ({ ...i, kindLabel: 'Convite (E-mail)' }))
@@ -3162,7 +3167,7 @@ export function setupModals(getState, actions) {
           row.source === 'invite'
             ? '<span class="badge badge-neutral">Convite</span>'
             : '<span class="badge badge-success">Vinculado</span>';
-        const canDelete = isActorAdmin || row.role !== 'admin';
+        const canDelete = isActorAdmin;
         const coursesStr = (row.allowedProfiles || []).join(', ');
 
         return `
@@ -3212,6 +3217,7 @@ export function setupModals(getState, actions) {
 
   async function loadAndRenderFbBindings() {
     if (!fbBindingsListEl) return;
+    if (!isModalUserAdmin()) return;
     fbBindingsListEl.innerHTML = '<p class="field-hint">Carregando vínculos do Firestore…</p>';
     const res = await actions.loadFirestoreBindings();
     if (res) {
@@ -3221,7 +3227,7 @@ export function setupModals(getState, actions) {
       const errDetail = getState().firebaseBindingsError;
       fbBindingsListEl.innerHTML = errDetail
         ? `<div class="fb-error-banner" role="alert"><strong>❌ Erro ao listar vínculos</strong><p>${escapeHtml(errDetail.friendly)}</p>${errDetail.detail ? `<code class="fb-error-code">${escapeHtml(errDetail.detail)}</code>` : ''}</div>`
-        : '<p class="field-hint">Não foi possível listar vínculos. Verifique se sua conta possui papel Mentor/Admin e se as regras foram publicadas.</p>';
+        : '<p class="field-hint">Não foi possível listar vínculos. Verifique se sua conta é o administrador autorizado e se as regras foram publicadas.</p>';
     }
   }
 
@@ -3262,10 +3268,10 @@ export function setupModals(getState, actions) {
     if (emailEl) emailEl.textContent = user.email || '—';
     if (uidEl) uidEl.textContent = user.uid || '—';
 
+    const isExclusiveAdmin = isAuthorizedAdmin(user, perm);
     if (roleBadge) {
-      const role = perm?.role || 'student';
-      roleBadge.textContent = role === 'admin' ? 'Admin' : role === 'mentor' ? 'Mentor' : 'Aluno';
-      roleBadge.className = `badge ${role === 'admin' ? 'badge-danger' : role === 'mentor' ? 'badge-warning' : 'badge-info'}`;
+      roleBadge.textContent = isExclusiveAdmin ? 'Admin' : 'Aluno';
+      roleBadge.className = `badge ${isExclusiveAdmin ? 'badge-danger' : 'badge-info'}`;
     }
 
     if (statusBadge) {
@@ -3289,8 +3295,8 @@ export function setupModals(getState, actions) {
         coursesEl.textContent = 'Cursos autorizados: não foi possível ler student_permissions no Firestore.';
       } else if (!perm) {
         coursesEl.textContent = 'Cursos autorizados: nenhum vínculo encontrado ainda no Firestore.';
-      } else if (perm.role === 'admin' || perm.allowedProfiles.includes('*')) {
-        coursesEl.textContent = 'Cursos autorizados: todos os cursos (*) · acesso liberado.';
+      } else if (isExclusiveAdmin) {
+        coursesEl.textContent = 'Cursos autorizados: todos os cursos (*) · acesso administrativo.';
       } else {
         const labels = perm.allowedProfiles.map((id) => {
           const p = window.ESTUDO_ALL_PROFILES?.[id] || window.ESTUDO_PROFILES?.[id];
@@ -3321,7 +3327,8 @@ export function setupModals(getState, actions) {
         : 'O acesso desta conta está marcado como <code>active: false</code> no Firestore. Fale com o mentor para reativar.';
     }
 
-    const canManage = Boolean(!hasError && perm && perm.active && (perm.role === 'admin' || perm.role === 'mentor'));
+    // Painel administrativo exclusivo de tgsm11@gmail.com (UID 8TFYrtoiKmhuzUx6TjAM2GoC3gW2) com role === 'admin'
+    const canManage = Boolean(!hasError && isExclusiveAdmin);
     fbAdminSection?.classList.toggle('hidden', !canManage);
     if (canManage) {
       renderFbBindProfileCheckboxes();
@@ -3687,6 +3694,10 @@ export function setupModals(getState, actions) {
 
     openSettingsModal() {
       const state = getState();
+      if (!isAuthorizedAdmin(state.firebaseUser, state.firebasePermission)) {
+        actions.toast('Configurações administrativas restritas ao administrador autorizado.', 'warning');
+        return;
+      }
       const profileLabel = document.getElementById('settings-profile-label');
       if (profileLabel) profileLabel.textContent = window.ESTUDO_CONFIG?.id || 'trt-rs';
 
