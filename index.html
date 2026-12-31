@@ -3,115 +3,189 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Painel de Estudo | Controle de Questões por Ciclo</title>
-  <meta name="description" content="Painel interativo de controle de questões por ciclo, revisão inteligente, controle por bloco, cronômetro Pomodoro e plano de estudos integrado ao Google Sheets.">
+  <title>Estudo - Aprovação | Área do Aluno · Cronograma e Questões por Ciclo</title>
+  <meta name="description" content="Estudo - Aprovação: Área do Aluno com controle de questões por ciclo, revisão inteligente, cronômetro Pomodoro integrado e priorização por incidência.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Source+Serif+4:opsz,wght@8..60,600;8..60,700&display=swap" rel="stylesheet">
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%231B4D3E'/%3E%3Ctext x='50%25' y='56%25' text-anchor='middle' fill='%23fff' font-family='Georgia,serif' font-weight='700' font-size='22'%3EEST%3C/text%3E%3C/svg%3E">
+  <link rel="icon" type="image/jpeg" href="/assets/brand-emblem.jpg">
+  <link rel="apple-touch-icon" href="/assets/brand-emblem.jpg">
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body class="auth-locked">
-  <!-- Auth Gate obrigatório em tela cheia (oculta todo o painel até autenticar e validar student_permissions) -->
+  <!-- Auth Gate obrigatório em tela cheia (Split-Screen editorial; oculta todo o painel até autenticar e validar student_permissions) -->
   <div id="auth-gate" class="auth-gate" role="dialog" aria-modal="true" aria-labelledby="auth-gate-title">
-    <div class="auth-gate-card">
-      <div class="auth-gate-brand">
-        <div class="brand-monogram auth-gate-monogram" aria-hidden="true">EST</div>
-        <div>
-          <h1 id="auth-gate-title">Painel de Estudo</h1>
-          <p class="auth-gate-subtitle">Acesso protegido por aluno · Controle de Questões por Ciclo</p>
-        </div>
-      </div>
-
-      <!-- Estado A: Verificando sessão inicial -->
-      <div id="auth-gate-checking" class="auth-gate-panel" role="status" aria-live="polite">
-        <div class="auth-gate-spinner" aria-hidden="true"></div>
-        <p class="auth-gate-checking-title">Verificando sua sessão…</p>
-        <small class="field-hint">Validando autenticação Firebase e permissões de acesso no Firestore.</small>
-      </div>
-
-      <!-- Estado B: Formulário de Login / Criar conta / Google -->
-      <div id="auth-gate-login" class="auth-gate-panel hidden">
-        <div class="fb-auth-tabs auth-gate-tabs" role="tablist" aria-label="Modo de acesso">
-          <button type="button" class="fb-auth-tab is-active" role="tab" aria-selected="true" data-gate-tab="login">Entrar</button>
-          <button type="button" class="fb-auth-tab" role="tab" aria-selected="false" data-gate-tab="signup">Criar conta</button>
-        </div>
-
-        <form id="form-auth-gate" class="fb-auth-form" autocomplete="on">
-          <div id="gate-signup-name-wrap" class="form-field hidden">
-            <label for="gate-auth-name">Nome completo</label>
-            <input id="gate-auth-name" type="text" maxlength="120" autocomplete="name" placeholder="Ex.: Tiago Carvalho">
-          </div>
-
-          <div class="form-field">
-            <label for="gate-auth-email">E-mail</label>
-            <input id="gate-auth-email" type="email" required autocomplete="email" placeholder="seu-email@exemplo.com">
-          </div>
-
-          <div class="form-field">
-            <label for="gate-auth-password">Senha</label>
-            <input id="gate-auth-password" type="password" required minlength="6" autocomplete="current-password" placeholder="Digite sua senha">
-          </div>
-
-          <div id="gate-auth-feedback" class="fb-auth-feedback hidden" role="alert"></div>
-
-          <button id="btn-gate-submit" class="btn btn-primary auth-gate-submit" type="submit">Entrar</button>
-
-          <div class="auth-gate-helper-row">
-            <button id="btn-gate-reset-password" class="btn btn-ghost btn-sm" type="button">Esqueci minha senha</button>
-          </div>
-        </form>
-
-        <div class="auth-gate-divider" aria-hidden="true">
-          <span>ou</span>
-        </div>
-
-        <button id="btn-gate-google" class="btn btn-google auth-gate-google" type="button">
-          <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
-            <path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.51h6.47a5.54 5.54 0 0 1-2.4 3.63v3h3.88c2.27-2.09 3.54-5.17 3.54-8.87z"/>
-            <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.09A12 12 0 0 0 12 24z"/>
-            <path fill="#FBBC05" d="M5.28 14.29A7.2 7.2 0 0 1 4.9 12c0-.79.14-1.57.38-2.29V6.62H1.29A12 12 0 0 0 0 12c0 1.94.46 3.77 1.29 5.38l3.99-3.09z"/>
-            <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.29 6.62l3.99 3.09c.95-2.85 3.6-4.96 6.72-4.96z"/>
-          </svg>
-          <span>Entrar com Google</span>
-        </button>
-      </div>
-
-      <!-- Estado C: Autenticado, mas acesso pendente / desativado / erro Firestore -->
-      <div id="auth-gate-pending" class="auth-gate-panel hidden">
-        <div id="gate-pending-badge" class="badge badge-warning auth-gate-status-pill">Acesso pendente</div>
-        <h2 id="gate-pending-heading" class="auth-gate-pending-title">Acesso pendente de liberação pelo mentor</h2>
-        <p id="gate-pending-desc" class="auth-gate-pending-desc">
-          Sua conta foi autenticada, mas ainda não há um vínculo ativo em <code>student_permissions</code>. Envie seu e-mail ou UID ao mentor para liberar seu curso.
-        </p>
-
-        <div id="gate-error-box" class="fb-error-banner hidden" role="alert">
-          <strong>❌ Detalhe técnico do Firebase / Firestore</strong>
-          <p id="gate-error-friendly"></p>
-          <code id="gate-error-detail" class="fb-error-code hidden"></code>
-        </div>
-
-        <div class="auth-gate-identity-box">
-          <div class="auth-gate-identity-row">
-            <span class="field-hint">E-mail autenticado</span>
-            <strong id="gate-pending-email">—</strong>
-          </div>
-          <div class="auth-gate-identity-row">
-            <span class="field-hint">UID Firebase</span>
-            <div class="fb-uid-row" style="border:none;padding:0;">
-              <code id="gate-pending-uid" class="fb-uid-code">—</code>
-              <button id="btn-gate-copy-uid" class="btn btn-secondary btn-xs" type="button">Copiar UID</button>
+    <div class="auth-gate-split">
+      <!-- Coluna Esquerda (Desktop) / Cabeçalho Compacto (Mobile): Verde-escuro editorial + emblema -->
+      <aside class="auth-gate-hero">
+        <div class="auth-hero-inner">
+          <div class="auth-hero-brand">
+            <img src="/assets/brand-emblem.jpg" alt="Emblema Estudo - Aprovação" class="auth-hero-emblem" width="104" height="104">
+            <div class="auth-hero-brand-text">
+              <span class="auth-hero-kicker">Foco &amp; Disciplina</span>
+              <h1 id="auth-gate-title" class="auth-hero-title">Estudo - Aprovação</h1>
+              <p class="auth-hero-subtitle">Área do Aluno · Cronograma e Questões por Ciclo</p>
             </div>
           </div>
-        </div>
 
-        <div class="auth-gate-pending-actions">
-          <button id="btn-gate-refresh" class="btn btn-primary" type="button">↻ Atualizar vínculo</button>
-          <button id="btn-gate-signout" class="btn btn-danger-ghost" type="button">Sair da conta</button>
-        </div>
-      </div>
+          <h2 class="auth-hero-headline">
+            Método, constância e precisão. <span>O seu edital em um só lugar.</span>
+          </h2>
 
-      <p class="auth-gate-footer">Autenticação segura · Firebase Auth + Cloud Firestore</p>
+          <!-- Card decorativo em glassmorphism de desempenho -->
+          <div class="auth-hero-glass-card" aria-hidden="true">
+            <div class="auth-glass-head">
+              <span class="auth-glass-eyebrow">Visão de Desempenho</span>
+              <span class="auth-glass-pill">Ritmo em dia</span>
+            </div>
+            <div class="auth-glass-metrics">
+              <div class="auth-glass-metric">
+                <span>Aproveitamento</span>
+                <strong>88,4%</strong>
+              </div>
+              <div class="auth-glass-metric">
+                <span>Cobertura Edital</span>
+                <strong>64%</strong>
+              </div>
+              <div class="auth-glass-metric">
+                <span>Meta Semanal</span>
+                <strong>12h / 12h</strong>
+              </div>
+            </div>
+            <div class="auth-glass-bars">
+              <div class="auth-glass-bar-row">
+                <span>P1 · Alta Incidência</span>
+                <div class="auth-glass-track"><div class="auth-glass-fill is-gold" style="width:84%"></div></div>
+              </div>
+              <div class="auth-glass-bar-row">
+                <span>Ciclos Revisados</span>
+                <div class="auth-glass-track"><div class="auth-glass-fill is-emerald" style="width:72%"></div></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 3 Selos de funcionalidades -->
+          <ul class="auth-hero-badges" aria-label="Recursos do Estudo - Aprovação">
+            <li class="auth-hero-badge">
+              <span class="auth-hero-badge-dot" aria-hidden="true"></span>
+              <span>Ciclos de Questões</span>
+            </li>
+            <li class="auth-hero-badge">
+              <span class="auth-hero-badge-dot" aria-hidden="true"></span>
+              <span>Pomodoro Integrado</span>
+            </li>
+            <li class="auth-hero-badge">
+              <span class="auth-hero-badge-dot" aria-hidden="true"></span>
+              <span>Priorização por Incidência</span>
+            </li>
+          </ul>
+        </div>
+      </aside>
+
+      <!-- Coluna Direita (Off-White editorial): Formulário de Login / Estados do Gate -->
+      <section class="auth-gate-form-pane">
+        <div class="auth-gate-card">
+          <div class="auth-gate-card-head">
+            <span class="auth-card-eyebrow">Área do Aluno</span>
+            <h2 class="auth-card-heading">Acesse seu cronograma</h2>
+            <p class="auth-gate-subtitle">Entre com sua conta para abrir suas metas, ciclos e revisões.</p>
+          </div>
+
+          <!-- Estado A: Verificando sessão inicial -->
+          <div id="auth-gate-checking" class="auth-gate-panel" role="status" aria-live="polite">
+            <div class="auth-gate-spinner" aria-hidden="true"></div>
+            <p class="auth-gate-checking-title">Verificando sua sessão…</p>
+            <small class="field-hint">Validando autenticação Firebase e permissões de acesso no Firestore.</small>
+          </div>
+
+          <!-- Estado B: Formulário de Login / Criar conta / Google -->
+          <div id="auth-gate-login" class="auth-gate-panel hidden">
+            <div class="fb-auth-tabs auth-gate-tabs" role="tablist" aria-label="Modo de acesso">
+              <button type="button" class="fb-auth-tab is-active" role="tab" aria-selected="true" data-gate-tab="login">Entrar</button>
+              <button type="button" class="fb-auth-tab" role="tab" aria-selected="false" data-gate-tab="signup">Criar conta</button>
+            </div>
+
+            <div id="gate-signup-notice" class="auth-gate-signup-notice hidden" role="note">
+              Após criar a conta, aguarde a vinculação do seu curso pelo mentor para liberar o painel.
+            </div>
+
+            <form id="form-auth-gate" class="fb-auth-form" autocomplete="on">
+              <div id="gate-signup-name-wrap" class="form-field hidden">
+                <label for="gate-auth-name">Nome completo</label>
+                <input id="gate-auth-name" type="text" maxlength="120" autocomplete="name" placeholder="Ex.: Tiago Carvalho">
+              </div>
+
+              <div class="form-field">
+                <label for="gate-auth-email">E-mail</label>
+                <input id="gate-auth-email" type="email" required autocomplete="email" placeholder="seu-email@exemplo.com">
+              </div>
+
+              <div class="form-field">
+                <label for="gate-auth-password">Senha</label>
+                <input id="gate-auth-password" type="password" required minlength="6" autocomplete="current-password" placeholder="Digite sua senha">
+              </div>
+
+              <div id="gate-auth-feedback" class="fb-auth-feedback hidden" role="alert"></div>
+
+              <button id="btn-gate-submit" class="btn btn-primary auth-gate-submit" type="submit">Entrar</button>
+
+              <div class="auth-gate-helper-row">
+                <button id="btn-gate-reset-password" class="btn btn-ghost btn-sm" type="button">Esqueci minha senha</button>
+              </div>
+            </form>
+
+            <div class="auth-gate-divider" aria-hidden="true">
+              <span>ou</span>
+            </div>
+
+            <button id="btn-gate-google" class="btn btn-google auth-gate-google" type="button">
+              <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+                <path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.51h6.47a5.54 5.54 0 0 1-2.4 3.63v3h3.88c2.27-2.09 3.54-5.17 3.54-8.87z"/>
+                <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.09A12 12 0 0 0 12 24z"/>
+                <path fill="#FBBC05" d="M5.28 14.29A7.2 7.2 0 0 1 4.9 12c0-.79.14-1.57.38-2.29V6.62H1.29A12 12 0 0 0 0 12c0 1.94.46 3.77 1.29 5.38l3.99-3.09z"/>
+                <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.29 6.62l3.99 3.09c.95-2.85 3.6-4.96 6.72-4.96z"/>
+              </svg>
+              <span>Entrar com Google</span>
+            </button>
+          </div>
+
+          <!-- Estado C: Autenticado, mas acesso pendente / desativado / erro Firestore -->
+          <div id="auth-gate-pending" class="auth-gate-panel hidden">
+            <div id="gate-pending-badge" class="badge badge-warning auth-gate-status-pill">Acesso pendente</div>
+            <h2 id="gate-pending-heading" class="auth-gate-pending-title">Acesso pendente de liberação pelo mentor</h2>
+            <p id="gate-pending-desc" class="auth-gate-pending-desc">
+              Sua conta foi autenticada, mas ainda não há um vínculo ativo em <code>student_permissions</code>. Envie seu e-mail ou UID ao mentor para liberar seu curso.
+            </p>
+
+            <div id="gate-error-box" class="fb-error-banner hidden" role="alert">
+              <strong>❌ Detalhe técnico do Firebase / Firestore</strong>
+              <p id="gate-error-friendly"></p>
+              <code id="gate-error-detail" class="fb-error-code hidden"></code>
+            </div>
+
+            <div class="auth-gate-identity-box">
+              <div class="auth-gate-identity-row">
+                <span class="field-hint">E-mail autenticado</span>
+                <strong id="gate-pending-email">—</strong>
+              </div>
+              <div class="auth-gate-identity-row">
+                <span class="field-hint">UID Firebase</span>
+                <div class="fb-uid-row" style="border:none;padding:0;">
+                  <code id="gate-pending-uid" class="fb-uid-code">—</code>
+                  <button id="btn-gate-copy-uid" class="btn btn-secondary btn-xs" type="button">Copiar UID</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="auth-gate-pending-actions">
+              <button id="btn-gate-refresh" class="btn btn-primary" type="button">↻ Atualizar vínculo</button>
+              <button id="btn-gate-signout" class="btn btn-danger-ghost" type="button">Sair da conta</button>
+            </div>
+          </div>
+
+          <p class="auth-gate-footer">Acesso individual · Dados isolados por aluno</p>
+        </div>
+      </section>
     </div>
   </div>
 
@@ -120,10 +194,10 @@
   <header class="app-header">
     <div class="container header-inner">
       <div class="brand-block">
-        <div class="brand-monogram" aria-hidden="true">EST</div>
+        <img src="/assets/brand-emblem.jpg" alt="Estudo - Aprovação" class="brand-emblem" width="44" height="44">
         <div class="brand-text">
-          <h1 id="app-title">Painel de Estudo</h1>
-          <p id="app-subtitle" class="brand-subtitle">Controle de Questões por Ciclo</p>
+          <h1 id="app-title">Estudo - Aprovação</h1>
+          <p id="app-subtitle" class="brand-subtitle">Área do Aluno · Cronograma e Questões por Ciclo</p>
         </div>
       </div>
 

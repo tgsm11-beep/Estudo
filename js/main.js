@@ -349,13 +349,16 @@ let gateActiveTab = 'login';
 function applyHeaderBrand() {
   const titleEl = document.getElementById('app-title');
   const subtitleEl = document.getElementById('app-subtitle');
-  if (titleEl) titleEl.textContent = config.appTitle || 'Painel de Estudo';
-  if (subtitleEl) subtitleEl.textContent = config.appSubtitle || 'Controle de Questões por Ciclo';
-  document.title = `${config.appTitle || 'Painel de Estudo'} | ${config.appSubtitle || 'Controle de Questões por Ciclo'}`;
-  const monogram = document.querySelector('.brand-monogram');
-  if (monogram && config.id) {
-    monogram.textContent = config.id.split('-')[0].slice(0, 3).toUpperCase();
-  }
+  const courseName = String(config.appTitle || '')
+    .replace(/^Painel de Estudo\s*[—–-]\s*/i, '')
+    .trim();
+
+  if (titleEl) titleEl.textContent = 'Estudo - Aprovação';
+  if (subtitleEl) subtitleEl.textContent = 'Área do Aluno · Cronograma e Questões por Ciclo';
+  document.title = courseName
+    ? `Estudo - Aprovação | ${courseName}`
+    : 'Estudo - Aprovação | Área do Aluno · Cronograma e Questões por Ciclo';
+
   const sheetLink = document.getElementById('footer-sheet-link');
   if (sheetLink && config.spreadsheetId) {
     sheetLink.href = `https://docs.google.com/spreadsheets/d/${config.spreadsheetId}/edit`;
@@ -383,6 +386,11 @@ function setGateTab(tab) {
     btn.setAttribute('aria-selected', String(active));
   });
   document.getElementById('gate-signup-name-wrap')?.classList.toggle('hidden', gateActiveTab !== 'signup');
+  document.getElementById('gate-signup-notice')?.classList.toggle('hidden', gateActiveTab !== 'signup');
+  const cardHeading = document.querySelector('.auth-card-heading');
+  if (cardHeading) {
+    cardHeading.textContent = gateActiveTab === 'signup' ? 'Crie sua conta de aluno' : 'Acesse seu cronograma';
+  }
   const passEl = document.getElementById('gate-auth-password');
   if (passEl) {
     passEl.setAttribute('autocomplete', gateActiveTab === 'signup' ? 'new-password' : 'current-password');
