@@ -116,6 +116,7 @@
         firebaseUid: String(rawSession.firebaseUid || '').trim(),
         email: String(rawSession.email || '').trim().toLowerCase(),
         role,
+        hasWildcard,
         allowedProfiles: resolvedAllowed,
         defaultProfile,
         lockProfile: role === 'admin' ? false : Boolean(rawSession.lockProfile)
@@ -128,14 +129,16 @@
   const fallbackId = studentSession ? studentSession.defaultProfile : 'trt-rs';
 
   // Se o modo aluno estiver ativo e a URL tentar abrir ?perfil= fora de allowedProfiles, bloqueia e redireciona
-  if (studentSession && urlProfile && !visibleProfiles[urlProfile]) {
+  if (studentSession && urlProfile && !visibleProfiles[urlProfile] && fallbackId && fallbackId !== urlProfile) {
     try {
       localStorage.setItem('estudo_active_profile', fallbackId);
       sessionStorage.setItem('estudo_blocked_profile', urlProfile);
     } catch (_) {}
     const redirectUrl = new URL(window.location.href);
     redirectUrl.searchParams.set('perfil', fallbackId);
-    window.location.replace(redirectUrl.toString());
+    if (redirectUrl.toString() !== window.location.href) {
+      window.location.replace(redirectUrl.toString());
+    }
   }
 
   const storedActiveId = localStorage.getItem('estudo_active_profile');

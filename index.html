@@ -1593,6 +1593,13 @@
             </div>
           </div>
 
+          <!-- Erro exato do Firebase/Firestore (ex.: permission-denied) exibido sem recarregar -->
+          <div id="fb-error-banner" class="fb-error-banner hidden" role="alert">
+            <strong>❌ Falha ao consultar permissões no Firebase / Firestore</strong>
+            <p id="fb-error-friendly"></p>
+            <code id="fb-error-detail" class="fb-error-code hidden"></code>
+          </div>
+
           <!-- Aviso quando autenticado mas sem documento em student_permissions/{uid} -->
           <div id="fb-unlinked-banner" class="fb-unlinked-banner hidden" role="status">
             <strong>⚠ Conta autenticada, mas ainda sem vínculo de curso no Firestore</strong>

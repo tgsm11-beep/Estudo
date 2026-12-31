@@ -3218,8 +3218,10 @@ export function setupModals(getState, actions) {
       fbBindingsLoaded = true;
       renderFbBindingsList(res);
     } else {
-      fbBindingsListEl.innerHTML =
-        '<p class="field-hint">Não foi possível listar vínculos. Verifique se sua conta possui papel Mentor/Admin e se as regras foram publicadas.</p>';
+      const errDetail = getState().firebaseBindingsError;
+      fbBindingsListEl.innerHTML = errDetail
+        ? `<div class="fb-error-banner" role="alert"><strong>❌ Erro ao listar vínculos</strong><p>${escapeHtml(errDetail.friendly)}</p>${errDetail.detail ? `<code class="fb-error-code">${escapeHtml(errDetail.detail)}</code>` : ''}</div>`
+        : '<p class="field-hint">Não foi possível listar vínculos. Verifique se sua conta possui papel Mentor/Admin e se as regras foram publicadas.</p>';
     }
   }
 
@@ -3227,11 +3229,15 @@ export function setupModals(getState, actions) {
     const state = getState();
     const user = state.firebaseUser || null;
     const perm = state.firebasePermission || null;
+    const fbError = state.firebaseError || null;
 
     if (!user) {
       fbSignedOutEl?.classList.remove('hidden');
       fbSignedInEl?.classList.add('hidden');
       setFbAuthTab(fbAuthTab);
+      if (fbError) {
+        showFbAuthFeedback(fbError.full || fbError.friendly || String(fbError), 'danger');
+      }
       return;
     }
 
@@ -3244,6 +3250,9 @@ export function setupModals(getState, actions) {
     const roleBadge = document.getElementById('fb-account-role-badge');
     const statusBadge = document.getElementById('fb-account-status-badge');
     const coursesEl = document.getElementById('fb-account-courses');
+    const errorBanner = document.getElementById('fb-error-banner');
+    const errorFriendlyEl = document.getElementById('fb-error-friendly');
+    const errorDetailEl = document.getElementById('fb-error-detail');
     const unlinkedBanner = document.getElementById('fb-unlinked-banner');
     const unlinkedMsg = document.getElementById('fb-unlinked-message');
 
@@ -3260,7 +3269,10 @@ export function setupModals(getState, actions) {
     }
 
     if (statusBadge) {
-      if (!perm) {
+      if (fbError || state.firebaseStatus === 'error') {
+        statusBadge.textContent = 'Erro Firestore';
+        statusBadge.className = 'badge badge-danger';
+      } else if (!perm) {
         statusBadge.textContent = 'Sem vínculo';
         statusBadge.className = 'badge badge-warning';
       } else if (!perm.active) {
@@ -3273,7 +3285,9 @@ export function setupModals(getState, actions) {
     }
 
     if (coursesEl) {
-      if (!perm) {
+      if (fbError) {
+        coursesEl.textContent = 'Cursos autorizados: não foi possível ler student_permissions no Firestore.';
+      } else if (!perm) {
         coursesEl.textContent = 'Cursos autorizados: nenhum vínculo encontrado ainda no Firestore.';
       } else if (perm.role === 'admin' || perm.allowedProfiles.includes('*')) {
         coursesEl.textContent = 'Cursos autorizados: todos os cursos (*) · acesso liberado.';
@@ -3286,7 +3300,20 @@ export function setupModals(getState, actions) {
       }
     }
 
-    const isUnlinkedOrInactive = !perm || !perm.active;
+    const hasError = Boolean(fbError);
+    errorBanner?.classList.toggle('hidden', !hasError);
+    if (hasError) {
+      if (errorFriendlyEl) {
+        errorFriendlyEl.textContent = fbError.friendly || 'Erro ao ler permissões no Firestore.';
+      }
+      if (errorDetailEl) {
+        const rawText = fbError.detail || fbError.message || fbError.code || '';
+        errorDetailEl.textContent = rawText;
+        errorDetailEl.classList.toggle('hidden', !rawText);
+      }
+    }
+
+    const isUnlinkedOrInactive = !hasError && (!perm || !perm.active);
     unlinkedBanner?.classList.toggle('hidden', !isUnlinkedOrInactive);
     if (unlinkedMsg && isUnlinkedOrInactive) {
       unlinkedMsg.innerHTML = !perm
@@ -3294,7 +3321,7 @@ export function setupModals(getState, actions) {
         : 'O acesso desta conta está marcado como <code>active: false</code> no Firestore. Fale com o mentor para reativar.';
     }
 
-    const canManage = Boolean(perm && perm.active && (perm.role === 'admin' || perm.role === 'mentor'));
+    const canManage = Boolean(!hasError && perm && perm.active && (perm.role === 'admin' || perm.role === 'mentor'));
     fbAdminSection?.classList.toggle('hidden', !canManage);
     if (canManage) {
       renderFbBindProfileCheckboxes();
@@ -3368,12 +3395,17 @@ export function setupModals(getState, actions) {
 
   document.getElementById('btn-fb-refresh-perm')?.addEventListener('click', async () => {
     const btn = document.getElementById('btn-fb-refresh-perm');
-    if (btn) btn.disabled = true;
+    if (!btn || btn.disabled) return;
+    const origText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '↻ Atualizando…';
     try {
+      fbBindingsLoaded = false;
       await actions.refreshFirebasePermission({ interactive: true });
       renderFirebaseAuthModal();
     } finally {
-      if (btn) btn.disabled = false;
+      btn.disabled = false;
+      btn.textContent = origText;
     }
   });
 

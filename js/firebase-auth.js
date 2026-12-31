@@ -108,6 +108,21 @@ export function mapFirebaseAuthError(err) {
 }
 
 /**
+ * Extrai detalhes técnicos exatos (code/message) do erro Firebase junto da mensagem amigável.
+ */
+export function formatFirebaseErrorDetail(err) {
+  const code = String(err?.code || '').trim();
+  const message = String(err?.message || (typeof err === 'string' ? err : '')).trim();
+  const friendly = mapFirebaseAuthError(err);
+  const rawParts = [];
+  if (code) rawParts.push(code);
+  if (message && message !== friendly) rawParts.push(message);
+  const detail = rawParts.join(' — ');
+  const full = detail ? `${friendly} [${detail}]` : friendly;
+  return { code, message, friendly, detail, full };
+}
+
+/**
  * Normaliza um documento de permissão vindo do Firestore (student_permissions ou student_invites).
  */
 export function normalizeFirestorePermissionDoc(raw, fallbackUid = '', fallbackEmail = '') {
