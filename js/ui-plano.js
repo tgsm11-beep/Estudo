@@ -182,6 +182,9 @@ function renderStudentEditableScheduleSection(state, structureMode) {
           <button type="button" class="btn btn-primary btn-sm" id="btn-sched-toggle-form">
             ${showForm && !editingId ? 'Fechar formulário' : '+ Novo Bloco'}
           </button>
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-sched-open-wizard-inline" title="Criar ou recriar cronograma completo a partir de matérias/PDF">
+            + Criar Cronograma
+          </button>
           ${
             subjects.length > 0
               ? '<button type="button" class="btn btn-secondary btn-sm" id="btn-sched-seed-course" title="Preencher rapidamente com as matérias do curso ativo">↻ Importar matérias</button>'
@@ -325,6 +328,9 @@ function bindStudentEditableScheduleEvents(container, state, actions) {
   });
   container.querySelector('#btn-sched-seed-empty')?.addEventListener('click', () => {
     actions.seedScheduleFromCourse();
+  });
+  container.querySelector('#btn-sched-open-wizard-inline')?.addEventListener('click', () => {
+    actions.openCreatePlanModal();
   });
   container.querySelector('#btn-sched-export-inline')?.addEventListener('click', () => {
     actions.openScheduleExportModal();

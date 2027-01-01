@@ -2034,7 +2034,23 @@ export function setupModals(getState, actions) {
       submitBtnStu.disabled = true;
       submitBtnStu.textContent = 'Salvando na sua conta…';
       try {
-        const ok = await actions.replaceStudentSchedule(buildStudentScheduleItemsFromWizard(subjects, est));
+        const targetWeeks = Math.max(
+          1,
+          Math.min(MAX_GOAL_WEEKS, Math.round(Number(est.targetWeeks || inpWizWeeks?.value || 16)))
+        );
+        const wizardStructureMode = selWizBlocksMode?.value === 'single' ? 'enxuto' : 'completo';
+        const goalPatch = {
+          startDate: inpWizStart?.value || new Date().toISOString().slice(0, 10),
+          targetWeeks,
+          daysPerWeek: est.daysPerWeek,
+          hoursPerDay: est.hoursPerDay,
+          structureMode: wizardStructureMode,
+          blockMinutes: est.minutesPerBlock
+        };
+        const ok = await actions.replaceStudentSchedule(
+          buildStudentScheduleItemsFromWizard(subjects, est),
+          goalPatch
+        );
         if (ok !== false) closeModal('modal-create-plan');
       } finally {
         submitBtnStu.disabled = false;
@@ -4069,12 +4085,28 @@ export function setupModals(getState, actions) {
         const courseSubjects = (state.analytics?.subjectsSummary || [])
           .map((s) => ({ materia: String(s.materia || s.sigla || '').trim(), sigla: s.sigla || '', topics: [] }))
           .filter((s) => s.materia);
-        if (courseSubjects.length > 0) txtWizEdital.value = subjectsToEditorText(courseSubjects);
+        if (courseSubjects.length > 0) {
+          txtWizEdital.value = subjectsToEditorText(courseSubjects);
+        } else if (Array.isArray(state.customScheduleItems) && state.customScheduleItems.length > 0) {
+          const fromCustom = state.customScheduleItems
+            .map((it) => ({
+              materia: String(it.disciplina || '').trim(),
+              topics: it.topico ? String(it.topico).split(';').map((t) => t.trim()).filter(Boolean) : []
+            }))
+            .filter((s) => s.materia);
+          if (fromCustom.length > 0) txtWizEdital.value = subjectsToEditorText(fromCustom);
+        }
       }
       if (resultWizBanner) resultWizBanner.classList.add('hidden');
 
-      if (!inpWizStudent.value && state.studentName) {
-        inpWizStudent.value = state.studentName;
+      if (!inpWizStudent.value) {
+        const fallbackName =
+          state.studentName ||
+          state.firebasePermission?.studentName ||
+          state.firebaseUser?.displayName ||
+          state.firebaseUser?.email ||
+          '';
+        if (fallbackName) inpWizStudent.value = fallbackName;
       }
       if (!inpWizStart.value) {
         const g = normalizeStudyGoal(window.ESTUDO_CONFIG?.studyGoal);

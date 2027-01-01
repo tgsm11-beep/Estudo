@@ -1681,8 +1681,11 @@ const actions = {
   },
 
   openCreatePlanModal() {
-    if (!isCurrentUserAdmin()) {
-      toast('Criação de planilhas externas é restrita ao administrador autorizado.', 'warning');
+    const isAdmin = isCurrentUserAdmin();
+    const isActiveUser =
+      Boolean(state.firebaseUser?.uid) && state.firebasePermission?.active !== false;
+    if (!isAdmin && !isActiveUser) {
+      toast('Entre com uma conta ativa para criar seu cronograma.', 'warning');
       return;
     }
     modals.openCreatePlanModal();
@@ -2703,13 +2706,29 @@ const actions = {
     }
   },
 
-  async replaceStudentSchedule(items = []) {
+  async replaceStudentSchedule(items = [], goalPatch = null) {
     if (!state.firebaseUser?.uid) {
       toast('Entre com sua conta para salvar o cronograma.', 'warning');
       return false;
     }
+    if (goalPatch && typeof goalPatch === 'object') {
+      const nextGoal = normalizeStudyGoal({ ...(config.studyGoal || {}), ...goalPatch });
+      saveStudyGoal(nextGoal, config.id);
+      config.studyGoal = nextGoal;
+      pushCloudProfileState({ studyGoal: nextGoal });
+      recomputeAndRender();
+    }
     const list = (Array.isArray(items) ? items : []).map((it, idx) => normalizeScheduleItem(it, idx));
-    return actions._persistCustomSchedule(list, `Cronograma criado com ${list.length} disciplina(s) e salvo na sua conta!`);
+    const ok = await actions._persistCustomSchedule(
+      list,
+      `Cronograma criado com ${list.length} disciplina(s) e salvo na sua conta!`
+    );
+    if (state.activeTab !== 'plano') {
+      actions.switchTab('plano');
+    } else {
+      renderActiveView();
+    }
+    return ok;
   },
 
   async addScheduleItem(draft) {
