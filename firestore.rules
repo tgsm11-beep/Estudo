@@ -39,7 +39,17 @@ rules_version = '2';
 //   - studyGoal: map (optional, strictly allowlisted keys, bounded values)
 //   - priorityMeta: map (optional, size <= 2000)
 //   - sortMode: string (optional, enum: 'edital' | 'weighted')
+//   - hoursLog: list (optional, size <= 500) - student study hours log entries
+//   - pdfChecklist: map (optional, size <= 500) - student PDF checklist map
 //   - updatedAt: string (required, 1..64 chars) or timestamp
+//
+// Collection: student_schedules/{uid}
+// Document ID: Firebase Auth UID (string, 1..128 chars)
+// Fields:
+//   - uid: string (required, immutable, == {uid}, 1..128 chars)
+//   - profiles: map (required, size <= 30) - keyed by profileId, holding editable schedule items & metadata
+//   - updatedAt: string (required, 1..64 chars)
+//   - updatedBy: string (optional, 0..128 chars)
 //
 // Authority Model:
 //   - Single Administrator ONLY: UID '8TFYrtoiKmhuzUx6TjAM2GoC3gW2' with
@@ -50,6 +60,8 @@ rules_version = '2';
 //     document (and no overriding `student_permissions/{uid}` document) can
 //     access their own `student_state/{uid}/profiles/{profileId}` without
 //     needing write permissions on `student_permissions` or `student_invites`.
+//   - Students own their own `student_schedules/{uid}` document (get/create/
+//     update/delete); only the exclusive admin may list `student_schedules`.
 //
 // ===============================================================
 
@@ -274,12 +286,29 @@ service cloud.firestore {
       return profileId is string &&
              profileId.size() >= 1 &&
              profileId.size() <= 64 &&
-             hasOnlyAllowedFields(['studyGoal', 'priorityMeta', 'sortMode', 'updatedAt']) &&
+             hasOnlyAllowedFields([
+               'studyGoal', 'priorityMeta', 'sortMode', 'hoursLog', 'pdfChecklist', 'updatedAt'
+             ]) &&
              hasRequiredFields(['updatedAt']) &&
              (isValidUpdatedAtString(data.updatedAt) || data.updatedAt is timestamp) &&
              (!('studyGoal' in data) || isValidStudyGoal(data.studyGoal)) &&
              (!('priorityMeta' in data) || (data.priorityMeta is map && data.priorityMeta.size() <= 2000)) &&
-             (!('sortMode' in data) || (data.sortMode is string && data.sortMode in ['edital', 'weighted']));
+             (!('sortMode' in data) || (data.sortMode is string && data.sortMode in ['edital', 'weighted'])) &&
+             (!('hoursLog' in data) || (data.hoursLog is list && data.hoursLog.size() <= 500)) &&
+             (!('pdfChecklist' in data) || (data.pdfChecklist is map && data.pdfChecklist.size() <= 500));
+    }
+
+    function isValidStudentSchedule(data, uid) {
+      return hasOnlyAllowedFields(['uid', 'profiles', 'updatedAt', 'updatedBy']) &&
+             hasRequiredFields(['uid', 'profiles', 'updatedAt']) &&
+             data.uid is string &&
+             data.uid == uid &&
+             data.uid.size() >= 1 &&
+             data.uid.size() <= 128 &&
+             data.profiles is map &&
+             data.profiles.size() <= 30 &&
+             isValidUpdatedAtString(data.updatedAt) &&
+             isValidOptionalUpdatedBy(data);
     }
 
     // ===============================================================
@@ -327,7 +356,22 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
-    // 4. Default deny catch-all for all other paths
+    // 4. Per-student editable schedules keyed by Firebase Auth UID
+    match /student_schedules/{uid} {
+      allow get: if isOwner(uid) || isAdmin();
+      allow list: if isAdmin();
+
+      allow create: if (isOwner(uid) || isAdmin()) &&
+                       isValidStudentSchedule(request.resource.data, uid);
+
+      allow update: if (isOwner(uid) || isAdmin()) &&
+                       isValidStudentSchedule(request.resource.data, uid) &&
+                       request.resource.data.uid == resource.data.uid;
+
+      allow delete: if isOwner(uid) || isAdmin();
+    }
+
+    // 5. Default deny catch-all for all other paths
     match /{document=**} {
       allow read, write: if false;
     }

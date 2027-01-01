@@ -209,16 +209,16 @@
           <select id="profile-select" class="profile-select" aria-label="Selecionar perfil de estudo" title="Trocar perfil de estudo"></select>
         </div>
 
-        <div id="sync-status-pill" class="status-indicator" title="Status da sincronização com o Google Sheets">
+        <div id="sync-status-pill" class="status-indicator" title="Status da sincronização">
           <span class="status-dot" aria-hidden="true"></span>
           <span id="sync-status-label">Carregando...</span>
         </div>
 
-        <button id="btn-sync-pending" class="btn btn-warning btn-sm hidden" type="button" title="Enviar lançamentos locais pendentes para a planilha">
+        <button id="btn-sync-pending" class="btn btn-warning btn-sm hidden admin-only-sheet" type="button" title="Enviar lançamentos locais pendentes para a planilha">
           <span id="pending-count-label">Sincronizar (0)</span>
         </button>
 
-        <button id="btn-refresh" class="btn btn-ghost btn-icon header-secondary-action" type="button" aria-label="Atualizar dados da planilha" title="Atualizar dados da planilha">
+        <button id="btn-refresh" class="btn btn-ghost btn-icon header-secondary-action" type="button" aria-label="Atualizar dados" title="Atualizar dados">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
         </button>
 
@@ -279,6 +279,9 @@
               <span>🔐</span> <span id="more-auth-label">Conta &amp; Login (Firebase)</span>
             </button>
             <div class="header-more-sep" role="separator"></div>
+            <button type="button" class="header-more-item" role="menuitem" data-more-action="schedule-export">
+              <span>📅</span> Exportar Cronograma (Excel / PDF)
+            </button>
             <button type="button" class="header-more-item" role="menuitem" data-more-action="compare-editais">
               <span>⇄</span> Comparar Editais
             </button>
@@ -293,7 +296,7 @@
             </button>
             <div class="header-more-sep" role="separator"></div>
             <button type="button" class="header-more-item" role="menuitem" data-more-action="refresh">
-              <span>↻</span> Atualizar planilha
+              <span>↻</span> Atualizar dados
             </button>
             <button type="button" class="header-more-item" role="menuitem" data-more-action="theme">
               <span>🌓</span> Alternar tema claro/escuro
@@ -343,11 +346,11 @@
         <div class="skeleton-card"></div>
       </div>
       <div class="skeleton-panel"></div>
-      <p class="loading-caption">Sincronizando dados ao vivo da planilha Google Sheets…</p>
+      <p class="loading-caption">Carregando dados do seu curso…</p>
     </div>
 
     <div id="error-state" class="error-shell hidden" role="alert">
-      <h2>Não foi possível carregar a planilha</h2>
+      <h2>Não foi possível carregar os dados do curso</h2>
       <p id="error-message"></p>
       <button id="btn-retry-load" class="btn btn-primary" type="button">Tentar novamente</button>
     </div>
@@ -367,7 +370,7 @@
         <span aria-hidden="true">·</span>
         <span id="footer-updated">Última leitura: —</span>
       </div>
-      <div class="footer-links">
+      <div class="footer-links admin-only-sheet">
         <a id="footer-sheet-link" href="#" target="_blank" rel="noopener noreferrer">Abrir Planilha no Google Sheets ↗</a>
       </div>
     </div>
@@ -443,7 +446,7 @@
           </div>
         </div>
 
-        <details class="cycle-advanced-details" id="cycle-advanced-details">
+        <details class="cycle-advanced-details admin-only-sheet" id="cycle-advanced-details">
           <summary>Detalhes técnicos (modo avançado)</summary>
           <div class="cycle-advanced-row">
             <span>Faixa na planilha (Google Sheets)</span>
@@ -590,7 +593,7 @@
               <strong>Legenda dos Blocos</strong>
               <span class="field-hint">Referência rápida para organizar os ciclos de estudo</span>
             </div>
-            <button type="button" class="btn btn-secondary btn-xs" id="btn-goal-create-legend">
+            <button type="button" class="btn btn-secondary btn-xs admin-only-sheet" id="btn-goal-create-legend">
               Criar/Atualizar aba Legenda na planilha
             </button>
           </div>
@@ -1802,84 +1805,97 @@
             </p>
           </div>
 
-          <!-- Painel exclusivo de Mentor / Admin para gerenciar vínculos no Firestore -->
+          <!-- Painel exclusivo do Admin autorizado para edição completa de perfis em student_permissions/{uid} -->
           <div id="fb-admin-section" class="fb-admin-section hidden">
             <hr class="divider">
             <div class="guide-header">
               <div>
-                <h3>👥 Vincular Alunos &amp; Cursos no Firestore</h3>
+                <h3>👥 Editor de Perfis &amp; Permissões (Admin)</h3>
                 <p class="guide-steps">
-                  Pré-cadastre por <strong>e-mail</strong> (<code>student_invites</code>, resgatado no 1º login) ou vincule diretamente por <strong>UID</strong> (<code>student_permissions</code>). Os dados da planilha são incluídos automaticamente para abrir em qualquer dispositivo.
+                  Crie ou edite diretamente documentos em <code>student_permissions/{uid}</code> (ou pré-cadastre por e-mail em <code>student_invites</code>): nome, e-mail, papel, cursos autorizados, curso padrão, bloqueio e status ativo/revogado.
                 </p>
               </div>
               <button id="btn-fb-reload-bindings" class="btn btn-ghost btn-xs" type="button">↻ Recarregar lista</button>
             </div>
 
+            <div id="fb-bind-edit-banner" class="fb-edit-banner hidden" role="status">
+              <span id="fb-bind-edit-label">Editando perfil</span>
+              <button id="btn-fb-cancel-edit" class="btn btn-ghost btn-xs" type="button">✕ Cancelar edição</button>
+            </div>
+
             <form id="form-fb-binding" class="fb-binding-form">
               <div class="form-grid-2">
                 <div class="form-field">
-                  <label for="fb-bind-type">Tipo de vínculo</label>
+                  <label for="fb-bind-type">Tipo de documento</label>
                   <select id="fb-bind-type">
-                    <option value="email">Pré-cadastro por E-mail (convite automático)</option>
-                    <option value="uid">Vínculo direto por UID do Firebase</option>
+                    <option value="uid">Vínculo direto (student_permissions / UID)</option>
+                    <option value="email">Pré-cadastro por E-mail (student_invites)</option>
                   </select>
                 </div>
                 <div class="form-field">
-                  <label for="fb-bind-role">Papel</label>
+                  <label for="fb-bind-role">Papel (<code>role</code>)</label>
                   <select id="fb-bind-role">
-                    <option value="student">Aluno (acesso isolado)</option>
-                    <option value="mentor">Mentor (gerencia alunos)</option>
-                    <option value="admin" id="fb-bind-role-admin-opt">Admin (acesso total)</option>
+                    <option value="student">Aluno (student)</option>
+                    <option value="admin" id="fb-bind-role-admin-opt">Admin (admin — exclusivo tgsm11@gmail.com)</option>
                   </select>
                 </div>
               </div>
 
               <div class="form-grid-2">
                 <div class="form-field">
-                  <label for="fb-bind-email">E-mail do aluno *</label>
-                  <input id="fb-bind-email" type="email" required placeholder="aluno@exemplo.com">
+                  <label for="fb-bind-name">Nome do aluno (<code>studentName</code>)</label>
+                  <input id="fb-bind-name" type="text" maxlength="120" placeholder="Ex.: Tiago Carvalho">
                 </div>
                 <div class="form-field">
-                  <label for="fb-bind-name">Nome do aluno</label>
-                  <input id="fb-bind-name" type="text" maxlength="120" placeholder="Ex.: Tiago Carvalho">
+                  <label for="fb-bind-email">E-mail (<code>email</code>)</label>
+                  <input id="fb-bind-email" type="email" placeholder="aluno@exemplo.com">
                 </div>
               </div>
 
-              <div id="fb-bind-uid-wrap" class="form-field hidden">
+              <div id="fb-bind-uid-wrap" class="form-field">
                 <label for="fb-bind-uid">UID do usuário (Firebase Authentication) *</label>
                 <input id="fb-bind-uid" type="text" maxlength="128" placeholder="Ex.: xY7z9AbCdEfGhIjKlMnOpQrStUvW">
               </div>
 
               <div class="form-field">
-                <label>Cursos autorizados para este aluno *</label>
+                <label>Cursos autorizados (<code>allowedProfiles</code>) *</label>
                 <div id="fb-bind-profiles-list" class="student-profiles-checklist"></div>
+                <div class="fb-custom-tag-row">
+                  <input id="fb-bind-custom-profile" type="text" maxlength="64" placeholder="Adicionar ID de curso customizado (ex.: delegado-pf)">
+                  <button id="btn-fb-add-profile-tag" class="btn btn-secondary btn-xs" type="button">+ Adicionar tag</button>
+                </div>
               </div>
 
               <div class="form-grid-2">
                 <div class="form-field">
-                  <label for="fb-bind-default-profile">Curso padrão ao entrar</label>
+                  <label for="fb-bind-default-profile">Curso padrão (<code>defaultProfile</code>)</label>
                   <select id="fb-bind-default-profile"></select>
                 </div>
-                <div class="form-field" style="justify-content:flex-end;">
-                  <label class="checkbox-field" for="fb-bind-lock" style="margin-top:22px;">
+                <div class="form-field fb-bind-flags-col">
+                  <label class="checkbox-field" for="fb-bind-lock">
                     <input id="fb-bind-lock" type="checkbox" checked>
-                    <span>Bloquear seletor de cursos (isolamento estrito)</span>
+                    <span>Travar troca de curso (<code>lockProfile</code>)</span>
+                  </label>
+                  <label class="checkbox-field" for="fb-bind-active">
+                    <input id="fb-bind-active" type="checkbox" checked>
+                    <span>Acesso ativo (<code>active</code> — desmarque para revogar)</span>
                   </label>
                 </div>
               </div>
 
               <div class="fb-binding-actions">
-                <button id="btn-fb-save-binding" class="btn btn-primary btn-sm" type="submit">Salvar vínculo no Firestore</button>
+                <button id="btn-fb-reset-form" class="btn btn-ghost btn-sm" type="button">Limpar campos</button>
+                <button id="btn-fb-save-binding" class="btn btn-primary btn-sm" type="submit">Salvar perfil no Firestore</button>
               </div>
             </form>
 
             <div class="fb-bindings-list-wrap">
               <div class="fb-bindings-list-head">
-                <strong>Vínculos e convites cadastrados</strong>
+                <strong>Perfis e convites cadastrados no Firestore</strong>
                 <span id="fb-bindings-count" class="badge badge-neutral">0</span>
               </div>
               <div id="fb-bindings-list" class="fb-bindings-list">
-                <p class="field-hint">Clique em "Recarregar lista" para visualizar os vínculos salvos no Firestore.</p>
+                <p class="field-hint">Clique em "Recarregar lista" para visualizar e editar os perfis salvos no Firestore.</p>
               </div>
             </div>
           </div>
@@ -1889,6 +1905,83 @@
       <div class="modal-footer">
         <span class="field-hint">Firebase Auth + Cloud Firestore</span>
         <button class="btn btn-ghost" type="button" data-close-modal="modal-firebase-auth">Fechar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Exportar Cronograma (Dia, Semana, Mês e Ano) em Excel (.xlsx) e PDF (Impressão) -->
+  <div id="modal-schedule-export" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-sched-export-title">
+    <div class="modal-dialog modal-dialog-lg">
+      <div class="modal-header">
+        <div>
+          <h2 id="modal-sched-export-title">📅 Exportar Cronograma (Excel &amp; PDF)</h2>
+          <p class="modal-subtitle">Escolha o período (Dia, Semana, Mês ou Ano) e baixe em Excel (.xlsx) ou abra a visualização limpa para impressão/PDF.</p>
+        </div>
+        <button class="btn btn-ghost btn-icon modal-close" type="button" data-close-modal="modal-schedule-export" aria-label="Fechar">✕</button>
+      </div>
+
+      <div class="modal-body">
+        <div class="form-field">
+          <label>Período do cronograma</label>
+          <div class="chip-row sched-export-period-chips" id="sched-export-period-chips" role="radiogroup" aria-label="Período de exportação">
+            <button type="button" class="chip" data-sched-period="day">Dia</button>
+            <button type="button" class="chip is-active" data-sched-period="week">Semana</button>
+            <button type="button" class="chip" data-sched-period="month">Mês</button>
+            <button type="button" class="chip" data-sched-period="year">Ano</button>
+          </div>
+        </div>
+
+        <div class="form-grid-3">
+          <div class="form-field">
+            <label for="sched-export-date">Data de referência</label>
+            <input id="sched-export-date" type="date" required>
+          </div>
+          <div class="form-field">
+            <label for="sched-export-source">Fonte dos dados</label>
+            <select id="sched-export-source">
+              <option value="auto">Automático (prioriza Meu Cronograma)</option>
+              <option value="custom">Meu Cronograma Editável</option>
+              <option value="course">Plano de Estudos do Curso</option>
+            </select>
+          </div>
+          <div class="form-field">
+            <label for="sched-export-orientation">Orientação do PDF (Impressão)</label>
+            <select id="sched-export-orientation">
+              <option value="landscape">Paisagem (recomendado)</option>
+              <option value="portrait">Retrato</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="cycle-preview-bar goal-preview-grid" id="sched-export-summary-bar" style="margin-top:10px;">
+          <div>
+            <span class="preview-label">Período selecionado</span>
+            <strong id="sched-export-prev-period">—</strong>
+          </div>
+          <div>
+            <span class="preview-label">Sessões / Blocos</span>
+            <strong id="sched-export-prev-count">0</strong>
+          </div>
+          <div>
+            <span class="preview-label">Carga total</span>
+            <strong id="sched-export-prev-hours">0h</strong>
+          </div>
+          <div>
+            <span class="preview-label">Meta de questões</span>
+            <strong id="sched-export-prev-questions">0</strong>
+          </div>
+        </div>
+
+        <div id="sched-export-preview-wrap" class="sched-export-preview-wrap"></div>
+
+        <div class="modal-footer compare-modal-footer">
+          <span class="field-hint" id="sched-export-source-hint">Excel (.xlsx) gerado no navegador · Impressão limpa (@media print)</span>
+          <div class="modal-footer-right">
+            <button class="btn btn-ghost" type="button" data-close-modal="modal-schedule-export">Fechar</button>
+            <button id="btn-sched-export-pdf" class="btn btn-secondary" type="button">🖨 PDF (Impressão)</button>
+            <button id="btn-sched-export-xlsx" class="btn btn-primary" type="button">⬇ Baixar Excel (.xlsx)</button>
+          </div>
+        </div>
       </div>
     </div>
   </div>

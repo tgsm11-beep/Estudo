@@ -1,7 +1,9 @@
 import { formatInt } from './charts.js';
+import { isAuthorizedAdmin } from './firebase-auth.js';
 import { formatMinutesHM, normalizeText } from './parser.js';
 import { computePdfCheckProgress, findPdfCheckRecord } from './pdf-checklist.js';
 import { resolveItemMeta } from './priority.js';
+import { WEEKDAY_DEFS } from './schedule-export.js';
 
 function escapeHtml(str) {
   return String(str ?? '')
@@ -50,26 +52,395 @@ function matchSessionToRegistroItem(activityText, rawItems = []) {
   return null;
 }
 
+function computeWeeklyTotalsFromCustom(items = []) {
+  let weeklySessions = 0;
+  let weeklyMinutes = 0;
+  let weeklyQuestions = 0;
+  for (const it of items) {
+    const daysCount = Array.isArray(it.days) && it.days.length > 0 ? it.days.length : 1;
+    weeklySessions += daysCount;
+    weeklyMinutes += (Number(it.minutes) || 0) * daysCount;
+    weeklyQuestions += (Number(it.questionsGoal) || 0) * daysCount;
+  }
+  return {
+    weeklySessions,
+    weeklyMinutes,
+    weeklyHours: Math.round((weeklyMinutes / 60) * 10) / 10,
+    weeklyQuestions
+  };
+}
+
+function renderStudentEditableScheduleSection(state, structureMode) {
+  const items = Array.isArray(state.customScheduleItems) ? state.customScheduleItems : [];
+  const editingId = state.editingScheduleItemId || null;
+  const showForm = Boolean(state.showScheduleForm || editingId);
+  const editingItem = editingId ? items.find((it) => it.id === editingId) || null : null;
+  const isEnxuto = structureMode === 'enxuto';
+  const defaultMinutes = Number(window.ESTUDO_CONFIG?.studyGoal?.blockMinutes) || 60;
+  const isLockedCourse = Boolean(window.ESTUDO_CONFIG?.lockProfile && !isAuthorizedAdmin(state.firebaseUser, state.firebasePermission));
+  const subjects = state.analytics?.subjectsSummary || [];
+  const totals = computeWeeklyTotalsFromCustom(items);
+
+  const syncStatus = state.customScheduleSyncStatus || 'idle';
+  const syncBadgeHtml =
+    syncStatus === 'saving'
+      ? '<span class="badge badge-info">Salvando no Firestore…</span>'
+      : syncStatus === 'synced'
+        ? '<span class="badge badge-success">Salvo na nuvem · Firestore</span>'
+        : syncStatus === 'error'
+          ? '<span class="badge badge-warning">Salvo localmente (nuvem pendente)</span>'
+          : '<span class="badge badge-neutral">Editável · Firestore</span>';
+
+  const formDisciplina = editingItem?.disciplina || '';
+  const formTopico = editingItem?.topico || '';
+  const formBloco = editingItem?.bloco || (isEnxuto ? 'Único' : 'A');
+  const formDays = new Set(editingItem?.days || ['seg', 'qua', 'sex']);
+  const formMinutes = editingItem?.minutes || defaultMinutes;
+  const formQuestions = editingItem?.questionsGoal ?? 20;
+  const formPriority = editingItem?.priority || 'media';
+  const formNotes = editingItem?.notes || '';
+
+  const datalistHtml = subjects
+    .map((s) => `<option value="${escapeHtml(s.materia || s.sigla)}"></option>`)
+    .join('');
+
+  const listHtml =
+    items.length === 0
+      ? `
+        <div class="student-sched-empty">
+          <p>Você ainda não adicionou blocos no seu cronograma próprio deste curso.</p>
+          <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:8px;">
+            <button type="button" class="btn btn-primary btn-sm" id="btn-sched-add-first">+ Adicionar primeiro bloco</button>
+            ${
+              subjects.length > 0
+                ? '<button type="button" class="btn btn-secondary btn-sm" id="btn-sched-seed-empty">↻ Importar matérias do curso</button>'
+                : ''
+            }
+          </div>
+        </div>
+      `
+      : `
+        <div class="student-sched-list" role="list">
+          ${items
+            .map((item, idx) => {
+              const prioCode = item.priority === 'alta' ? 'P1' : item.priority === 'baixa' ? 'P3' : 'P2';
+              const blocoText = item.bloco === 'Único' ? 'Enxuto' : `Bloco ${item.bloco}`;
+              const daysHtml = (item.days || [])
+                .map((dk) => {
+                  const def = WEEKDAY_DEFS.find((d) => d.key === dk);
+                  return `<span class="student-sched-day-tag">${escapeHtml(def?.short || dk)}</span>`;
+                })
+                .join('');
+              return `
+                <article class="student-sched-row ${item.completed ? 'is-completed' : ''} ${editingId === item.id ? 'is-editing' : ''}" role="listitem">
+                  <div class="student-sched-row-left">
+                    <label class="student-sched-check-wrap" title="Marcar bloco como concluído">
+                      <input type="checkbox" data-sched-toggle="${escapeHtml(item.id)}" ${item.completed ? 'checked' : ''} aria-label="Concluir ${escapeHtml(item.disciplina)}">
+                    </label>
+                    <div class="student-sched-info">
+                      <div class="student-sched-title-line">
+                        <strong>${escapeHtml(item.disciplina)}</strong>
+                        <span class="badge ${item.bloco === 'Único' ? 'badge-success' : 'badge-info'}">${escapeHtml(blocoText)}</span>
+                        <span class="prio-pill is-${prioCode.toLowerCase()}">${prioCode}</span>
+                      </div>
+                      ${item.topico ? `<div class="student-sched-topic">${escapeHtml(item.topico)}</div>` : ''}
+                      <div class="student-sched-meta">
+                        <div class="student-sched-days-group">${daysHtml}</div>
+                        <span>⏱ ${formatMinutesHM(item.minutes)} (${item.minutes} min)</span>
+                        ${item.questionsGoal > 0 ? `<span>🎯 ${item.questionsGoal} q/sessão</span>` : ''}
+                        ${item.notes ? `<span class="student-sched-notes">📝 ${escapeHtml(item.notes)}</span>` : ''}
+                      </div>
+                    </div>
+                  </div>
+                  <div class="student-sched-row-actions">
+                    <button type="button" class="btn btn-ghost btn-xs" data-sched-move-up="${escapeHtml(item.id)}" ${idx === 0 ? 'disabled' : ''} title="Mover para cima" aria-label="Mover para cima">↑</button>
+                    <button type="button" class="btn btn-ghost btn-xs" data-sched-move-down="${escapeHtml(item.id)}" ${idx === items.length - 1 ? 'disabled' : ''} title="Mover para baixo" aria-label="Mover para baixo">↓</button>
+                    <button type="button" class="btn btn-secondary btn-xs" data-sched-edit="${escapeHtml(item.id)}">Editar</button>
+                    <button type="button" class="btn btn-danger-ghost btn-xs" data-sched-delete="${escapeHtml(item.id)}">Excluir</button>
+                  </div>
+                </article>
+              `;
+            })
+            .join('')}
+        </div>
+      `;
+
+  return `
+    <section class="card student-sched-card" id="student-editable-schedule">
+      <div class="student-sched-head">
+        <div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <h3 class="card-title" style="margin:0;">Meu Cronograma Editável</h3>
+            ${syncBadgeHtml}
+            ${isLockedCourse ? '<span class="badge badge-warning" title="Curso fixo pelo mentor; edição do cronograma interno liberada">🔒 Curso fixo · Edição interna liberada</span>' : ''}
+          </div>
+          <p class="card-caption" style="margin-top:4px;">
+            Crie, edite, reordene e remova seus blocos de estudo deste curso. Tudo é salvo automaticamente na sua conta (<code>student_schedules</code>).
+          </p>
+        </div>
+        <div class="student-sched-head-actions">
+          <button type="button" class="btn btn-primary btn-sm" id="btn-sched-toggle-form">
+            ${showForm && !editingId ? 'Fechar formulário' : '+ Novo Bloco'}
+          </button>
+          ${
+            subjects.length > 0
+              ? '<button type="button" class="btn btn-secondary btn-sm" id="btn-sched-seed-course" title="Preencher rapidamente com as matérias do curso ativo">↻ Importar matérias</button>'
+              : ''
+          }
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-sched-export-inline">
+            ⬇ Excel / PDF
+          </button>
+        </div>
+      </div>
+
+      ${
+        items.length > 0
+          ? `
+            <div class="student-sched-stats">
+              <span><strong>${items.length}</strong> bloco${items.length === 1 ? '' : 's'} configurado${items.length === 1 ? '' : 's'}</span>
+              <span>·</span>
+              <span><strong>${totals.weeklySessions}</strong> sessões/semana</span>
+              <span>·</span>
+              <span><strong>${formatMinutesHM(totals.weeklyMinutes)}</strong> (${totals.weeklyHours.toFixed(1).replace('.', ',')}h/sem)</span>
+              <span>·</span>
+              <span><strong>${formatInt(totals.weeklyQuestions)}</strong> questões/semana</span>
+            </div>
+          `
+          : ''
+      }
+
+      <form id="form-student-sched-item" class="student-sched-form ${showForm ? '' : 'hidden'}">
+        <div class="student-sched-form-title">
+          <strong>${editingItem ? `Editando: ${escapeHtml(editingItem.disciplina)}` : 'Adicionar novo bloco ao meu cronograma'}</strong>
+          ${editingItem ? '<button type="button" class="btn btn-ghost btn-xs" id="btn-sched-cancel-edit">Cancelar edição</button>' : ''}
+        </div>
+        <datalist id="sched-subjects-datalist">${datalistHtml}</datalist>
+
+        <div class="form-grid-3">
+          <div class="form-field">
+            <label for="sched-item-disciplina">Disciplina *</label>
+            <input id="sched-item-disciplina" type="text" list="sched-subjects-datalist" maxlength="120" required placeholder="Ex.: Direito Penal" value="${escapeHtml(formDisciplina)}">
+          </div>
+          <div class="form-field">
+            <label for="sched-item-bloco">Bloco</label>
+            <select id="sched-item-bloco">
+              <option value="Único" ${formBloco === 'Único' ? 'selected' : ''}>Enxuto (Bloco Único)</option>
+              <option value="A" ${formBloco === 'A' ? 'selected' : ''}>Bloco A — Núcleo / Lei Seca</option>
+              <option value="B" ${formBloco === 'B' ? 'selected' : ''}>Bloco B — Jurisprudência / Doutrina</option>
+              <option value="C" ${formBloco === 'C' ? 'selected' : ''}>Bloco C — Revisão / Questões Mistas</option>
+            </select>
+          </div>
+          <div class="form-field">
+            <label for="sched-item-priority">Prioridade</label>
+            <select id="sched-item-priority">
+              <option value="alta" ${formPriority === 'alta' ? 'selected' : ''}>P1 · Alta incidência</option>
+              <option value="media" ${formPriority === 'media' ? 'selected' : ''}>P2 · Média incidência</option>
+              <option value="baixa" ${formPriority === 'baixa' ? 'selected' : ''}>P3 · Baixa incidência</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-grid-3" style="margin-top:8px;">
+          <div class="form-field">
+            <label for="sched-item-topico">Tópico / Conteúdo (opcional)</label>
+            <input id="sched-item-topico" type="text" maxlength="220" placeholder="Ex.: Teoria do Crime / Inquérito Policial" value="${escapeHtml(formTopico)}">
+          </div>
+          <div class="form-field">
+            <label for="sched-item-minutes">Duração por sessão (min) *</label>
+            <input id="sched-item-minutes" type="number" min="5" max="600" step="5" required value="${escapeHtml(String(formMinutes))}">
+            <div class="hours-quick-chips" style="margin-top:4px;">
+              <button type="button" class="chip chip-sm" data-sched-min-preset="45">45m</button>
+              <button type="button" class="chip chip-sm" data-sched-min-preset="60">1h</button>
+              <button type="button" class="chip chip-sm" data-sched-min-preset="75">1h15</button>
+              <button type="button" class="chip chip-sm" data-sched-min-preset="90">1h30</button>
+              <button type="button" class="chip chip-sm" data-sched-min-preset="120">2h</button>
+            </div>
+          </div>
+          <div class="form-field">
+            <label for="sched-item-questions">Meta de questões / sessão</label>
+            <input id="sched-item-questions" type="number" min="0" max="1000" step="1" value="${escapeHtml(String(formQuestions))}">
+          </div>
+        </div>
+
+        <div class="form-field" style="margin-top:8px;">
+          <label>Dias da semana *</label>
+          <div class="student-sched-days-picker" id="sched-days-picker">
+            ${WEEKDAY_DEFS.map(
+              (d) => `
+                <label class="student-profile-chip student-sched-day-chip">
+                  <input type="checkbox" name="sched-day" value="${d.key}" ${formDays.has(d.key) ? 'checked' : ''}>
+                  <span>${d.short}</span>
+                </label>
+              `
+            ).join('')}
+          </div>
+        </div>
+
+        <div class="form-field" style="margin-top:8px;">
+          <label for="sched-item-notes">Observação (opcional)</label>
+          <input id="sched-item-notes" type="text" maxlength="300" placeholder="Ex.: Alternar leitura seca + 20 questões comentadas" value="${escapeHtml(formNotes)}">
+        </div>
+
+        <div class="student-sched-form-actions">
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-sched-form-close">Cancelar</button>
+          <button type="submit" class="btn btn-primary btn-sm" id="btn-sched-form-save">
+            ${editingItem ? 'Salvar alterações' : 'Adicionar bloco'}
+          </button>
+        </div>
+      </form>
+
+      ${listHtml}
+    </section>
+  `;
+}
+
+function bindStudentEditableScheduleEvents(container, state, actions) {
+  const openAddForm = () => {
+    state.editingScheduleItemId = null;
+    state.showScheduleForm = !state.showScheduleForm;
+    renderPlano(container, state, actions);
+    if (state.showScheduleForm) {
+      setTimeout(() => container.querySelector('#sched-item-disciplina')?.focus(), 40);
+    }
+  };
+
+  container.querySelector('#btn-sched-toggle-form')?.addEventListener('click', openAddForm);
+  container.querySelector('#btn-sched-add-first')?.addEventListener('click', () => {
+    state.editingScheduleItemId = null;
+    state.showScheduleForm = true;
+    renderPlano(container, state, actions);
+    setTimeout(() => container.querySelector('#sched-item-disciplina')?.focus(), 40);
+  });
+
+  const cancelForm = () => {
+    state.editingScheduleItemId = null;
+    state.showScheduleForm = false;
+    renderPlano(container, state, actions);
+  };
+  container.querySelector('#btn-sched-cancel-edit')?.addEventListener('click', cancelForm);
+  container.querySelector('#btn-sched-form-close')?.addEventListener('click', cancelForm);
+
+  container.querySelector('#btn-sched-seed-course')?.addEventListener('click', () => {
+    actions.seedScheduleFromCourse();
+  });
+  container.querySelector('#btn-sched-seed-empty')?.addEventListener('click', () => {
+    actions.seedScheduleFromCourse();
+  });
+  container.querySelector('#btn-sched-export-inline')?.addEventListener('click', () => {
+    actions.openScheduleExportModal();
+  });
+
+  container.querySelectorAll('[data-sched-min-preset]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const inp = container.querySelector('#sched-item-minutes');
+      if (inp) inp.value = btn.dataset.schedMinPreset;
+    });
+  });
+
+  container.querySelector('#form-student-sched-item')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const disciplina = (container.querySelector('#sched-item-disciplina')?.value || '').trim();
+    const topico = (container.querySelector('#sched-item-topico')?.value || '').trim();
+    const bloco = container.querySelector('#sched-item-bloco')?.value || 'Único';
+    const priority = container.querySelector('#sched-item-priority')?.value || 'media';
+    const minutes = Number(container.querySelector('#sched-item-minutes')?.value) || 60;
+    const questionsGoal = Number(container.querySelector('#sched-item-questions')?.value) || 0;
+    const notes = (container.querySelector('#sched-item-notes')?.value || '').trim();
+    const days = Array.from(container.querySelectorAll('#sched-days-picker input[type="checkbox"]:checked'))
+      .map((el) => el.value)
+      .filter(Boolean);
+
+    if (!disciplina) {
+      actions.toast('Informe o nome da disciplina.', 'warning');
+      return;
+    }
+    if (days.length === 0) {
+      actions.toast('Selecione ao menos um dia da semana.', 'warning');
+      return;
+    }
+
+    const payload = { disciplina, topico, bloco, priority, minutes, questionsGoal, days, notes };
+    const editingId = state.editingScheduleItemId;
+    state.editingScheduleItemId = null;
+    state.showScheduleForm = false;
+
+    if (editingId) {
+      await actions.updateScheduleItem(editingId, payload);
+    } else {
+      await actions.addScheduleItem(payload);
+    }
+  });
+
+  container.querySelectorAll('[data-sched-toggle]').forEach((chk) => {
+    chk.addEventListener('change', () => {
+      actions.toggleScheduleItemCompleted(chk.dataset.schedToggle, chk.checked);
+    });
+  });
+
+  container.querySelectorAll('[data-sched-move-up]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      actions.moveScheduleItem(btn.dataset.schedMoveUp, -1);
+    });
+  });
+
+  container.querySelectorAll('[data-sched-move-down]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      actions.moveScheduleItem(btn.dataset.schedMoveDown, 1);
+    });
+  });
+
+  container.querySelectorAll('[data-sched-edit]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.editingScheduleItemId = btn.dataset.schedEdit;
+      state.showScheduleForm = true;
+      renderPlano(container, state, actions);
+      setTimeout(() => container.querySelector('#sched-item-disciplina')?.focus(), 40);
+    });
+  });
+
+  container.querySelectorAll('[data-sched-delete]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (state.editingScheduleItemId === btn.dataset.schedDelete) {
+        state.editingScheduleItemId = null;
+        state.showScheduleForm = false;
+      }
+      actions.deleteScheduleItem(btn.dataset.schedDelete);
+    });
+  });
+}
+
 export function renderPlano(container, state, actions) {
   const weeks = state.weeks || [];
   const { planSummary } = state.analytics;
   const activeGoal = state.goal?.goal || null;
   const structureMode = state.analytics?.structureMode || activeGoal?.structureMode || 'completo';
   const isEnxuto = structureMode === 'enxuto';
+  const isAdmin = isAuthorizedAdmin(state.firebaseUser, state.firebasePermission);
   const rawItems = state.analytics?.rawEnrichedItems || [];
   const pdfMap = state.pdfChecklist || {};
+  const editableSectionHtml = renderStudentEditableScheduleSection(state, structureMode);
 
   if (weeks.length === 0) {
     container.innerHTML = `
-      <div class="empty-state">
-        <h3>Plano de Estudos ainda não configurado</h3>
-        <p>Este perfil ainda não possui abas de Plano de Estudos. Você pode ajustar sua meta de semanas ou criar um cronograma do zero a partir do edital em PDF.</p>
+      ${editableSectionHtml}
+      <div class="empty-state" style="margin-top:16px;">
+        <h3>Plano semanal automático ainda não configurado</h3>
+        <p>Você pode editar seus blocos acima, exportar em Excel/PDF ou ajustar sua meta de semanas.</p>
         <div style="margin-top:14px;display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-open-sched-export-empty">⬇ Exportar (Excel / PDF)</button>
           <button type="button" class="btn btn-secondary btn-sm" id="btn-open-ai-plano-empty">✨ IA Cronograma</button>
           <button type="button" class="btn btn-secondary btn-sm" id="btn-open-goal-plano-empty">Ajustar meta</button>
-          <button type="button" class="btn btn-primary btn-sm" id="btn-open-wizard-plano-empty">+ Criar Cronograma do Zero</button>
+          ${
+            isAdmin
+              ? '<button type="button" class="btn btn-primary btn-sm admin-only-sheet" id="btn-open-wizard-plano-empty">+ Criar Cronograma do Zero</button>'
+              : ''
+          }
         </div>
       </div>`;
+    bindStudentEditableScheduleEvents(container, state, actions);
+    container.querySelector('#btn-open-sched-export-empty')?.addEventListener('click', () => {
+      actions.openScheduleExportModal();
+    });
     container.querySelector('#btn-open-ai-plano-empty')?.addEventListener('click', () => {
       actions.openAiScheduleModal();
     });
@@ -308,7 +679,7 @@ export function renderPlano(container, state, actions) {
       <div>
         <h2>Plano de Estudos (${weeks.length} Semana${weeks.length === 1 ? '' : 's'})</h2>
         <p class="section-subtitle">
-          ${escapeHtml(goalSummaryText)} Clique em qualquer sessão para atualizar atividade, tempo ou marcar check.
+          ${escapeHtml(goalSummaryText)} Personalize seu cronograma abaixo ou exporte em Excel (.xlsx) e PDF.
         </p>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
@@ -316,6 +687,9 @@ export function renderPlano(container, state, actions) {
           <button type="button" class="sort-toggle-btn ${sortMode === 'weighted' ? 'is-active' : ''}" data-set-sort-mode="weighted">Maior incidência</button>
           <button type="button" class="sort-toggle-btn ${sortMode !== 'weighted' ? 'is-active' : ''}" data-set-sort-mode="edital">Ordem do edital</button>
         </div>
+        <button type="button" class="btn btn-primary btn-sm" id="btn-open-schedule-export">
+          ⬇ Exportar Cronograma (Excel / PDF)
+        </button>
         <button type="button" class="btn btn-secondary btn-sm" id="btn-open-compare-plano">
           ⇄ Comparar Editais
         </button>
@@ -325,11 +699,17 @@ export function renderPlano(container, state, actions) {
         <button type="button" class="btn btn-secondary btn-sm" id="btn-open-goal-plano">
           Ajustar meta
         </button>
-        <button type="button" class="btn btn-primary btn-sm" id="btn-open-wizard-plano">
-          + Criar Cronograma do Zero
-        </button>
+        ${
+          isAdmin
+            ? `<button type="button" class="btn btn-secondary btn-sm admin-only-sheet" id="btn-open-wizard-plano">
+                + Criar Cronograma do Zero
+              </button>`
+            : ''
+        }
       </div>
     </div>
+
+    ${editableSectionHtml}
 
     ${
       newFocus?.active
@@ -390,6 +770,12 @@ export function renderPlano(container, state, actions) {
 
     <div class="plan-week-grid">${daysGridHtml}</div>
   `;
+
+  bindStudentEditableScheduleEvents(container, state, actions);
+
+  container.querySelector('#btn-open-schedule-export')?.addEventListener('click', () => {
+    actions.openScheduleExportModal();
+  });
 
   container.querySelectorAll('[data-set-sort-mode]').forEach((btn) => {
     btn.addEventListener('click', () => {

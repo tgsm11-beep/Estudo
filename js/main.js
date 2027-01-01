@@ -17,15 +17,20 @@ import {
   isAuthorizedAdmin,
   listAllPermissionBindings,
   loadProfileCloudState,
+  loadStudentSchedule,
   mapFirebaseAuthError,
+  normalizeScheduleItem,
+  normalizeScheduleItemsList,
   observeFirebaseAuth,
   saveStudentPermissionBinding,
+  saveStudentScheduleProfile,
   sendPasswordReset,
   signInWithEmail,
   signInWithGoogle,
   signOutFirebase,
   signUpWithEmail,
-  syncProfileCloudState
+  syncProfileCloudState,
+  togglePermissionBindingActive
 } from './firebase-auth.js';
 import { setupModals } from './modals.js';
 import { setupPomodoroUI } from './pomodoro-ui.js';
@@ -71,6 +76,7 @@ import {
   fetchRemoteSyllabusMeta,
   isBuiltinProfile,
   isSyllabusNotFoundError,
+  loadCustomScheduleLocal,
   loadEmailPrefs,
   loadExtendedPlanSessions,
   loadHoursLogLocal,
@@ -91,6 +97,7 @@ import {
   repairRemoteSheetHealth,
   resetStudyGoal,
   saveCustomProfile,
+  saveCustomScheduleLocal,
   saveEmailPrefs,
   saveExtendedPlanSession,
   saveHoursLogLocal,
@@ -158,7 +165,11 @@ const state = {
   baseWeeks: [],
   weeks: [],
   analytics: null,
-  goal: null
+  goal: null,
+  customScheduleItems: [],
+  customScheduleSyncStatus: 'idle',
+  showScheduleForm: false,
+  editingScheduleItemId: null
 };
 
 let modals = null;
@@ -215,6 +226,14 @@ function applyTheme(theme) {
 
 function isCurrentUserAdmin() {
   return isAuthorizedAdmin(state.firebaseUser, state.firebasePermission);
+}
+
+/**
+ * Apenas o Admin autorizado pode realizar chamadas diretas de leitura/escrita em Google Sheets / Apps Script.
+ * Alunos persistem suas edições exclusivamente no Cloud Firestore (student_schedules e student_state) + backup local.
+ */
+function canUseSheetsRemote() {
+  return Boolean(isCurrentUserAdmin() && (state.writeConfiguredServer || state.settings?.appsScriptUrl));
 }
 
 function renderProfileSelector() {
@@ -294,6 +313,33 @@ function updateAuthHeaderButton() {
   }
 }
 
+async function hydrateStudentSchedule(uid, profileId) {
+  if (!uid || !profileId) return;
+  const localItems = normalizeScheduleItemsList(loadCustomScheduleLocal(uid, profileId));
+  state.customScheduleItems = localItems;
+  state.customScheduleSyncStatus = localItems.length > 0 ? 'idle' : 'idle';
+  if (state.activeTab === 'plano' && state.analytics) {
+    renderActiveView();
+  }
+
+  try {
+    const doc = await loadStudentSchedule(uid);
+    if (doc?.profiles?.[profileId]?.items && Array.isArray(doc.profiles[profileId].items)) {
+      const cloudItems = normalizeScheduleItemsList(doc.profiles[profileId].items);
+      state.customScheduleItems = saveCustomScheduleLocal(uid, profileId, cloudItems);
+      state.customScheduleSyncStatus = 'synced';
+      if (state.activeTab === 'plano' && state.analytics) {
+        renderActiveView();
+      }
+    } else if (localItems.length > 0) {
+      state.customScheduleSyncStatus = 'idle';
+    }
+  } catch {
+    // Mantém backup local silenciosamente se offline ou antes de publicar regras de student_schedules
+    state.customScheduleSyncStatus = localItems.length > 0 ? 'error' : 'idle';
+  }
+}
+
 async function hydrateCloudProfileState(uid, profileId) {
   if (!uid || !profileId) return;
   try {
@@ -322,6 +368,18 @@ async function hydrateCloudProfileState(uid, profileId) {
       state.sortMode = cloud.sortMode;
       config.sortMode = cloud.sortMode;
       saveSortModeLocal(cloud.sortMode, profileId);
+      changed = true;
+    }
+
+    if (Array.isArray(cloud.hoursLog) && cloud.hoursLog.length > 0) {
+      const mergedHours = mergeHoursLogEntries(cloud.hoursLog, state.hoursLog);
+      state.hoursLog = saveHoursLogLocal(mergedHours, profileId);
+      changed = true;
+    }
+
+    if (cloud.pdfChecklist && typeof cloud.pdfChecklist === 'object' && !Array.isArray(cloud.pdfChecklist)) {
+      const mergedPdf = { ...(state.pdfChecklist || {}), ...cloud.pdfChecklist };
+      state.pdfChecklist = savePdfChecklistLocal(mergedPdf, profileId);
       changed = true;
     }
 
@@ -360,8 +418,17 @@ function applyHeaderBrand() {
     : 'Estudo - Aprovação | Área do Aluno · Cronograma e Questões por Ciclo';
 
   const sheetLink = document.getElementById('footer-sheet-link');
-  if (sheetLink && config.spreadsheetId) {
-    sheetLink.href = `https://docs.google.com/spreadsheets/d/${config.spreadsheetId}/edit`;
+  const footerLinksWrap = sheetLink?.closest('.footer-links');
+  const isAdmin = isCurrentUserAdmin();
+  if (sheetLink) {
+    if (isAdmin && config.spreadsheetId) {
+      sheetLink.href = `https://docs.google.com/spreadsheets/d/${config.spreadsheetId}/edit`;
+      footerLinksWrap?.classList.remove('hidden');
+    } else {
+      // Alunos nunca recebem URL nem botão para abrir planilha do Google Sheets
+      sheetLink.removeAttribute('href');
+      footerLinksWrap?.classList.add('hidden');
+    }
   }
 }
 
@@ -416,6 +483,10 @@ function resetLoadedDashboardState() {
   state.goal = null;
   state.hoursSummary = null;
   state.selectedWeekNum = null;
+  state.customScheduleItems = [];
+  state.customScheduleSyncStatus = 'idle';
+  state.showScheduleForm = false;
+  state.editingScheduleItemId = null;
   state.collapsedSubjects.clear();
   state.expandedGoalWeeks.clear();
   for (const v of VALID_TABS) {
@@ -517,6 +588,7 @@ function syncAuthGateUI() {
   const isAdmin = isCurrentUserAdmin();
   document.body.classList.toggle('role-student', isUnlocked && !isAdmin);
   document.body.classList.toggle('role-admin', isUnlocked && isAdmin);
+  applyHeaderBrand();
 
   if (isUnlocked) return;
 
@@ -865,12 +937,13 @@ async function applyFirebasePermissionSession(user, permResult, { interactive = 
   syncAuthGateUI();
   modals?.refreshFirebaseAuthModal();
 
-  // Só carrega dados da planilha agora que a autenticação e permissão ativa foram confirmadas
+  // Só carrega dados do curso agora que a autenticação e permissão ativa foram confirmadas
   if (state.dataLoadedProfileId !== config.id) {
     state.dataLoadedProfileId = config.id;
     loadData({ silent: false });
   }
   hydrateCloudProfileState(user.uid, config.id);
+  hydrateStudentSchedule(user.uid, config.id);
 
   if (interactive) {
     toast(
@@ -1031,8 +1104,13 @@ function updateHeaderIndicators() {
 
   pill.classList.remove('is-live', 'is-pending', 'is-error');
 
-  const canRemoteWrite = Boolean(state.writeConfiguredServer || state.settings.appsScriptUrl);
-  if (pendingCount > 0) {
+  const isAdmin = isCurrentUserAdmin();
+  const canRemoteWrite = canUseSheetsRemote();
+  if (!isAdmin) {
+    pill.classList.add('is-live');
+    label.textContent = 'Nuvem sincronizada (Firestore)';
+    btnSync.classList.add('hidden');
+  } else if (pendingCount > 0) {
     pill.classList.add('is-pending');
     label.textContent = `${pendingCount} pendente${pendingCount === 1 ? '' : 's'} local`;
     btnSync.classList.remove('hidden');
@@ -1104,7 +1182,7 @@ function renderActiveView() {
 }
 
 async function loadData({ silent = false } = {}) {
-  // Bloqueio estrito de dados: nunca busca planilhas/CSV enquanto o Auth Gate estiver ativo
+  // Bloqueio estrito de dados: nunca busca dados do curso enquanto o Auth Gate estiver ativo
   if (state.authGateState !== 'unlocked') {
     return;
   }
@@ -1133,12 +1211,17 @@ async function loadData({ silent = false } = {}) {
     document.querySelectorAll('.tab-view').forEach((v) => v.classList.add('hidden'));
   }
 
+  const isAdmin = isCurrentUserAdmin();
+
   try {
-    const res = await fetchAllSheetTabs(config);
+    const res = await fetchAllSheetTabs(config, {
+      allowDirectFallback: isAdmin,
+      hideSpreadsheetIdForBuiltin: !isAdmin
+    });
     state.rawTabs = res.tabs;
     state.fetchedAt = res.fetchedAt;
-    state.writeConfiguredServer = res.writeConfiguredServer;
-    state.writeModeServer = res.writeModeServer;
+    state.writeConfiguredServer = isAdmin ? res.writeConfiguredServer : false;
+    state.writeModeServer = isAdmin ? res.writeModeServer : 'firestore';
 
     state.inicio = parseInicio(res.tabs.inicio || '');
     state.baseRegistro = parseRegistro(res.tabs.registro || '', config);
@@ -1148,22 +1231,24 @@ async function loadData({ silent = false } = {}) {
     loadingEl.classList.add('hidden');
     errorEl.classList.add('hidden');
     recomputeAndRender();
-    loadRemoteHoursLog();
-    loadRemotePdfChecklist();
-    loadRemoteSyllabusMeta();
+    if (isAdmin) {
+      loadRemoteHoursLog();
+      loadRemotePdfChecklist();
+      loadRemoteSyllabusMeta();
+    }
 
     if (silent) {
-      toast('Dados atualizados da planilha!', 'success');
+      toast(isAdmin ? 'Dados atualizados da planilha!' : 'Dados do curso atualizados!', 'success');
     }
   } catch (err) {
-    if (err && typeof err.writeConfiguredServer === 'boolean') {
+    if (isAdmin && err && typeof err.writeConfiguredServer === 'boolean') {
       state.writeConfiguredServer = err.writeConfiguredServer;
       state.writeModeServer = err.writeModeServer || state.writeModeServer;
     }
     loadingEl.classList.add('hidden');
     errorEl.classList.remove('hidden');
     document.getElementById('error-message').textContent =
-      err instanceof Error ? err.message : 'Erro desconhecido ao consultar a planilha.';
+      err instanceof Error ? err.message : 'Erro desconhecido ao carregar os dados do curso.';
     const pill = document.getElementById('sync-status-pill');
     pill.classList.add('is-error');
     document.getElementById('sync-status-label').textContent = 'Erro de conexão';
@@ -1171,8 +1256,7 @@ async function loadData({ silent = false } = {}) {
 }
 
 async function loadRemoteHoursLog() {
-  const canRemote = Boolean(state.writeConfiguredServer || state.settings?.appsScriptUrl);
-  if (!canRemote) return;
+  if (!canUseSheetsRemote()) return;
   try {
     const remoteEntries = await fetchRemoteHoursLog(config, state.settings);
     const merged = mergeHoursLogEntries(remoteEntries, state.hoursLog);
@@ -1183,13 +1267,12 @@ async function loadRemoteHoursLog() {
       renderActiveView();
     }
   } catch {
-    // Mantém silenciosamente o espelho local (ex.: Apps Script ainda na v3 ou offline)
+    // Mantém silenciosamente o espelho local
   }
 }
 
 async function loadRemotePdfChecklist() {
-  const canRemote = Boolean(state.writeConfiguredServer || state.settings?.appsScriptUrl);
-  if (!canRemote) return;
+  if (!canUseSheetsRemote()) return;
   try {
     const remoteEntries = await fetchRemotePdfChecklist(config, state.settings);
     const merged = mergePdfChecklistMaps(remoteEntries, state.pdfChecklist);
@@ -1199,13 +1282,12 @@ async function loadRemotePdfChecklist() {
       renderActiveView();
     }
   } catch {
-    // Mantém silenciosamente o espelho local (ex.: Apps Script ainda anterior à v8 ou offline)
+    // Mantém silenciosamente o espelho local
   }
 }
 
 async function loadRemoteSyllabusMeta() {
-  const canRemote = Boolean(state.writeConfiguredServer || state.settings?.appsScriptUrl);
-  if (!canRemote) return;
+  if (!canUseSheetsRemote()) return;
   try {
     const remoteEntries = await fetchRemoteSyllabusMeta(config, state.settings);
     const merged = mergePriorityMetaMaps(remoteEntries, state.priorityMeta);
@@ -1214,7 +1296,7 @@ async function loadRemoteSyllabusMeta() {
     state.priorityRemoteSynced = true;
     recomputeAndRender();
   } catch {
-    // Mantém silenciosamente o espelho local (ex.: Apps Script ainda anterior à v10 ou offline)
+    // Mantém silenciosamente o espelho local
   }
 }
 
@@ -1277,17 +1359,27 @@ const actions = {
   },
 
   async saveHoursEntry(draft) {
+    const isAdmin = isCurrentUserAdmin();
+    const canRemote = canUseSheetsRemote();
     const entry = normalizeHoursLogEntry({
       ...draft,
       criadoEm: new Date().toISOString(),
-      pendingSync: true
+      pendingSync: isAdmin
     });
 
     // Aplica imediatamente no espelho local (funciona mesmo offline)
     state.hoursLog = saveHoursLogLocal([entry, ...state.hoursLog], config.id);
+    pushCloudProfileState({ hoursLog: state.hoursLog });
     recomputeAndRender();
 
-    const canRemote = Boolean(state.writeConfiguredServer || state.settings?.appsScriptUrl);
+    if (!isAdmin) {
+      toast(
+        `${entry.minutos} min (${entry.horas.toFixed(2).replace('.', ',')}h) salvos na sua conta!`,
+        'success'
+      );
+      return;
+    }
+
     if (!canRemote) {
       toast(
         `${entry.minutos} min (${entry.horas.toFixed(2).replace('.', ',')}h) salvos localmente! Conecte o Apps Script para gravar na aba "Log de Horas".`,
@@ -1325,9 +1417,10 @@ const actions = {
       state.hoursLog.filter((e) => e.criadoEm !== criadoEm),
       config.id
     );
+    pushCloudProfileState({ hoursLog: state.hoursLog });
     recomputeAndRender();
 
-    const canRemote = Boolean(state.writeConfiguredServer || state.settings?.appsScriptUrl);
+    const canRemote = canUseSheetsRemote();
     if (target.pendingSync || !canRemote) {
       toast('Lançamento de horas removido.', 'default');
       return;
@@ -1352,10 +1445,15 @@ const actions = {
     const pending = state.hoursLog.filter((e) => e.pendingSync);
     if (pending.length === 0) return;
 
-    const canRemote = Boolean(state.writeConfiguredServer || state.settings?.appsScriptUrl);
+    const canRemote = canUseSheetsRemote();
     if (!canRemote) {
-      modals.openSettingsModal();
-      toast('Configure o Apps Script em "⚙ Sincronização" para enviar as horas pendentes.', 'warning');
+      if (isCurrentUserAdmin()) {
+        modals.openSettingsModal();
+        toast('Configure o Apps Script em "⚙ Sincronização" para enviar as horas pendentes.', 'warning');
+      } else {
+        pushCloudProfileState({ hoursLog: state.hoursLog });
+        toast('Horas sincronizadas na nuvem (Firestore).', 'success');
+      }
       return;
     }
 
@@ -1400,11 +1498,16 @@ const actions = {
       structureMode: activeStructureMode,
       ...(payload || {})
     };
-    const canRemote = Boolean(state.writeConfiguredServer || state.settings?.appsScriptUrl);
+    const canRemote = canUseSheetsRemote();
     if (!canRemote) {
       state.pendingSyllabusOps = enqueuePendingSyllabusOp({ action, payload: enrichedPayload, label }, config.id);
       recomputeAndRender();
-      toast('Alteração salva localmente! Conecte o Apps Script para sincronizar com a planilha.', 'warning');
+      toast(
+        isCurrentUserAdmin()
+          ? 'Alteração salva localmente! Conecte o Apps Script para sincronizar com a planilha.'
+          : 'Alteração aplicada no seu painel!',
+        isCurrentUserAdmin() ? 'warning' : 'success'
+      );
       return { ok: true, syncedRemote: false };
     }
 
@@ -1507,10 +1610,12 @@ const actions = {
     const ops = [...(state.pendingSyllabusOps || [])];
     if (ops.length === 0) return;
 
-    const canRemote = Boolean(state.writeConfiguredServer || state.settings?.appsScriptUrl);
+    const canRemote = canUseSheetsRemote();
     if (!canRemote) {
-      modals.openSettingsModal();
-      toast('Configure o Apps Script em "⚙ Sincronização" para enviar as alterações do edital.', 'warning');
+      if (isCurrentUserAdmin()) {
+        modals.openSettingsModal();
+        toast('Configure o Apps Script em "⚙ Sincronização" para enviar as alterações do edital.', 'warning');
+      }
       return;
     }
 
@@ -1570,12 +1675,16 @@ const actions = {
     recomputeAndRender();
     modals?.refreshSyllabusModal();
     toast(
-      `${count} alteração(ões) local(is) do edital descartada(s). Exibindo o estado real da planilha.`,
+      `${count} alteração(ões) local(is) do edital descartada(s).`,
       'info'
     );
   },
 
   openCreatePlanModal() {
+    if (!isCurrentUserAdmin()) {
+      toast('Criação de planilhas externas é restrita ao administrador autorizado.', 'warning');
+      return;
+    }
     modals.openCreatePlanModal();
   },
 
@@ -1589,10 +1698,11 @@ const actions = {
   },
 
   async applyEmailSchedule(draft) {
+    if (!isCurrentUserAdmin()) return;
     state.emailPrefs = saveEmailPrefs({ ...draft, syncedRemote: false }, config.id);
     renderActiveView();
 
-    const canRemote = Boolean(state.writeConfiguredServer || state.settings.appsScriptUrl);
+    const canRemote = canUseSheetsRemote();
     if (!canRemote) {
       toast('Preferências salvas localmente. Conecte o Apps Script em "⚙ Sincronização" para ativar o agendamento.', 'warning');
       return;
@@ -1616,8 +1726,9 @@ const actions = {
   },
 
   async sendEmailNow(draft) {
+    if (!isCurrentUserAdmin()) return;
     state.emailPrefs = saveEmailPrefs(draft, config.id);
-    const canRemote = Boolean(state.writeConfiguredServer || state.settings.appsScriptUrl);
+    const canRemote = canUseSheetsRemote();
     if (!canRemote) {
       modals.openSettingsModal();
       toast('Conecte o Apps Script em "⚙ Sincronização" para enviar relatórios por e-mail.', 'warning');
@@ -1640,7 +1751,11 @@ const actions = {
   },
 
   async createNewStudySheet(spec) {
-    const canRemote = Boolean(state.writeConfiguredServer || state.settings.appsScriptUrl);
+    if (!isCurrentUserAdmin()) {
+      toast('Criação de planilhas externas é restrita ao administrador autorizado.', 'warning');
+      return null;
+    }
+    const canRemote = canUseSheetsRemote();
     if (!canRemote) {
       toast('Conecte a URL do Apps Script (v2) em "⚙ Sincronização" para criar a planilha no Google Sheets.', 'warning');
       return null;
@@ -1734,7 +1849,7 @@ const actions = {
     state.expandedGoalWeeks.clear();
     recomputeAndRender();
     actions._refreshGoalLinkedViews();
-    toast(`Meta ajustada para ${nextGoal.targetWeeks} semanas (salva neste navegador).`, 'success');
+    toast(`Meta ajustada para ${nextGoal.targetWeeks} semanas.`, 'success');
   },
 
   async saveGoal(goalObj, options = {}) {
@@ -1753,7 +1868,7 @@ const actions = {
     const prevMode = options.previousStructureMode || prevGoal.structureMode;
     const structureChanged = prevMode !== nextGoal.structureMode;
     const blockMinChanged = prevGoal.blockMinutes !== nextGoal.blockMinutes;
-    const canRemote = Boolean(state.writeConfiguredServer || state.settings?.appsScriptUrl);
+    const canRemote = canUseSheetsRemote();
 
     if (canRemote && (structureChanged || blockMinChanged)) {
       try {
@@ -1797,7 +1912,8 @@ const actions = {
   },
 
   async createBlocksLegendSheet() {
-    const canRemote = Boolean(state.writeConfiguredServer || state.settings?.appsScriptUrl);
+    if (!isCurrentUserAdmin()) return null;
+    const canRemote = canUseSheetsRemote();
     if (!canRemote) {
       modals.openSettingsModal();
       toast('Conecte a URL do Apps Script (v7) em "⚙ Sincronização" para criar a aba Legenda_Blocos na planilha.', 'warning');
@@ -1817,7 +1933,8 @@ const actions = {
   },
 
   async checkSheetHealth() {
-    const canRemote = Boolean(state.writeConfiguredServer || state.settings?.appsScriptUrl);
+    if (!isCurrentUserAdmin()) return null;
+    const canRemote = canUseSheetsRemote();
     if (canRemote) {
       try {
         const remote = await checkRemoteSheetHealth(config, state.settings);
@@ -1844,7 +1961,8 @@ const actions = {
   },
 
   async repairSheetHealth() {
-    const canRemote = Boolean(state.writeConfiguredServer || state.settings?.appsScriptUrl);
+    if (!isCurrentUserAdmin()) return null;
+    const canRemote = canUseSheetsRemote();
     if (!canRemote) {
       toast('Conecte o Apps Script (v7) em "⚙ Sincronização" para corrigir fórmulas automaticamente.', 'warning');
       return null;
@@ -1907,6 +2025,7 @@ const actions = {
       loadData({ silent: false });
       if (state.firebaseUser?.uid) {
         hydrateCloudProfileState(state.firebaseUser.uid, config.id);
+        hydrateStudentSchedule(state.firebaseUser.uid, config.id);
       }
     }
   },
@@ -2064,6 +2183,16 @@ const actions = {
     state.pendingOps = upsertPendingOp(key, op);
     recomputeAndRender();
 
+    if (!isCurrentUserAdmin()) {
+      toast(
+        clear
+          ? `Ciclo ${cycleNum} limpo no seu painel.`
+          : `Ciclo ${cycleNum} (${item.sigla}) salvo no seu painel!`,
+        'success'
+      );
+      return;
+    }
+
     const syncRes = await pushOperationsToSheet([op], config, state.settings, state.writeConfiguredServer);
     if (syncRes.synced) {
       state.pendingOps = removePendingOp(key);
@@ -2089,7 +2218,7 @@ const actions = {
       state.extendedPlanSessions = saveExtendedPlanSession(session.extendedKey, data, config.id);
       recomputeAndRender();
       toast(
-        `${week.label} (${day.dayName}, Sessão ${session.sessionNum}) salva localmente no plano estendido!`,
+        `${week.label} (${day.dayName}, Sessão ${session.sessionNum}) salva no plano estendido!`,
         'success'
       );
       return;
@@ -2107,6 +2236,11 @@ const actions = {
     state.pendingOps = upsertPendingOp(key, op);
     recomputeAndRender();
 
+    if (!isCurrentUserAdmin()) {
+      toast(`${week.label} (${day.dayName}, Sessão ${session.sessionNum}) salva no seu painel!`, 'success');
+      return;
+    }
+
     const syncRes = await pushOperationsToSheet([op], config, state.settings, state.writeConfiguredServer);
     if (syncRes.synced) {
       state.pendingOps = removePendingOp(key);
@@ -2120,10 +2254,11 @@ const actions = {
   },
 
   async syncPending() {
+    if (!isCurrentUserAdmin()) return;
     const entries = Object.entries(state.pendingOps || {});
     if (entries.length === 0) return;
 
-    const canRemote = Boolean(state.writeConfiguredServer || state.settings.appsScriptUrl);
+    const canRemote = canUseSheetsRemote();
     if (!canRemote) {
       modals.openSettingsModal();
       toast('Configure a URL do Google Apps Script para sincronizar sua fila local.', 'warning');
@@ -2148,6 +2283,7 @@ const actions = {
   },
 
   saveSyncSettings({ appsScriptUrl, secret }) {
+    if (!isCurrentUserAdmin()) return;
     state.settings = saveSettings({ appsScriptUrl, secret });
     updateHeaderIndicators();
     toast('Configurações de sincronização salvas!', 'success');
@@ -2157,6 +2293,7 @@ const actions = {
   },
 
   async testSync(url, secret) {
+    if (!isCurrentUserAdmin()) return;
     try {
       const res = await testWriteConnection(config, url, secret);
       toast(res.message || `Conectado à planilha "${res.spreadsheetTitle || ''}"!`, 'success');
@@ -2167,7 +2304,7 @@ const actions = {
 
   openPdfReportModal() {
     if (!state.analytics) {
-      toast('Aguarde os dados da planilha carregarem para gerar o relatório.', 'warning');
+      toast('Aguarde os dados do curso carregarem para gerar o relatório.', 'warning');
       return;
     }
     modals.openPdfReportModal();
@@ -2175,7 +2312,7 @@ const actions = {
 
   openAiScheduleModal() {
     if (!state.analytics) {
-      toast('Aguarde os dados da planilha carregarem para montar o resumo.', 'warning');
+      toast('Aguarde os dados do curso carregarem para montar o resumo.', 'warning');
       return;
     }
     modals.openAiScheduleModal();
@@ -2187,7 +2324,8 @@ const actions = {
   },
 
   async savePdfCheck(record, { clear = false } = {}) {
-    const normalized = normalizePdfCheckRecord({ ...record, pendingSync: true });
+    const isAdmin = isCurrentUserAdmin();
+    const normalized = normalizePdfCheckRecord({ ...record, pendingSync: isAdmin });
     if (!normalized.key) return;
 
     const nextMap = { ...(state.pdfChecklist || {}) };
@@ -2197,9 +2335,15 @@ const actions = {
       nextMap[normalized.key] = normalized;
     }
     state.pdfChecklist = savePdfChecklistLocal(nextMap, config.id);
+    pushCloudProfileState({ pdfChecklist: state.pdfChecklist });
     renderActiveView();
 
-    const canRemote = Boolean(state.writeConfiguredServer || state.settings?.appsScriptUrl);
+    if (!isAdmin) {
+      toast(clear ? 'Vínculo de PDF removido.' : 'Conferência de PDF salva na sua conta!', clear ? 'default' : 'success');
+      return;
+    }
+
+    const canRemote = canUseSheetsRemote();
     if (!canRemote) {
       toast(
         clear
@@ -2280,9 +2424,9 @@ const actions = {
     recomputeAndRender();
     actions._refreshGoalLinkedViews();
 
-    const canRemote = Boolean(state.writeConfiguredServer || state.settings?.appsScriptUrl);
+    const canRemote = canUseSheetsRemote();
     if (!canRemote) {
-      if (!silent) toast('Prioridade salva localmente!', 'success');
+      if (!silent) toast('Prioridade salva na sua conta!', 'success');
       return;
     }
 
@@ -2485,6 +2629,29 @@ const actions = {
     }
   },
 
+  async toggleFirestoreBindingActive(source, docId, nextActive, existingRow) {
+    if (!isCurrentUserAdmin()) {
+      toast('Acesso restrito: apenas o administrador autorizado (tgsm11@gmail.com) pode ativar/revogar acessos.', 'danger');
+      return false;
+    }
+    try {
+      await togglePermissionBindingActive(source, docId, nextActive, existingRow, state.firebaseUser);
+      state.firebaseBindingsError = null;
+      toast(
+        nextActive
+          ? `Acesso de "${existingRow?.studentName || docId}" reativado no Firestore!`
+          : `Acesso de "${existingRow?.studentName || docId}" revogado (active: false) no Firestore.`,
+        nextActive ? 'success' : 'warning'
+      );
+      return true;
+    } catch (err) {
+      const detail = formatFirebaseErrorDetail(err);
+      state.firebaseBindingsError = detail;
+      toast(detail.full, 'danger');
+      return false;
+    }
+  },
+
   async removeFirestoreBinding(source, docId) {
     if (!isCurrentUserAdmin()) {
       toast('Acesso restrito: apenas o administrador autorizado (tgsm11@gmail.com) pode remover vínculos.', 'danger');
@@ -2503,6 +2670,133 @@ const actions = {
     }
   },
 
+  /* ==================== Cronograma Próprio Editável (student_schedules/{uid}) & Exportação ==================== */
+
+  openScheduleExportModal() {
+    modals.openScheduleExportModal();
+  },
+
+  async _persistCustomSchedule(nextItems, successMsg = 'Cronograma salvo na nuvem (Firestore)!') {
+    const uid = state.firebaseUser?.uid || '';
+    const normalized = normalizeScheduleItemsList(nextItems);
+    state.customScheduleItems = saveCustomScheduleLocal(uid, config.id, normalized);
+    state.customScheduleSyncStatus = uid ? 'saving' : 'idle';
+    if (state.activeTab === 'plano') renderActiveView();
+
+    if (!uid) {
+      toast(successMsg, 'success');
+      return true;
+    }
+
+    try {
+      await saveStudentScheduleProfile(uid, config.id, normalized, state.firebaseUser);
+      state.customScheduleSyncStatus = 'synced';
+      if (state.activeTab === 'plano') renderActiveView();
+      if (successMsg) toast(successMsg, 'success');
+      return true;
+    } catch (err) {
+      state.customScheduleSyncStatus = 'error';
+      if (state.activeTab === 'plano') renderActiveView();
+      const detail = formatFirebaseErrorDetail(err);
+      toast(`Salvo localmente (aviso Firestore: ${detail.friendly})`, 'warning');
+      return false;
+    }
+  },
+
+  async addScheduleItem(draft) {
+    const current = Array.isArray(state.customScheduleItems) ? state.customScheduleItems : [];
+    const item = normalizeScheduleItem(draft, current.length);
+    return actions._persistCustomSchedule(
+      [...current, item],
+      `Bloco "${item.disciplina}" adicionado e salvo no Firestore!`
+    );
+  },
+
+  async updateScheduleItem(id, patch) {
+    const current = Array.isArray(state.customScheduleItems) ? state.customScheduleItems : [];
+    const next = current.map((it, idx) =>
+      it.id === id ? normalizeScheduleItem({ ...it, ...patch, id }, idx) : it
+    );
+    return actions._persistCustomSchedule(next, 'Bloco atualizado e salvo no Firestore!');
+  },
+
+  async toggleScheduleItemCompleted(id, completed) {
+    const current = Array.isArray(state.customScheduleItems) ? state.customScheduleItems : [];
+    const next = current.map((it) => (it.id === id ? { ...it, completed: Boolean(completed) } : it));
+    return actions._persistCustomSchedule(
+      next,
+      completed ? 'Bloco marcado como concluído!' : 'Bloco reaberto.'
+    );
+  },
+
+  async moveScheduleItem(id, delta) {
+    const current = [...(Array.isArray(state.customScheduleItems) ? state.customScheduleItems : [])];
+    const idx = current.findIndex((it) => it.id === id);
+    if (idx < 0) return false;
+    const targetIdx = idx + (delta < 0 ? -1 : 1);
+    if (targetIdx < 0 || targetIdx >= current.length) return false;
+    const [moved] = current.splice(idx, 1);
+    current.splice(targetIdx, 0, moved);
+    return actions._persistCustomSchedule(current, 'Ordem do cronograma atualizada!');
+  },
+
+  async deleteScheduleItem(id) {
+    const current = Array.isArray(state.customScheduleItems) ? state.customScheduleItems : [];
+    const target = current.find((it) => it.id === id);
+    if (!target) return false;
+    const next = current.filter((it) => it.id !== id);
+    return actions._persistCustomSchedule(next, `Bloco "${target.disciplina}" removido do cronograma.`);
+  },
+
+  async seedScheduleFromCourse() {
+    const subjects = state.analytics?.subjectsSummary || [];
+    if (subjects.length === 0) {
+      toast('Nenhuma matéria encontrada neste curso para importar.', 'warning');
+      return false;
+    }
+    const existing = Array.isArray(state.customScheduleItems) ? state.customScheduleItems : [];
+    const existingNames = new Set(existing.map((it) => String(it.disciplina || '').trim().toLowerCase()));
+    const structureMode = state.analytics?.structureMode || config.studyGoal?.structureMode || 'completo';
+    const defaultMin = Number(config.studyGoal?.blockMinutes) || 60;
+    const dayCycle = [
+      ['seg', 'qua'],
+      ['ter', 'qui'],
+      ['qua', 'sex'],
+      ['qui', 'sab'],
+      ['seg', 'sex'],
+      ['ter', 'sab']
+    ];
+
+    const additions = [];
+    subjects.forEach((subj, i) => {
+      const name = String(subj.materia || subj.sigla || '').trim();
+      if (!name || existingNames.has(name.toLowerCase())) return;
+      additions.push(
+        normalizeScheduleItem(
+          {
+            disciplina: name,
+            topico: '',
+            bloco: structureMode === 'enxuto' ? 'Único' : 'A',
+            days: dayCycle[i % dayCycle.length],
+            minutes: defaultMin,
+            questionsGoal: 20,
+            priority: i < 4 ? 'alta' : i < 8 ? 'media' : 'baixa'
+          },
+          existing.length + additions.length
+        )
+      );
+    });
+
+    if (additions.length === 0) {
+      toast('Todas as matérias deste curso já estão no seu cronograma.', 'info');
+      return false;
+    }
+    return actions._persistCustomSchedule(
+      [...existing, ...additions],
+      `${additions.length} disciplina(s) importada(s) para o seu cronograma!`
+    );
+  },
+
   clearNewStudyFocus() {
     state.newStudyFocus = null;
     saveNewStudyFocusLocal(null, config.id);
@@ -2515,7 +2809,7 @@ const actions = {
     const goal = normalizeStudyGoal(config.studyGoal);
     const blocksMode = goal.structureMode === 'enxuto' ? 'single' : 'abc';
 
-    // Se houver tópicos NOVO que ainda não estão na planilha, adiciona primeiro sem duplicar comuns
+    // Se houver tópicos NOVO que ainda não estão no edital, adiciona sem duplicar comuns
     if (exported?.text && exported.novoCount > 0) {
       await actions.syncSyllabusBatch(exported.text, blocksMode, exported.metaEntries || []);
     } else if (exported?.metaEntries?.length > 0) {
@@ -2563,7 +2857,7 @@ const actions = {
   discardPending() {
     state.pendingOps = clearAllPendingOps();
     recomputeAndRender();
-    toast('Fila local descartada. Dados restaurados da planilha.', 'default');
+    toast('Fila local descartada.', 'default');
   }
 };
 
@@ -2647,6 +2941,7 @@ function init() {
       const act = item.dataset.moreAction;
       closeMoreMenu();
       if (act === 'firebase-auth') actions.openFirebaseAuthModal();
+      else if (act === 'schedule-export') actions.openScheduleExportModal();
       else if (act === 'compare-editais') actions.openCompareEditaisModal();
       else if (act === 'ai-schedule') actions.openAiScheduleModal();
       else if (act === 'pdf-report') actions.openPdfReportModal();

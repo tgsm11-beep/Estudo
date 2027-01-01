@@ -5373,7 +5373,16 @@ body.role-student #profiles-admin-actions,
 body.role-student #profiles-import-wrap,
 body.role-student #fb-admin-section,
 body.role-student #student-session-form-wrap,
-body.role-student #btn-switch-student {
+body.role-student #btn-switch-student,
+body.role-student .admin-only-sheet,
+body.role-student .footer-links,
+body.role-student #footer-sheet-link,
+body.role-student #btn-goal-create-legend,
+body.role-student #cycle-advanced-details,
+body.role-student #btn-sync-pending,
+body.role-student #btn-open-wizard-plano,
+body.role-student #btn-open-wizard-plano-empty,
+body.role-student #btn-open-wizard-meta {
   display: none !important;
 }
 
@@ -5982,6 +5991,409 @@ body.role-student #btn-switch-student {
     width: 100%;
   }
 }
+
+/* ============================================================================
+   Cronograma Próprio Editável do Aluno (student_schedules/{uid})
+   ============================================================================ */
+.student-sched-card {
+  margin-bottom: 18px;
+}
+
+.student-sched-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.student-sched-head-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.student-sched-stats {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-top: 12px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: var(--bg-subtle, rgba(15, 46, 31, 0.04));
+  border: 1px solid var(--border);
+  font-size: 0.84rem;
+  color: var(--ink-secondary);
+}
+
+.student-sched-form {
+  margin-top: 14px;
+  padding: 14px;
+  border-radius: 12px;
+  background: var(--surface-alt, var(--bg-subtle));
+  border: 1px solid var(--border);
+}
+
+.student-sched-form.hidden {
+  display: none !important;
+}
+
+.student-sched-form-title {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+  font-size: 0.9rem;
+}
+
+.student-sched-days-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.student-sched-day-chip {
+  padding: 5px 10px;
+  font-size: 0.8rem;
+}
+
+.student-sched-form-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.student-sched-empty {
+  margin-top: 12px;
+  padding: 20px 14px;
+  border-radius: 10px;
+  border: 1px dashed var(--border);
+  text-align: center;
+  color: var(--ink-muted);
+  font-size: 0.86rem;
+}
+
+.student-sched-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.student-sched-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 13px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.student-sched-row.is-editing {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(25, 71, 49, 0.12);
+}
+
+.student-sched-row.is-completed {
+  opacity: 0.76;
+}
+
+.student-sched-row.is-completed .student-sched-title-line strong {
+  text-decoration: line-through;
+}
+
+.student-sched-row-left {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.student-sched-check-wrap {
+  padding-top: 2px;
+  cursor: pointer;
+}
+
+.student-sched-info {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.student-sched-title-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.student-sched-topic {
+  font-size: 0.84rem;
+  color: var(--ink-secondary);
+  line-height: 1.35;
+}
+
+.student-sched-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 0.78rem;
+  color: var(--ink-muted);
+}
+
+.student-sched-days-group {
+  display: inline-flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.student-sched-day-tag {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  background: rgba(25, 71, 49, 0.1);
+  color: var(--accent);
+}
+
+.student-sched-notes {
+  color: var(--ink-secondary);
+}
+
+.student-sched-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+/* ============================================================================
+   Editor Completo de Perfis no Modo Admin (Firestore)
+   ============================================================================ */
+.fb-edit-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 9px 12px;
+  margin-bottom: 10px;
+  border-radius: 10px;
+  background: rgba(37, 99, 235, 0.08);
+  border: 1px solid rgba(37, 99, 235, 0.28);
+  color: var(--ink);
+  font-size: 0.83rem;
+  font-weight: 600;
+}
+
+.fb-edit-banner.hidden {
+  display: none !important;
+}
+
+.fb-custom-tag-row {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+  align-items: center;
+}
+
+.fb-custom-tag-row input {
+  flex: 1;
+}
+
+.fb-bind-flags-col {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 8px;
+  padding-top: 6px;
+}
+
+.fb-binding-row.is-revoked {
+  opacity: 0.75;
+  border-style: dashed;
+}
+
+.fb-binding-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+
+/* ============================================================================
+   Modal de Exportação do Cronograma & Impressão Limpa (@media print)
+   ============================================================================ */
+.sched-export-period-chips {
+  margin: 0;
+}
+
+.sched-export-preview-wrap {
+  margin-top: 12px;
+}
+
+.sched-print-doc {
+  font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  color: #0f172a;
+  background: #ffffff;
+}
+
+.sched-print-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+  padding-bottom: 10px;
+  margin-bottom: 12px;
+  border-bottom: 2px solid #0f2e1f;
+}
+
+.sched-print-kicker {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  color: #9b7738;
+}
+
+.sched-print-title {
+  margin: 2px 0 4px;
+  font-size: 18px;
+  color: #0f2e1f;
+}
+
+.sched-print-sub {
+  margin: 0;
+  font-size: 11px;
+  color: #334155;
+}
+
+.sched-print-meta-right {
+  text-align: right;
+  font-size: 11px;
+  color: #475569;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sched-print-kpis {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.sched-print-kpi {
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  padding: 7px 10px;
+  background: #f8fafc;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sched-print-kpi span {
+  font-size: 9.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #64748b;
+}
+
+.sched-print-kpi strong {
+  font-size: 13px;
+  color: #0f2e1f;
+}
+
+.sched-print-section {
+  margin-bottom: 14px;
+}
+
+.sched-print-section h2 {
+  font-size: 13px;
+  color: #0f2e1f;
+  margin: 0 0 6px;
+}
+
+.sched-print-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 10.5px;
+}
+
+.sched-print-table thead {
+  display: table-header-group;
+}
+
+.sched-print-table tr {
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+.sched-print-table th {
+  background: #0f2e1f;
+  color: #ffffff;
+  text-align: left;
+  padding: 6px 7px;
+  font-weight: 600;
+  border: 1px solid #0f2e1f;
+}
+
+.sched-print-table td {
+  padding: 5px 7px;
+  border: 1px solid #cbd5e1;
+  vertical-align: top;
+}
+
+.sched-print-table tbody tr:nth-child(even) {
+  background: #f8fafc;
+}
+
+.sched-print-table .col-num {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.sched-print-table .col-nowrap {
+  white-space: nowrap;
+}
+
+.sched-print-summary-block {
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+@media (max-width: 720px) {
+  .student-sched-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .student-sched-row-actions {
+    justify-content: flex-end;
+    padding-top: 6px;
+    border-top: 1px solid var(--border);
+  }
+
+  .fb-custom-tag-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
+
 
 
 

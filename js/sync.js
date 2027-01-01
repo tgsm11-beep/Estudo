@@ -416,9 +416,16 @@ function buildGidsParam(config) {
 /**
  * Busca todas as abas via /api/sheets (Vercel Function, zero CORS) com fallback automático para CSV direto.
  */
-export async function fetchAllSheetTabs(config) {
+export async function fetchAllSheetTabs(
+  config,
+  { allowDirectFallback = true, hideSpreadsheetIdForBuiltin = false } = {}
+) {
   const gidsParam = buildGidsParam(config);
-  const qs = new URLSearchParams({ spreadsheetId: config.spreadsheetId });
+  const qs = new URLSearchParams();
+  const omitSpreadsheetId = hideSpreadsheetIdForBuiltin && isBuiltinProfile(config?.id);
+  if (!omitSpreadsheetId && config.spreadsheetId) {
+    qs.set('spreadsheetId', config.spreadsheetId);
+  }
   if (gidsParam) qs.set('gids', gidsParam);
   if (config.id) qs.set('profileId', config.id);
   const apiUrl = `${config.apiBase || '/api'}/sheets?${qs.toString()}`;
@@ -455,10 +462,23 @@ export async function fetchAllSheetTabs(config) {
       }
     }
   } catch {
-    // Fallback para CSV direto (ex: GitHub Pages ou abertura estática)
+    // Fallback para CSV direto apenas quando autorizado (modo admin)
   }
 
-  // Fallback direto: tenta export CSV por GID e gviz/tq para Registro
+  // Alunos nunca fazem requisição direta a docs.google.com/spreadsheets
+  if (!allowDirectFallback) {
+    const err = new Error(
+      apiError ||
+        'Não foi possível carregar os dados do curso no servidor. Verifique sua conexão e tente novamente.'
+    );
+    if (serverMeta) {
+      err.writeConfiguredServer = serverMeta.writeConfiguredServer;
+      err.writeModeServer = serverMeta.writeModeServer;
+    }
+    throw err;
+  }
+
+  // Fallback direto (exclusivo para Admin): tenta export CSV por GID e gviz/tq para Registro
   const tabKeys = Object.keys(config.sheets || {}).filter((k) => k !== 'dashboard');
   const tabs = {};
   await Promise.all(
@@ -1418,9 +1438,9 @@ export async function postRemoteSyllabusMeta(entries = [], config, settings) {
  * Carrega os itens da aba "Registro de Questões" de outro perfil salvo para uso
  * no Comparador de Editais (somente leitura via /api/sheets ou fallback direto).
  */
-export async function fetchProfileItemsForCompare(profileCfg) {
-  if (!profileCfg?.spreadsheetId) {
-    throw new Error('Perfil selecionado não possui spreadsheetId configurado.');
+export async function fetchProfileItemsForCompare(profileCfg, fetchOptions = {}) {
+  if (!profileCfg?.spreadsheetId && !isBuiltinProfile(profileCfg?.id)) {
+    throw new Error('Perfil selecionado não possui fonte de dados configurada.');
   }
   const { parseRegistro } = await import('./parser.js');
   const tempCfg = {
@@ -1431,7 +1451,7 @@ export async function fetchProfileItemsForCompare(profileCfg) {
       registro: profileCfg.sheets?.registro || { name: 'Registro de Questões', gid: 2138506666 }
     }
   };
-  const res = await fetchAllSheetTabs(tempCfg);
+  const res = await fetchAllSheetTabs(tempCfg, fetchOptions);
   const items = parseRegistro(res.tabs?.registro || '', tempCfg);
   return items.map((it) => {
     const cycleValues = Object.values(it.cycles || {});
@@ -1458,6 +1478,31 @@ export async function fetchProfileItemsForCompare(profileCfg) {
       }
     };
   });
+}
+
+function customScheduleKey(uid, profileId) {
+  return `estudo_custom_schedule_${String(uid || 'local').trim()}_${String(profileId || getActiveProfileId()).trim()}`;
+}
+
+export function loadCustomScheduleLocal(uid, profileId = getActiveProfileId()) {
+  try {
+    const raw = localStorage.getItem(customScheduleKey(uid, profileId));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveCustomScheduleLocal(uid, profileId = getActiveProfileId(), items = []) {
+  const list = Array.isArray(items) ? items : [];
+  try {
+    localStorage.setItem(customScheduleKey(uid, profileId), JSON.stringify(list));
+  } catch {
+    // ignore storage quota errors
+  }
+  return list;
 }
 
 export function downloadFile(filename, content, mimeType) {

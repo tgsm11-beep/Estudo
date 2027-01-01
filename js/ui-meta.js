@@ -1,4 +1,5 @@
 import { formatInt } from './charts.js';
+import { isAuthorizedAdmin } from './firebase-auth.js';
 import { GOAL_WEEK_PRESETS, MAX_GOAL_WEEKS } from './goal.js';
 import { computePdfCheckProgress, findPdfCheckRecord } from './pdf-checklist.js';
 import { PRIORITY_RULE_LEGEND, resolveContestPresetForProfile } from './priority.js';
@@ -359,12 +360,19 @@ export function renderMetaView(container, state, actions) {
         <button class="btn btn-primary btn-sm" type="button" id="btn-open-hours-meta">
           + Lançar Horas
         </button>
+        <button class="btn btn-secondary btn-sm" type="button" id="btn-open-schedule-export-meta">
+          ⬇ Exportar (Excel / PDF)
+        </button>
         <button class="btn btn-secondary btn-sm" type="button" id="btn-open-syllabus-meta">
           Gerenciar Edital / Matérias
         </button>
-        <button class="btn btn-secondary btn-sm" type="button" id="btn-open-wizard-meta">
-          + Novo Cronograma / Planilha
-        </button>
+        ${
+          isAuthorizedAdmin(state.firebaseUser, state.firebasePermission)
+            ? `<button class="btn btn-secondary btn-sm admin-only-sheet" type="button" id="btn-open-wizard-meta">
+                + Novo Cronograma / Planilha
+              </button>`
+            : ''
+        }
         <button class="btn btn-secondary btn-sm" type="button" id="btn-open-goal-modal">
           Ajustar meta
         </button>
@@ -547,6 +555,10 @@ export function renderMetaView(container, state, actions) {
     actions.openHoursModal({});
   });
 
+  container.querySelector('#btn-open-schedule-export-meta')?.addEventListener('click', () => {
+    actions.openScheduleExportModal();
+  });
+
   container.querySelector('#btn-open-syllabus-meta')?.addEventListener('click', () => {
     actions.openSyllabusModal();
   });
@@ -631,6 +643,9 @@ export function renderMetaView(container, state, actions) {
 }
 
 function renderEmailScheduleCard(state, goal) {
+  if (!isAuthorizedAdmin(state.firebaseUser, state.firebasePermission)) {
+    return '';
+  }
   const email = state.emailPrefs || {
     emailTo: '',
     schedule: 'study_days',

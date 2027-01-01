@@ -37,7 +37,8 @@ export function isAuthorizedAdmin(user, permission = null) {
 export const FIRESTORE_COLLECTIONS = {
   permissions: 'student_permissions',
   invites: 'student_invites',
-  studentState: 'student_state'
+  studentState: 'student_state',
+  schedules: 'student_schedules'
 };
 
 let sdkOverrideForTests = null;
@@ -483,8 +484,12 @@ export async function saveStudentPermissionBinding(input, actorUser = null) {
   if (targetType === 'uid' && !uid) {
     throw new Error('Informe o UID do usuário no Firebase Authentication.');
   }
-  if (!email || !emailRegex.test(email)) {
-    throw new Error('Informe um e-mail válido para vincular o aluno no Firestore.');
+  if (targetType === 'email') {
+    if (!email || !emailRegex.test(email)) {
+      throw new Error('Informe um e-mail válido para vincular o aluno no Firestore.');
+    }
+  } else if (email && !emailRegex.test(email)) {
+    throw new Error('Formato de e-mail inválido.');
   }
   if (allowedProfiles.length === 0) {
     throw new Error('Selecione ao menos um curso/perfil autorizado.');
@@ -542,6 +547,29 @@ export async function saveStudentPermissionBinding(input, actorUser = null) {
   return { ok: true, targetType: 'email', id: email, record: inviteData };
 }
 
+export async function togglePermissionBindingActive(source, docId, nextActive, existingRecord, actorUser = null) {
+  if (!isAuthorizedAdmin(actorUser)) {
+    throw new Error('Acesso negado: apenas o administrador autorizado (tgsm11@gmail.com) pode ativar ou revogar acessos.');
+  }
+  const targetType = source === 'invite' ? 'email' : 'uid';
+  const rec = existingRecord || {};
+  return saveStudentPermissionBinding(
+    {
+      targetType,
+      uid: targetType === 'uid' ? String(docId || rec.uid || '').trim() : '',
+      email: targetType === 'email' ? String(docId || rec.email || '').trim().toLowerCase() : String(rec.email || '').trim().toLowerCase(),
+      studentName: rec.studentName || '',
+      role: rec.role || 'student',
+      allowedProfiles: Array.isArray(rec.allowedProfiles) ? rec.allowedProfiles : [],
+      defaultProfile: rec.defaultProfile || '',
+      lockProfile: Boolean(rec.lockProfile),
+      active: Boolean(nextActive),
+      profiles: rec.profiles || {}
+    },
+    actorUser
+  );
+}
+
 export async function listAllPermissionBindings(actorUser = null) {
   if (actorUser && !isAuthorizedAdmin(actorUser)) {
     throw new Error('Acesso negado: apenas o administrador autorizado pode listar vínculos.');
@@ -579,8 +607,8 @@ export async function deletePermissionBinding(source, docId, actorUser = null) {
 }
 
 /**
- * Sincroniza preferências do perfil (studyGoal, priorityMeta, sortMode) na coleção isolada
- * `student_state/{uid}/profiles/{profileId}` do aluno autenticado.
+ * Sincroniza preferências do perfil (studyGoal, priorityMeta, sortMode, hoursLog, pdfChecklist)
+ * na coleção isolada `student_state/{uid}/profiles/{profileId}` do aluno autenticado.
  */
 export async function syncProfileCloudState(uid, profileId, partial = {}) {
   if (!uid || !profileId) return null;
@@ -589,6 +617,13 @@ export async function syncProfileCloudState(uid, profileId, partial = {}) {
   if (partial.studyGoal && typeof partial.studyGoal === 'object') payload.studyGoal = partial.studyGoal;
   if (partial.priorityMeta && typeof partial.priorityMeta === 'object') payload.priorityMeta = partial.priorityMeta;
   if (partial.sortMode === 'weighted' || partial.sortMode === 'edital') payload.sortMode = partial.sortMode;
+  if (Array.isArray(partial.hoursLog)) {
+    payload.hoursLog = partial.hoursLog.slice(0, 500);
+  }
+  if (partial.pdfChecklist && typeof partial.pdfChecklist === 'object' && !Array.isArray(partial.pdfChecklist)) {
+    const entries = Object.entries(partial.pdfChecklist).slice(0, 500);
+    payload.pdfChecklist = Object.fromEntries(entries);
+  }
 
   const ref = fsMod.doc(db, FIRESTORE_COLLECTIONS.studentState, uid, 'profiles', profileId);
   await fsMod.setDoc(ref, payload, { merge: true });
@@ -601,4 +636,134 @@ export async function loadProfileCloudState(uid, profileId) {
   const ref = fsMod.doc(db, FIRESTORE_COLLECTIONS.studentState, uid, 'profiles', profileId);
   const snap = await fsMod.getDoc(ref);
   return snap.exists() ? snap.data() : null;
+}
+
+/* ==================== Cronograma Editável do Aluno (student_schedules/{uid}) ==================== */
+
+const VALID_SCHEDULE_DAYS = new Set(['seg', 'ter', 'qua', 'qui', 'sex', 'sab', 'dom']);
+const VALID_SCHEDULE_BLOCKS = new Set(['A', 'B', 'C', 'Único']);
+
+export function normalizeScheduleItem(raw = {}, fallbackIndex = 0) {
+  const id = String(raw.id || `sch-${Date.now()}-${fallbackIndex}-${Math.random().toString(36).slice(2, 6)}`)
+    .trim()
+    .slice(0, 64);
+  const disciplina = String(raw.disciplina || raw.materia || '').trim().slice(0, 120);
+  const topico = String(raw.topico || raw.conteudo || '').trim().slice(0, 220);
+
+  const rawBloco = String(raw.bloco || 'Único').trim();
+  let bloco = 'Único';
+  if (/^[ABC]$/i.test(rawBloco)) bloco = rawBloco.toUpperCase();
+  else if (VALID_SCHEDULE_BLOCKS.has(rawBloco)) bloco = rawBloco;
+
+  const rawDays = Array.isArray(raw.days)
+    ? raw.days
+        .map((d) => String(d || '').trim().toLowerCase().slice(0, 3))
+        .filter((d) => VALID_SCHEDULE_DAYS.has(d))
+    : [];
+  const days = rawDays.length > 0 ? [...new Set(rawDays)] : ['seg', 'qua', 'sex'];
+
+  const rawMin = Number(raw.minutes);
+  const minutes = Number.isFinite(rawMin) ? Math.min(600, Math.max(5, Math.round(rawMin))) : 60;
+
+  const rawQ = Number(raw.questionsGoal);
+  const questionsGoal = Number.isFinite(rawQ) ? Math.min(1000, Math.max(0, Math.round(rawQ))) : 0;
+
+  const rawPrio = String(raw.priority || 'media').trim().toLowerCase();
+  const priority = rawPrio === 'alta' || rawPrio === 'p1' ? 'alta' : rawPrio === 'baixa' || rawPrio === 'p3' ? 'baixa' : 'media';
+
+  return {
+    id,
+    disciplina,
+    topico,
+    bloco,
+    days,
+    minutes,
+    questionsGoal,
+    priority,
+    notes: String(raw.notes || '').trim().slice(0, 300),
+    completed: Boolean(raw.completed),
+    order: Number.isFinite(Number(raw.order)) ? Number(raw.order) : fallbackIndex
+  };
+}
+
+export function normalizeScheduleItemsList(items = []) {
+  return (Array.isArray(items) ? items : [])
+    .map((it, idx) => normalizeScheduleItem(it, idx))
+    .filter((it) => Boolean(it.disciplina))
+    .slice(0, 200)
+    .map((it, idx) => ({ ...it, order: idx }));
+}
+
+export async function loadStudentSchedule(uid) {
+  const cleanUid = String(uid || '').trim();
+  if (!cleanUid) return null;
+  const { db, fsMod } = await initFirebase();
+  const ref = fsMod.doc(db, FIRESTORE_COLLECTIONS.schedules, cleanUid);
+  const snap = await fsMod.getDoc(ref);
+  if (!snap.exists()) return null;
+  const data = snap.data() || {};
+  const profiles =
+    data.profiles && typeof data.profiles === 'object' && !Array.isArray(data.profiles)
+      ? data.profiles
+      : {};
+  return {
+    uid: cleanUid,
+    profiles,
+    updatedAt: String(data.updatedAt || ''),
+    updatedBy: String(data.updatedBy || '')
+  };
+}
+
+export async function saveStudentScheduleProfile(uid, profileId, items = [], actorUser = null) {
+  const cleanUid = String(uid || '').trim();
+  const cleanProfileId = String(profileId || '').trim().toLowerCase().slice(0, 64);
+  if (!cleanUid || !cleanProfileId) {
+    throw new Error('Usuário ou curso inválido para salvar o cronograma.');
+  }
+
+  const { db, fsMod } = await initFirebase();
+  const ref = fsMod.doc(db, FIRESTORE_COLLECTIONS.schedules, cleanUid);
+
+  let existingProfiles = {};
+  try {
+    const snap = await fsMod.getDoc(ref);
+    if (snap.exists()) {
+      const data = snap.data() || {};
+      if (data.profiles && typeof data.profiles === 'object' && !Array.isArray(data.profiles)) {
+        existingProfiles = { ...data.profiles };
+      }
+    }
+  } catch {
+    // Se não existir ou falhar leitura prévia, cria mapa limpo
+  }
+
+  const normalizedItems = normalizeScheduleItemsList(items);
+  const nowIso = new Date().toISOString();
+  const updatedBy = String(actorUser?.email || actorUser?.uid || cleanUid).trim().slice(0, 128);
+
+  const nextProfiles = {
+    ...existingProfiles,
+    [cleanProfileId]: {
+      items: normalizedItems,
+      updatedAt: nowIso
+    }
+  };
+
+  // Mantém no máximo 30 perfis por documento (conforme firestore.rules)
+  const keys = Object.keys(nextProfiles);
+  if (keys.length > 30) {
+    for (const k of keys.slice(0, keys.length - 30)) {
+      if (k !== cleanProfileId) delete nextProfiles[k];
+    }
+  }
+
+  const docData = {
+    uid: cleanUid,
+    profiles: nextProfiles,
+    updatedAt: nowIso,
+    updatedBy
+  };
+
+  await fsMod.setDoc(ref, docData);
+  return { ok: true, items: normalizedItems, record: docData };
 }

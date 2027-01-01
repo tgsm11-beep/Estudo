@@ -1,5 +1,10 @@
 const DEFAULT_SPREADSHEET_ID = '1W2kFEJlSTIypslGCFxg9f_TVsqr_jUpeZw-LMDKozX4';
 
+const BUILTIN_PROFILE_SPREADSHEETS = {
+  'trt-rs': '1W2kFEJlSTIypslGCFxg9f_TVsqr_jUpeZw-LMDKozX4',
+  'delegado-de-policia': '1Jwi_RZ_8hIAOWEDYc1mYQo1ROOKfBlYZnUJ9x1idRp8'
+};
+
 // GIDs padrão do perfil TRT RS (usados quando o cliente não envia ?gids=)
 const DEFAULT_SHEET_GIDS = {
   inicio: 339173265,
@@ -189,9 +194,11 @@ export default async function handler(req, res) {
 
   try {
     const query = req.query || {};
+    const profileIdKey = typeof query.profileId === 'string' ? query.profileId.trim().toLowerCase() : '';
     const rawId = typeof query.spreadsheetId === 'string' ? query.spreadsheetId.trim() : '';
     const spreadsheetId =
       sanitizeSpreadsheetId(rawId) ||
+      BUILTIN_PROFILE_SPREADSHEETS[profileIdKey] ||
       sanitizeSpreadsheetId(process.env.SPREADSHEET_ID) ||
       DEFAULT_SPREADSHEET_ID;
 
