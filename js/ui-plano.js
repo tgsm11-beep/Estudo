@@ -84,12 +84,12 @@ function renderStudentEditableScheduleSection(state, structureMode) {
   const syncStatus = state.customScheduleSyncStatus || 'idle';
   const syncBadgeHtml =
     syncStatus === 'saving'
-      ? '<span class="badge badge-info">Salvando no Firestore…</span>'
+      ? '<span class="badge badge-info" role="status" aria-live="polite">⟳ Sincronizando no Firestore…</span>'
       : syncStatus === 'synced'
-        ? '<span class="badge badge-success">Salvo na nuvem · Firestore</span>'
+        ? '<span class="badge badge-success" role="status" aria-live="polite">✓ Salvo no Firestore</span>'
         : syncStatus === 'error'
-          ? '<span class="badge badge-warning">Salvo localmente (nuvem pendente)</span>'
-          : '<span class="badge badge-neutral">Editável · Firestore</span>';
+          ? '<span class="badge badge-warning" role="status" aria-live="polite">⚠ Salvo localmente (aguardando Firestore)</span>'
+          : '<span class="badge badge-neutral" role="status">☁ Sincronizado com Firestore</span>';
 
   const formDisciplina = editingItem?.disciplina || '';
   const formTopico = editingItem?.topico || '';
@@ -172,7 +172,7 @@ function renderStudentEditableScheduleSection(state, structureMode) {
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
             <h3 class="card-title" style="margin:0;">Meu Cronograma Editável</h3>
             ${syncBadgeHtml}
-            ${isLockedCourse ? '<span class="badge badge-warning" title="Curso fixo pelo mentor; edição do cronograma interno liberada">🔒 Curso fixo · Edição interna liberada</span>' : ''}
+            ${isLockedCourse ? '<span class="badge badge-neutral" title="Troca de curso bloqueada pelo mentor; você pode editar livremente os blocos deste cronograma">🔒 Perfil bloqueado (troca de curso)</span>' : ''}
           </div>
           <p class="card-caption" style="margin-top:4px;">
             Crie, edite, reordene e remova seus blocos de estudo deste curso. Tudo é salvo automaticamente na sua conta (<code>student_schedules</code>).

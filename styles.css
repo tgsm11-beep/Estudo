@@ -4398,6 +4398,9 @@ body {
     overflow: visible !important;
   }
 
+  body > *:not(#pdf-print-root),
+  #auth-gate,
+  #app-shell,
   .app-header,
   .app-nav,
   .app-main,
@@ -4414,6 +4417,7 @@ body {
     width: 100% !important;
     margin: 0 !important;
     padding: 0 !important;
+    overflow: visible !important;
   }
 
   .pdf-doc {
@@ -6983,7 +6987,137 @@ body.role-student #btn-sync-pending {
   }
 }
 
+/* ==================== Curadoria Menu Mais, IA Feedback & Ergonomia Mobile (P2/P3) ==================== */
+.header-more-group-label {
+  font-size: 0.68rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+  padding: 6px 12px 2px;
+  user-select: none;
+}
+
+.matrix-page-estimate-badge {
+  font-size: 0.76rem;
+  white-space: nowrap;
+}
+
+.ai-copy-feedback {
+  margin-top: 8px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+
+.ai-copy-feedback.is-success {
+  background: rgba(16, 185, 129, 0.14);
+  color: #065f46;
+  border: 1px solid rgba(16, 185, 129, 0.35);
+}
+
+[data-theme="dark"] .ai-copy-feedback.is-success {
+  color: #6ee7b7;
+}
+
+.ai-copy-feedback.is-warning {
+  background: rgba(245, 158, 11, 0.14);
+  color: #92400e;
+  border: 1px solid rgba(245, 158, 11, 0.35);
+}
+
+.ai-external-notice {
+  margin: 8px 0 4px;
+  line-height: 1.4;
+}
+
+/* Ergonomia mobile <= 768px: Controle por Bloco (#view-blocos) e Plano de Estudos (#view-plano) */
+@media (max-width: 768px) {
+  #view-blocos .table-scroll,
+  #view-blocos .table-wrap {
+    max-height: 70vh;
+    overflow: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  #view-blocos table thead th {
+    position: sticky;
+    top: 0;
+    z-index: 3;
+    background: var(--bg-subtle, #f8fafc);
+    font-size: 0.74rem;
+    padding: 7px 8px;
+    white-space: nowrap;
+  }
+
+  #view-blocos table th:first-child,
+  #view-blocos table td:first-child {
+    position: sticky;
+    left: 0;
+    z-index: 2;
+    background: var(--surface, #ffffff);
+    box-shadow: 2px 0 6px -2px rgba(15, 23, 42, 0.12);
+    max-width: 145px;
+    min-width: 118px;
+    font-size: 0.78rem;
+    padding: 7px 8px;
+  }
+
+  #view-blocos table thead th:first-child {
+    z-index: 4;
+    background: var(--bg-subtle, #f8fafc);
+  }
+
+  #view-blocos table td {
+    font-size: 0.76rem;
+    padding: 6px 8px;
+  }
+
+  /* Plano de Estudos (#view-plano): modo compacto vertical sem rolagem horizontal excessiva */
+  #view-plano .plano-days-grid,
+  #view-plano .plan-week-grid {
+    grid-template-columns: 1fr !important;
+    gap: 10px;
+  }
+
+  #view-plano .plano-toolbar,
+  #view-plano .student-sched-head {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+
+  #view-plano .student-sched-head-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  #view-plano .student-sched-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    padding: 10px;
+  }
+
+  #view-plano .student-sched-row-actions {
+    justify-content: flex-end;
+    border-top: 1px dashed var(--border);
+    padding-top: 6px;
+  }
+
+  #view-plano .matrix-preview-stage {
+    padding: 8px;
+  }
+}
+
 @media print {
+  @page {
+    size: A4 landscape;
+    margin: 8mm;
+  }
+
   .matrix-report-doc {
     padding: 0 !important;
     box-shadow: none !important;
@@ -6994,28 +7128,95 @@ body.role-student #btn-sync-pending {
     print-color-adjust: exact !important;
   }
 
-  .matrix-week-sheet {
-    page-break-after: always;
-    break-after: page;
+  .matrix-doc-header {
+    padding-bottom: 6px !important;
+    margin-bottom: 8px !important;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
   }
 
-  .matrix-week-sheet.is-last-week {
-    page-break-after: auto;
-    break-after: auto;
+  .matrix-doc-title {
+    font-size: 14px !important;
+  }
+
+  .matrix-doc-meta {
+    font-size: 9px !important;
   }
 
   .matrix-status-summary {
-    break-inside: avoid;
-    page-break-inside: avoid;
-    margin-bottom: 10px;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+    margin-bottom: 8px !important;
+    padding: 8px 10px !important;
+  }
+
+  .matrix-status-summary.has-following-weeks {
+    page-break-after: always !important;
+    break-after: page !important;
+  }
+
+  .matrix-week-sheet {
+    margin: 0 !important;
+    padding: 0 !important;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+    page-break-after: always !important;
+    break-after: page !important;
+  }
+
+  .matrix-week-sheet.is-last-week {
+    page-break-after: auto !important;
+    break-after: auto !important;
+  }
+
+  .matrix-week-subbar {
+    padding: 3px 6px !important;
+    margin-bottom: 3px !important;
+    font-size: 8.5px !important;
+    break-after: avoid !important;
+    page-break-after: avoid !important;
   }
 
   .matrix-week-table {
-    font-size: 8.5px;
+    font-size: 7.4px !important;
+    line-height: 1.12 !important;
+    table-layout: fixed !important;
+    width: 100% !important;
+    border-collapse: collapse !important;
+  }
+
+  /* Evita repetição duplicada de cabeçalho em quebras de página */
+  .matrix-week-table thead {
+    display: table-row-group !important;
+  }
+
+  .matrix-week-table tr {
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+
+  .matrix-week-table th,
+  .matrix-week-table td {
+    padding: 1.5px 3px !important;
   }
 
   .matrix-act-cell {
-    font-size: 8.2px;
+    font-size: 7.2px !important;
+    line-height: 1.12 !important;
+  }
+
+  .matrix-status-pill {
+    font-size: 6.8px !important;
+    padding: 0.5px 4px !important;
+  }
+
+  .matrix-vertical-week-th {
+    width: 24px !important;
+    padding: 2px 1px !important;
+  }
+
+  .matrix-vertical-week-text {
+    font-size: 8.5px !important;
   }
 }
 

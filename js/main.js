@@ -33,6 +33,7 @@ import {
   togglePermissionBindingActive
 } from './firebase-auth.js';
 import { setupModals } from './modals.js';
+import { closeAllOverlays, closeMoreMenu, toggleMoreMenu } from './overlay-manager.js';
 import { setupPomodoroUI } from './pomodoro-ui.js';
 import {
   parseControlePorBloco,
@@ -932,18 +933,39 @@ async function applyFirebasePermissionSession(user, permResult, { interactive = 
   }
 
   state.firebaseStatus = 'signed_in';
-  state.authGateState = 'unlocked';
   applySessionInMemory(saved, existingProfiles);
-  syncAuthGateUI();
   modals?.refreshFirebaseAuthModal();
 
-  // Só carrega dados do curso agora que a autenticação e permissão ativa foram confirmadas
+  // Mostra feedback suave durante a carga inicial pós-OAuth para evitar flash de esqueletos vazios
+  const wasLocked = state.authGateState !== 'unlocked';
+  if (wasLocked) {
+    state.authGateState = 'checking';
+    const checkTitle = document.querySelector('#auth-gate-checking .auth-gate-checking-title');
+    if (checkTitle) {
+      checkTitle.textContent = 'Acesso liberado! Carregando seu painel e cronograma…';
+    }
+    syncAuthGateUI();
+  }
+
+  // Carrega dados do curso e cronograma antes de revelar o painel (com teto de 1.8s para manter agilidade)
+  const initialLoads = [];
   if (state.dataLoadedProfileId !== config.id) {
     state.dataLoadedProfileId = config.id;
-    loadData({ silent: false });
+    initialLoads.push(loadData({ silent: false }).catch(() => {}));
   }
-  hydrateCloudProfileState(user.uid, config.id);
-  hydrateStudentSchedule(user.uid, config.id);
+  initialLoads.push(hydrateCloudProfileState(user.uid, config.id).catch(() => {}));
+  initialLoads.push(hydrateStudentSchedule(user.uid, config.id).catch(() => {}));
+
+  if (wasLocked && initialLoads.length > 0) {
+    await Promise.race([
+      Promise.allSettled(initialLoads),
+      new Promise((resolve) => setTimeout(resolve, 1800))
+    ]);
+  }
+
+  state.authGateState = 'unlocked';
+  syncAuthGateUI();
+  renderActiveView();
 
   if (interactive) {
     toast(
@@ -1305,6 +1327,7 @@ const actions = {
 
   switchTab(tab) {
     if (!VALID_TABS.includes(tab)) return;
+    closeAllOverlays();
     state.activeTab = tab;
     window.location.hash = tab;
     renderActiveView();
@@ -2947,22 +2970,13 @@ function init() {
   document.getElementById('btn-sync-pending').addEventListener('click', () => actions.syncPending());
   document.getElementById('btn-theme').addEventListener('click', toggleTheme);
 
-  // Menu "Mais" no topo (mobile/tablet)
+  // Menu "Mais" no topo (mobile/tablet) — coordenado pelo gerenciador exclusivo de overlays
   const moreBtn = document.getElementById('btn-header-more');
   const moreMenu = document.getElementById('header-more-menu');
-  const closeMoreMenu = () => {
-    if (!moreMenu || !moreBtn) return;
-    moreMenu.classList.add('hidden');
-    moreBtn.setAttribute('aria-expanded', 'false');
-  };
 
   moreBtn?.addEventListener('click', (e) => {
     e.stopPropagation();
-    const isHidden = moreMenu?.classList.contains('hidden');
-    if (moreMenu) {
-      moreMenu.classList.toggle('hidden', !isHidden);
-      moreBtn.setAttribute('aria-expanded', String(Boolean(isHidden)));
-    }
+    toggleMoreMenu();
   });
 
   moreMenu?.querySelectorAll('[data-more-action]').forEach((item) => {
@@ -2989,7 +3003,7 @@ function init() {
   });
 
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') closeMoreMenu();
+    if (e.key === 'Escape') closeAllOverlays();
   });
 
   // Inicia o Auth Gate obrigatório — loadData() só será chamado após autenticação + permissão ativa

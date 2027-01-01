@@ -29,8 +29,14 @@ import {
   buildMatrixReportData,
   buildMatrixReportHtml,
   downloadMatrixScheduleXlsx,
+  estimateMatrixPrintPages,
   triggerMatrixPdfPrint
 } from './schedule-export.js';
+import {
+  closeAllOverlays,
+  closeExclusiveModal,
+  openExclusiveModal
+} from './overlay-manager.js';
 import {
   buildExportFromComparison,
   compareEditais
@@ -2273,13 +2279,34 @@ export function setupModals(getState, actions) {
     actions.toast('Prompt atualizado com os dados mais recentes do perfil.', 'info');
   });
 
+  const boxAiCopyFeedback = document.getElementById('ai-copy-feedback');
+  let aiCopyFeedbackTimer = null;
+
+  function showAiCopyFeedback(msg, tone = 'success') {
+    if (!boxAiCopyFeedback) return;
+    boxAiCopyFeedback.textContent = msg;
+    boxAiCopyFeedback.className = `ai-copy-feedback is-${tone}`;
+    boxAiCopyFeedback.classList.remove('hidden');
+    if (aiCopyFeedbackTimer) clearTimeout(aiCopyFeedbackTimer);
+    aiCopyFeedbackTimer = setTimeout(() => {
+      boxAiCopyFeedback.classList.add('hidden');
+    }, 5000);
+  }
+
   btnAiCopyOnly?.addEventListener('click', async () => {
     const text = txtAiPrompt?.value?.trim();
     if (!text) return;
+    const prevLabel = btnAiCopyOnly.textContent;
     try {
       await copyTextSafe(text);
+      btnAiCopyOnly.textContent = '✓ Prompt copiado!';
+      setTimeout(() => {
+        btnAiCopyOnly.textContent = prevLabel;
+      }, 2200);
+      showAiCopyFeedback('✓ Prompt estruturado copiado para a área de transferência!', 'success');
       actions.toast('Prompt estruturado copiado para a área de transferência!', 'success');
     } catch {
+      showAiCopyFeedback('Selecione o texto do prompt acima e copie manualmente (Ctrl+C).', 'warning');
       actions.toast('Selecione o texto do prompt e copie manualmente (Ctrl+C).', 'warning');
     }
   });
@@ -2289,14 +2316,32 @@ export function setupModals(getState, actions) {
     if (!text) return;
     const providerId = selAiProvider?.value || 'chatgpt';
     const provider = AI_PROVIDERS.find((p) => p.id === providerId) || AI_PROVIDERS[0];
+    let copied = false;
     try {
-      await copyTextSafe(text);
+      copied = await copyTextSafe(text);
     } catch {
-      // prossegue abrindo a IA mesmo se o navegador bloquear clipboard
+      copied = false;
     }
+
+    const hostLabel = provider.id === 'chatgpt' ? 'chatgpt.com' : provider.label;
+    showAiCopyFeedback(
+      copied
+        ? `✓ Prompt copiado! Confirme para abrir ${hostLabel} em uma nova aba.`
+        : `Prompt pronto! Confirme para abrir ${hostLabel} em uma nova aba.`,
+      'success'
+    );
+
+    const proceed = window.confirm(
+      `${copied ? 'Prompt copiado para a área de transferência!\n\n' : ''}Deseja abrir ${provider.label} (${hostLabel}) em uma nova aba?\n\nSe o texto não preencher automaticamente, cole com Ctrl+V.`
+    );
+    if (!proceed) {
+      actions.toast('Prompt mantido na área de transferência. Você pode colá-lo na IA quando preferir.', 'info');
+      return;
+    }
+
     const url = provider.buildUrl(text);
     window.open(url, '_blank', 'noopener,noreferrer');
-    actions.toast(`Prompt copiado! Abrindo ${provider.label} — cole (Ctrl+V) se não preencher automaticamente.`, 'success');
+    actions.toast(`Abrindo ${provider.label} em nova aba — cole (Ctrl+V) se necessário.`, 'success');
   });
 
   btnAiRunEndpoint?.addEventListener('click', async () => {
@@ -3366,8 +3411,8 @@ export function setupModals(getState, actions) {
             ? '<span class="badge badge-neutral">Convite</span>'
             : '<span class="badge badge-info">UID</span>';
         const activeBadge = isActive
-          ? '<span class="badge badge-success">Ativo</span>'
-          : '<span class="badge badge-danger">Revogado</span>';
+          ? '<span class="badge badge-success">Conta: Ativa</span>'
+          : '<span class="badge badge-danger">Conta: Expirada / Revogada</span>';
         const coursesStr = (row.allowedProfiles || []).join(', ');
 
         return `
@@ -3378,7 +3423,7 @@ export function setupModals(getState, actions) {
                 ${roleBadge}
                 ${kindBadge}
                 ${activeBadge}
-                ${row.lockProfile ? '<span class="badge badge-warning">lockProfile</span>' : ''}
+                ${row.lockProfile ? '<span class="badge badge-neutral" title="Troca de curso bloqueada; edição do cronograma interno liberada">🔒 Perfil bloqueado</span>' : ''}
               </div>
               <small class="field-hint">
                 ${escapeHtml(row.email || '—')}
@@ -3508,20 +3553,25 @@ export function setupModals(getState, actions) {
       roleBadge.className = `badge ${isExclusiveAdmin ? 'badge-danger' : 'badge-info'}`;
     }
 
+    const lockBadge = document.getElementById('fb-account-lock-badge');
     if (statusBadge) {
       if (fbError || state.firebaseStatus === 'error') {
         statusBadge.textContent = 'Erro Firestore';
         statusBadge.className = 'badge badge-danger';
       } else if (!perm) {
-        statusBadge.textContent = 'Sem vínculo';
+        statusBadge.textContent = 'Conta: Pendente';
         statusBadge.className = 'badge badge-warning';
       } else if (!perm.active) {
-        statusBadge.textContent = 'Desativado';
+        statusBadge.textContent = 'Conta: Expirada / Revogada';
         statusBadge.className = 'badge badge-danger';
       } else {
-        statusBadge.textContent = 'Vinculado (Firestore)';
+        statusBadge.textContent = 'Conta: Ativa';
         statusBadge.className = 'badge badge-success';
       }
+    }
+    if (lockBadge) {
+      const showLock = Boolean(perm && perm.active && !isExclusiveAdmin && perm.lockProfile);
+      lockBadge.classList.toggle('hidden', !showLock);
     }
 
     if (coursesEl) {
@@ -3536,7 +3586,7 @@ export function setupModals(getState, actions) {
           const p = window.ESTUDO_ALL_PROFILES?.[id] || window.ESTUDO_PROFILES?.[id];
           return (p?.appTitle || id).replace(/^Painel de Estudo\s*[—–-]\s*/i, '');
         });
-        coursesEl.textContent = `Cursos autorizados: ${labels.join(', ')}${perm.lockProfile ? ' (seletor bloqueado)' : ''}`;
+        coursesEl.textContent = `Cursos autorizados: ${labels.join(', ')}`;
       }
     }
 
@@ -3862,6 +3912,11 @@ export function setupModals(getState, actions) {
   function refreshScheduleExportPreview() {
     syncMatrixModeUI();
     const data = getCurrentMatrixReportData();
+    const pageEstimate = estimateMatrixPrintPages(data);
+    const pageEstEl = document.getElementById('sched-matrix-page-estimate');
+    if (pageEstEl) {
+      pageEstEl.textContent = `📄 ${pageEstimate.label}`;
+    }
     if (schedExportPreviewWrap) {
       schedExportPreviewWrap.innerHTML = buildMatrixReportHtml(data);
     }
@@ -3898,7 +3953,9 @@ export function setupModals(getState, actions) {
   btnSchedExportPdf?.addEventListener('click', () => {
     try {
       const data = refreshScheduleExportPreview();
+      const est = estimateMatrixPrintPages(data);
       closeModal('modal-schedule-export');
+      actions.toast(`Preparando impressão: ${est.label}.`, 'info');
       triggerMatrixPdfPrint(data, { paperSize: 'A4' });
     } catch (err) {
       actions.toast(err instanceof Error ? err.message : 'Erro ao preparar visualização PDF.', 'danger');
@@ -4294,17 +4351,9 @@ export function setupModals(getState, actions) {
 }
 
 function openModal(id) {
-  const el = document.getElementById(id);
-  if (!el) return;
-  el.classList.remove('hidden');
-  document.body.style.overflow = 'hidden';
+  openExclusiveModal(id);
 }
 
 function closeModal(id) {
-  const el = document.getElementById(id);
-  if (!el) return;
-  el.classList.add('hidden');
-  if (document.querySelectorAll('.modal-backdrop:not(.hidden)').length === 0) {
-    document.body.style.overflow = '';
-  }
+  closeExclusiveModal(id);
 }

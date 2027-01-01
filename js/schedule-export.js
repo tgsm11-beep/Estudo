@@ -841,13 +841,52 @@ function renderSingleWeekMatrixHtml(week, { showStatus = true, isLast = true } =
 }
 
 /**
+ * Estima de forma determinística a quantidade de páginas A4 Paisagem antes de chamar window.print().
+ * Com a quebra controlada (resumo em página própria quando ativo + 1 folha A4 paisagem por semana),
+ * evita explosão de páginas parciais/vazias.
+ */
+export function estimateMatrixPrintPages(reportData) {
+  const m = reportData?.meta || {};
+  const weeksCount = Array.isArray(reportData?.selectedWeeks) ? reportData.selectedWeeks.length : 0;
+  if (weeksCount === 0) {
+    return {
+      totalPages: 1,
+      summaryPages: 0,
+      weekPages: 0,
+      label: '1 página (sem semanas preenchidas)'
+    };
+  }
+  const hasSummary = Boolean(m.showStatusSummary);
+  const summaryPages = hasSummary ? (weeksCount > 18 ? 2 : 1) : 0;
+  const weekPages = weeksCount;
+  const totalPages = Math.max(1, summaryPages + weekPages);
+  const detail = hasSummary
+    ? `${summaryPages} resumo + ${weekPages} ${weekPages === 1 ? 'semana' : 'semanas'}`
+    : `${weekPages} ${weekPages === 1 ? 'semana' : 'semanas'}`;
+  return {
+    totalPages,
+    summaryPages,
+    weekPages,
+    label: `~${totalPages} ${totalPages === 1 ? 'página' : 'páginas'} A4 Paisagem (${detail})`
+  };
+}
+
+/**
  * Renderizador ÚNICO usado tanto na Prévia do Relatório quanto na impressão/PDF (@media print).
  */
 export function buildMatrixReportHtml(reportData) {
   const m = reportData?.meta || {};
   const weeks = reportData?.selectedWeeks || [];
 
-  const summaryHtml = m.showStatusSummary ? renderStatusSummaryHtml(reportData) : '';
+  const rawSummaryHtml = m.showStatusSummary ? renderStatusSummaryHtml(reportData) : '';
+  const summaryHtml =
+    rawSummaryHtml && weeks.length > 0
+      ? rawSummaryHtml.replace(
+          'class="matrix-status-summary"',
+          'class="matrix-status-summary has-following-weeks"'
+        )
+      : rawSummaryHtml;
+
   const weeksHtml =
     weeks.length === 0
       ? '<div class="matrix-empty-box">Nenhuma semana preenchida encontrada para o recorte selecionado.</div>'
@@ -888,7 +927,8 @@ export function buildMatrixReportHtml(reportData) {
 }
 
 /**
- * Dispara a impressão / salvamento em PDF (paisagem A4) usando EXATAMENTE o mesmo renderizador da Prévia.
+ * Dispara a impressão / salvamento em PDF (paisagem A4) usando EXATAMENTE o mesmo renderizador da Prévia,
+ * isolando o DOM de impressão apenas ao recorte filtrado ativo e limpando #pdf-print-root após imprimir.
  */
 export function triggerMatrixPdfPrint(reportData, { paperSize = 'A4' } = {}) {
   const root = document.getElementById('pdf-print-root');
@@ -903,7 +943,7 @@ export function triggerMatrixPdfPrint(reportData, { paperSize = 'A4' } = {}) {
     pageStyle.id = 'pdf-dynamic-page-style';
     document.head.appendChild(pageStyle);
   }
-  pageStyle.textContent = `@media print { @page { size: ${paper} landscape; margin: 8mm 9mm; } }`;
+  pageStyle.textContent = `@media print { @page { size: ${paper} landscape; margin: 8mm; } }`;
 
   const prevTitle = document.title;
   const slug = String(reportData?.meta?.profileId || 'estudo').replace(/[^a-z0-9-_]+/gi, '-');
@@ -919,17 +959,20 @@ export function triggerMatrixPdfPrint(reportData, { paperSize = 'A4' } = {}) {
     cleaned = true;
     document.title = prevTitle;
     document.body.classList.remove('is-printing-mentorship-pdf');
+    root.innerHTML = '';
     window.removeEventListener('afterprint', cleanup);
   };
   window.addEventListener('afterprint', cleanup);
 
-  setTimeout(() => {
-    try {
-      window.print();
-    } finally {
-      setTimeout(cleanup, 1200);
-    }
-  }, 120);
+  requestAnimationFrame(() => {
+    setTimeout(() => {
+      try {
+        window.print();
+      } finally {
+        setTimeout(cleanup, 1500);
+      }
+    }, 60);
+  });
 
   return true;
 }

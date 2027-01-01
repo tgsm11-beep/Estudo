@@ -280,26 +280,29 @@
           </button>
           <div id="header-more-menu" class="header-more-menu hidden" role="menu">
             <div id="header-more-status" class="header-more-status">Carregando status…</div>
+            <div class="header-more-group-label" aria-hidden="true">Conta</div>
             <button type="button" class="header-more-item" role="menuitem" data-more-action="firebase-auth">
-              <span>🔐</span> <span id="more-auth-label">Conta &amp; Login (Firebase)</span>
+              <span>🔐</span> <span id="more-auth-label">Conta &amp; Login</span>
             </button>
             <div class="header-more-sep" role="separator"></div>
+            <div class="header-more-group-label" aria-hidden="true">Estudo &amp; Relatórios</div>
             <button type="button" class="header-more-item" role="menuitem" data-more-action="schedule-export">
               <span>👁</span> Prévia do Relatório (PDF / Excel)
-            </button>
-            <button type="button" class="header-more-item" role="menuitem" data-more-action="compare-editais">
-              <span>⇄</span> Comparar Editais
-            </button>
-            <button type="button" class="header-more-item" role="menuitem" data-more-action="ai-schedule">
-              <span>✨</span> IA Cronograma
-            </button>
-            <button type="button" class="header-more-item" role="menuitem" data-more-action="pdf-report">
-              <span>📄</span> Exportar PDF (Mentoria)
             </button>
             <button type="button" class="header-more-item" role="menuitem" data-more-action="pomodoro">
               <span>⏱</span> Cronômetro Pomodoro
             </button>
+            <button type="button" class="header-more-item" role="menuitem" data-more-action="ai-schedule">
+              <span>✨</span> IA Cronograma
+            </button>
+            <button type="button" class="header-more-item" role="menuitem" data-more-action="compare-editais">
+              <span>⇄</span> Comparar Editais
+            </button>
+            <button type="button" class="header-more-item" role="menuitem" data-more-action="pdf-report">
+              <span>📄</span> Relatório Executivo (Mentoria)
+            </button>
             <div class="header-more-sep" role="separator"></div>
+            <div class="header-more-group-label" aria-hidden="true">Sistema</div>
             <button type="button" class="header-more-item" role="menuitem" data-more-action="refresh">
               <span>↻</span> Atualizar dados
             </button>
@@ -1442,6 +1445,12 @@
           </div>
         </details>
 
+        <div id="ai-copy-feedback" class="ai-copy-feedback hidden" role="status" aria-live="polite"></div>
+
+        <p class="field-hint ai-external-notice">
+          ℹ Ao clicar em <strong>"Copiar prompt + abrir IA ↗"</strong>, o prompt é copiado e o site externo selecionado (ex.: <code>chatgpt.com</code>) será aberto em uma nova aba após sua confirmação.
+        </p>
+
         <div class="modal-footer">
           <button type="button" class="btn btn-secondary btn-sm" id="btn-ai-copy-only">Copiar prompt</button>
           <div class="modal-footer-right">
@@ -1774,7 +1783,8 @@
                 <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                   <strong id="fb-account-name">—</strong>
                   <span id="fb-account-role-badge" class="badge badge-info">Aluno</span>
-                  <span id="fb-account-status-badge" class="badge badge-success">Ativo</span>
+                  <span id="fb-account-status-badge" class="badge badge-success">Conta: Ativa</span>
+                  <span id="fb-account-lock-badge" class="badge badge-neutral hidden" title="Troca de curso bloqueada pelo mentor; edição do cronograma interno liberada">🔒 Perfil bloqueado</span>
                 </div>
                 <small id="fb-account-email" class="field-hint">—</small>
               </div>
@@ -1979,6 +1989,7 @@
               <input id="sched-matrix-show-summary" type="checkbox" checked>
               <span>Exibir <strong>Resumo de Status</strong> consolidado (totais e %)</span>
             </label>
+            <span class="badge badge-info matrix-page-estimate-badge" id="sched-matrix-page-estimate" title="Estimativa de folhas A4 Paisagem para o recorte atual">📄 —</span>
             <span class="field-hint matrix-filled-badge" id="sched-matrix-filled-info">—</span>
           </div>
         </div>

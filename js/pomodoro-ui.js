@@ -11,6 +11,7 @@ import {
   selectPomodoroPreset,
   startPomodoro
 } from './pomodoro.js';
+import { closeExclusiveModal, openExclusiveModal } from './overlay-manager.js';
 
 const RING_CIRCUMFERENCE = 2 * Math.PI * 80; // r=80 -> ~502.65
 
@@ -398,8 +399,7 @@ export function setupPomodoroUI(getState, actions) {
 
   function openModal() {
     populateDropdowns();
-    modalEl?.classList.remove('hidden');
-    document.body.style.overflow = 'hidden';
+    openExclusiveModal(modalEl || 'modal-pomodoro');
     reconcileNow();
   }
 
