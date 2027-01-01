@@ -951,7 +951,7 @@ async function applyFirebasePermissionSession(user, permResult, { interactive = 
   const initialLoads = [];
   if (state.dataLoadedProfileId !== config.id) {
     state.dataLoadedProfileId = config.id;
-    initialLoads.push(loadData({ silent: false }).catch(() => {}));
+    initialLoads.push(loadData({ silent: false, bypassGateCheck: true }).catch(() => {}));
   }
   initialLoads.push(hydrateCloudProfileState(user.uid, config.id).catch(() => {}));
   initialLoads.push(hydrateStudentSchedule(user.uid, config.id).catch(() => {}));
@@ -965,7 +965,9 @@ async function applyFirebasePermissionSession(user, permResult, { interactive = 
 
   state.authGateState = 'unlocked';
   syncAuthGateUI();
-  renderActiveView();
+  if (state.analytics) {
+    renderActiveView();
+  }
 
   if (interactive) {
     toast(
@@ -1203,9 +1205,11 @@ function renderActiveView() {
   pomodoro?.syncUI();
 }
 
-async function loadData({ silent = false } = {}) {
-  // Bloqueio estrito de dados: nunca busca dados do curso enquanto o Auth Gate estiver ativo
-  if (state.authGateState !== 'unlocked') {
+async function loadData({ silent = false, bypassGateCheck = false } = {}) {
+  // Bloqueio estrito de dados: nunca busca dados do curso sem autenticação e permissão ativa confirmadas
+  const hasVerifiedActiveSession =
+    bypassGateCheck && state.firebaseStatus === 'signed_in' && Boolean(state.firebasePermission?.active);
+  if (state.authGateState !== 'unlocked' && !hasVerifiedActiveSession) {
     return;
   }
 
