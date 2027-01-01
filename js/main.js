@@ -34,6 +34,11 @@ import {
 } from './firebase-auth.js';
 import { setupModals } from './modals.js';
 import { closeAllOverlays, closeMoreMenu, toggleMoreMenu } from './overlay-manager.js';
+import {
+  loadQuestionGoalConfig,
+  normalizeQuestionGoalConfig,
+  saveQuestionGoalConfig
+} from './question-goals.js';
 import { setupPomodoroUI } from './pomodoro-ui.js';
 import {
   parseControlePorBloco,
@@ -316,6 +321,8 @@ function updateAuthHeaderButton() {
 
 async function hydrateStudentSchedule(uid, profileId) {
   if (!uid || !profileId) return;
+  state.questionGoal = loadQuestionGoalConfig(profileId);
+  config.questionGoal = state.questionGoal;
   const localItems = normalizeScheduleItemsList(loadCustomScheduleLocal(uid, profileId));
   state.customScheduleItems = localItems;
   state.customScheduleSyncStatus = localItems.length > 0 ? 'idle' : 'idle';
@@ -325,12 +332,17 @@ async function hydrateStudentSchedule(uid, profileId) {
 
   try {
     const doc = await loadStudentSchedule(uid);
-    if (doc?.profiles?.[profileId]?.items && Array.isArray(doc.profiles[profileId].items)) {
-      const cloudItems = normalizeScheduleItemsList(doc.profiles[profileId].items);
+    const profData = doc?.profiles?.[profileId];
+    if (profData?.questionGoal && typeof profData.questionGoal === 'object') {
+      state.questionGoal = saveQuestionGoalConfig(profData.questionGoal, profileId);
+      config.questionGoal = state.questionGoal;
+    }
+    if (profData?.items && Array.isArray(profData.items)) {
+      const cloudItems = normalizeScheduleItemsList(profData.items);
       state.customScheduleItems = saveCustomScheduleLocal(uid, profileId, cloudItems);
       state.customScheduleSyncStatus = 'synced';
       if (state.activeTab === 'plano' && state.analytics) {
-        renderActiveView();
+        recomputeAndRender();
       }
     } else if (localItems.length > 0) {
       state.customScheduleSyncStatus = 'idle';
@@ -2706,9 +2718,15 @@ const actions = {
     modals.openScheduleExportModal(opts);
   },
 
-  async _persistCustomSchedule(nextItems, successMsg = 'Cronograma salvo na nuvem (Firestore)!') {
+  async _persistCustomSchedule(nextItems, successMsg = 'Cronograma salvo na nuvem (Firestore)!', questionGoalOverride = null) {
     const uid = state.firebaseUser?.uid || '';
     const normalized = normalizeScheduleItemsList(nextItems);
+    const activeQGoal = questionGoalOverride
+      ? saveQuestionGoalConfig(questionGoalOverride, config.id)
+      : state.questionGoal || loadQuestionGoalConfig(config.id);
+    state.questionGoal = activeQGoal;
+    config.questionGoal = activeQGoal;
+
     state.customScheduleItems = saveCustomScheduleLocal(uid, config.id, normalized);
     state.customScheduleSyncStatus = uid ? 'saving' : 'idle';
     if (state.activeTab === 'plano') renderActiveView();
@@ -2719,7 +2737,7 @@ const actions = {
     }
 
     try {
-      await saveStudentScheduleProfile(uid, config.id, normalized, state.firebaseUser);
+      await saveStudentScheduleProfile(uid, config.id, normalized, state.firebaseUser, activeQGoal);
       state.customScheduleSyncStatus = 'synced';
       if (state.activeTab === 'plano') renderActiveView();
       if (successMsg) toast(successMsg, 'success');
@@ -2733,10 +2751,38 @@ const actions = {
     }
   },
 
-  async replaceStudentSchedule(items = [], goalPatch = null) {
+  async saveQuestionGoal(rawQuestionGoal, { silent = false } = {}) {
+    const normalized = saveQuestionGoalConfig(rawQuestionGoal, config.id);
+    state.questionGoal = normalized;
+    config.questionGoal = normalized;
+    recomputeAndRender();
+    const uid = state.firebaseUser?.uid || '';
+    if (uid) {
+      try {
+        await saveStudentScheduleProfile(
+          uid,
+          config.id,
+          state.customScheduleItems || [],
+          state.firebaseUser,
+          normalized
+        );
+      } catch {
+        // mantém salvo localmente se offline
+      }
+    }
+    if (!silent) toast('Meta flexível de questões atualizada!', 'success');
+    return normalized;
+  },
+
+  async replaceStudentSchedule(items = [], goalPatch = null, questionGoal = null) {
     if (!state.firebaseUser?.uid) {
       toast('Entre com sua conta para salvar o cronograma.', 'warning');
       return false;
+    }
+    if (questionGoal && typeof questionGoal === 'object') {
+      const savedQ = saveQuestionGoalConfig(questionGoal, config.id);
+      state.questionGoal = savedQ;
+      config.questionGoal = savedQ;
     }
     if (goalPatch && typeof goalPatch === 'object') {
       const nextGoal = normalizeStudyGoal({ ...(config.studyGoal || {}), ...goalPatch });
@@ -2748,7 +2794,8 @@ const actions = {
     const list = (Array.isArray(items) ? items : []).map((it, idx) => normalizeScheduleItem(it, idx));
     const ok = await actions._persistCustomSchedule(
       list,
-      `Cronograma criado com ${list.length} disciplina(s) e salvo na sua conta!`
+      `Cronograma criado com ${list.length} disciplina(s) e salvo na sua conta!`,
+      state.questionGoal
     );
     if (state.activeTab !== 'plano') {
       actions.switchTab('plano');
@@ -2834,7 +2881,8 @@ const actions = {
             bloco: structureMode === 'enxuto' ? 'Único' : 'A',
             days: dayCycle[i % dayCycle.length],
             minutes: defaultMin,
-            questionsGoal: 20,
+            questionsMode: 'auto',
+            questionsGoal: 0,
             priority: i < 4 ? 'alta' : i < 8 ? 'media' : 'baixa'
           },
           existing.length + additions.length

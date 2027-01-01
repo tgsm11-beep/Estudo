@@ -13,6 +13,10 @@ import {
   normalizeSyllabusSubjectKey,
   normalizeSyllabusTopicKey
 } from './planner.js';
+import {
+  QUESTION_DAY_KEYS,
+  computeSessionQuestionTarget
+} from './question-goals.js';
 
 /**
  * Aplica operações locais pendentes do Editor de Edital sobre os itens base,
@@ -996,7 +1000,20 @@ export function extendPlanWeeksToGoal(sheetWeeks = [], goalData = null, extended
 
   const startMs = parseISODateUTC(goal?.startDate) ?? anchorFromSheetMs ?? Date.UTC(2026, 11, 28);
   const daysPerWeek = Math.max(1, Math.min(7, Math.round(Number(goal?.daysPerWeek) || 6)));
-  const avgQuestions = Math.max(1, Math.round(Number(goalData?.counts?.avgQuestionsPerBlock) || 25));
+  const activeQuestionGoal =
+    (typeof window !== 'undefined' && window.ESTUDO_CONFIG?.questionGoal) || null;
+  const fallbackQuestions = Math.max(0, Math.round(Number(goalData?.counts?.avgQuestionsPerBlock) || 20));
+  const resolveSuggestedQ = (weekNum, dOffset, sessionsInDay) => {
+    if (activeQuestionGoal) {
+      return computeSessionQuestionTarget({
+        questionGoal: activeQuestionGoal,
+        weekNum,
+        dayKey: QUESTION_DAY_KEYS[dOffset] || 'seg',
+        sessionsInDay
+      });
+    }
+    return fallbackQuestions;
+  };
   const blockMins = Math.max(15, Math.round(Number(goal?.blockMinutes ?? goal?.minutesPerBlock) || 75));
   const estTimeStr = formatMinutesHHMM(blockMins);
 
@@ -1040,14 +1057,15 @@ export function extendPlanWeeksToGoal(sheetWeeks = [], goalData = null, extended
             if (!suggestedBlock) return s;
             const blkTag = !isEnxuto && suggestedBlock.bloco ? ` (Bloco ${suggestedBlock.bloco})` : '';
             const revPrefix = suggestedBlock.isCommonReview ? '[Revisão] ' : '';
+            const qVal = resolveSuggestedQ(w, dOffset, Math.max(1, suggestedList.length));
             return {
               ...s,
               isSuggested: true,
               status: 'Sugerida',
               activity: `${revPrefix}${suggestedBlock.sigla} — ${suggestedBlock.filtro}${blkTag}`,
-              questions: String(avgQuestions),
+              questions: qVal > 0 ? String(qVal) : '0',
               time: estTimeStr,
-              questionsNum: avgQuestions,
+              questionsNum: qVal,
               timeMinutes: blockMins,
               priority: suggestedBlock.priority || 'media',
               priorityCode: suggestedBlock.priorityCode || 'P2',
@@ -1092,7 +1110,8 @@ export function extendPlanWeeksToGoal(sheetWeeks = [], goalData = null, extended
           const blkTag = !isEnxuto && suggestedBlock.bloco ? ` (Bloco ${suggestedBlock.bloco})` : '';
           const revPrefix = suggestedBlock.isCommonReview ? '[Revisão] ' : '';
           activity = `${revPrefix}${suggestedBlock.sigla} — ${suggestedBlock.filtro}${blkTag}`;
-          questions = String(avgQuestions);
+          const qVal = resolveSuggestedQ(w, dOffset, Math.max(1, suggestedList.length));
+          questions = qVal > 0 ? String(qVal) : '0';
           time = estTimeStr;
           checked = false;
           isSuggested = true;

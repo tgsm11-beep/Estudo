@@ -491,7 +491,7 @@
         <div class="form-grid-2">
           <div class="form-field">
             <label for="plan-questions">Questões / Páginas</label>
-            <input id="plan-questions" type="text" placeholder="Ex.: 25">
+            <input id="plan-questions" type="text" placeholder="Ex.: 20 (ou 0 em leitura pura)">
           </div>
           <div class="form-field">
             <label for="plan-time">Tempo de Leitura (HH:MM)</label>
@@ -1158,6 +1158,68 @@
             </div>
           </div>
         </div>
+
+        <details class="wizard-schedule-box wizard-qgoal-box" id="wiz-qgoal-details" open>
+          <summary class="wizard-qgoal-summary">
+            <strong>3. Meta Flexível de Questões (por dia, semana, progressão ou 0 em leitura pura)</strong>
+            <span class="badge badge-info" id="wiz-q-criteria-pill">Meta configurável</span>
+          </summary>
+
+          <div class="form-grid-3" style="margin-top:10px;">
+            <div class="form-field">
+              <label for="wiz-q-base-mode">Tipo de meta base</label>
+              <select id="wiz-q-base-mode">
+                <option value="daily">Por dia (questões/dia)</option>
+                <option value="weekly">Por semana (questões/semana)</option>
+                <option value="none">0 — Leitura / revisão pura</option>
+              </select>
+            </div>
+            <div class="form-field" id="wiz-q-base-value-wrap">
+              <label for="wiz-q-base-value" id="wiz-q-base-value-label">Meta base (questões/dia)</label>
+              <input id="wiz-q-base-value" type="number" min="0" max="5000" step="1" value="20">
+            </div>
+            <div class="form-field">
+              <label for="wiz-q-day-mode">Variação Seg–Dom</label>
+              <select id="wiz-q-day-mode">
+                <option value="multiplier">Multiplicador (ex.: 1x, 0x, 1.5x)</option>
+                <option value="fixed">Valor exato por dia (0 = leitura pura)</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="qgoal-days-grid" id="wiz-q-days-grid" aria-label="Meta ou multiplicador por dia da semana">
+            <label class="qgoal-day-cell"><span>Seg</span><input type="number" step="0.25" min="0" max="1000" data-wiz-qday="seg" value="1"></label>
+            <label class="qgoal-day-cell"><span>Ter</span><input type="number" step="0.25" min="0" max="1000" data-wiz-qday="ter" value="1"></label>
+            <label class="qgoal-day-cell"><span>Qua</span><input type="number" step="0.25" min="0" max="1000" data-wiz-qday="qua" value="1"></label>
+            <label class="qgoal-day-cell"><span>Qui</span><input type="number" step="0.25" min="0" max="1000" data-wiz-qday="qui" value="1"></label>
+            <label class="qgoal-day-cell"><span>Sex</span><input type="number" step="0.25" min="0" max="1000" data-wiz-qday="sex" value="1"></label>
+            <label class="qgoal-day-cell"><span>Sáb</span><input type="number" step="0.25" min="0" max="1000" data-wiz-qday="sab" value="1"></label>
+            <label class="qgoal-day-cell"><span>Dom</span><input type="number" step="0.25" min="0" max="1000" data-wiz-qday="dom" value="0"></label>
+          </div>
+
+          <div class="form-grid-3" style="margin-top:10px;">
+            <div class="form-field">
+              <label for="wiz-q-prog-mode">Progressão por semana / ciclo</label>
+              <select id="wiz-q-prog-mode">
+                <option value="none">Sem progressão (estável)</option>
+                <option value="monthly_pct">Rampa percentual (+X% a cada 4 sem.)</option>
+                <option value="phases">Faixas de semanas (Base 80% → 100% → Reta Final 125%)</option>
+              </select>
+            </div>
+            <div class="form-field" id="wiz-q-ramp-wrap">
+              <label for="wiz-q-ramp-pct">Rampa mensal (% a cada 4 sem.)</label>
+              <input id="wiz-q-ramp-pct" type="number" min="-50" max="200" step="5" value="10">
+            </div>
+            <div class="form-field">
+              <label for="wiz-q-cap">Teto diário de reta final (0 = sem teto)</label>
+              <input id="wiz-q-cap" type="number" min="0" max="1000" step="5" value="0">
+            </div>
+          </div>
+
+          <p class="field-hint" id="wiz-q-preview-hint" style="margin:6px 0 0;">
+            Semana 1: — · Semana 8: — · Você também pode sobrescrever a meta em cada disciplina/bloco.
+          </p>
+        </details>
 
         <div class="cycle-preview-bar" id="wiz-preview-bar">
           <div>

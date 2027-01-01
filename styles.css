@@ -6988,6 +6988,50 @@ body.role-student #btn-sync-pending {
 }
 
 /* ==================== Curadoria Menu Mais, IA Feedback & Ergonomia Mobile (P2/P3) ==================== */
+.wizard-qgoal-box {
+  margin-top: 12px;
+}
+
+.wizard-qgoal-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  cursor: pointer;
+  list-style: none;
+}
+
+.qgoal-days-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.qgoal-day-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.qgoal-day-cell input {
+  width: 100%;
+  text-align: center;
+  padding: 5px 4px;
+  font-size: 0.8rem;
+}
+
+@media (max-width: 600px) {
+  .qgoal-days-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
 .header-more-group-label {
   font-size: 0.68rem;
   font-weight: 700;

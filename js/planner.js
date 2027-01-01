@@ -5,6 +5,10 @@ import {
   normalizePriority,
   priorityToWeight
 } from './priority.js';
+import {
+  QUESTION_DAY_KEYS,
+  computeSessionQuestionTarget
+} from './question-goals.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -410,12 +414,19 @@ export function generateStudyPlanWeeks({
   targetWeeks = 16,
   daysPerWeek = 6,
   minutesPerBlock = 75,
-  questionsPerBlock = 25
+  questionsPerBlock = null,
+  questionGoal = null
 }) {
   const blockLabels = blocksMode === 'single' ? ['A'] : ['A', 'B', 'C'];
   const safeWeeks = Math.max(1, Math.min(MAX_GOAL_WEEKS, Math.round(Number(targetWeeks) || 16)));
   const safeDays = Math.max(1, Math.min(7, Math.round(Number(daysPerWeek) || 6)));
   const timeStr = formatMinutesHHMM(minutesPerBlock);
+  const effectiveQGoal =
+    questionGoal && typeof questionGoal === 'object'
+      ? questionGoal
+      : questionsPerBlock !== null && questionsPerBlock !== undefined
+        ? { baseMode: 'daily', baseValue: Math.max(0, Math.round(Number(questionsPerBlock) || 0)), dayVariationMode: 'multiplier' }
+        : null;
 
   // Intercala blocos proporcionalmente por matéria
   const scored = [];
@@ -448,11 +459,13 @@ export function generateStudyPlanWeeks({
   const planWeeks = [];
 
   for (let w = 0; w < safeWeeks; w++) {
+    const weekNum = w + 1;
     const days = [];
     for (let d = 0; d < 7; d++) {
       const dateMs = startMs + (w * 7 + d) * DAY_MS;
       const sessions = [];
       const isStudyDay = d < safeDays;
+      const dayKey = QUESTION_DAY_KEYS[d] || 'seg';
 
       if (isStudyDay && cursor < orderedBlocks.length) {
         const countToday = Math.min(
@@ -460,12 +473,19 @@ export function generateStudyPlanWeeks({
           basePerDay + (globalStudyDayIdx < extraDays ? 1 : 0)
         );
         globalStudyDayIdx++;
-        for (let s = 0; s < countToday && cursor < orderedBlocks.length; s++) {
+        const actualToday = Math.min(countToday, orderedBlocks.length - cursor);
+        for (let s = 0; s < actualToday && cursor < orderedBlocks.length; s++) {
           const blk = orderedBlocks[cursor++];
           const suffix = blocksMode === 'single' ? '' : ` (Bloco ${blk.bloco})`;
+          const qTarget = computeSessionQuestionTarget({
+            questionGoal: effectiveQGoal,
+            weekNum,
+            dayKey,
+            sessionsInDay: Math.max(1, actualToday)
+          });
           sessions.push({
             activity: `${blk.sigla} — ${blk.topic}${suffix}`,
-            questions: questionsPerBlock,
+            questions: qTarget,
             time: timeStr
           });
         }
@@ -481,7 +501,7 @@ export function generateStudyPlanWeeks({
     }
 
     planWeeks.push({
-      weekNum: w + 1,
+      weekNum,
       days
     });
   }

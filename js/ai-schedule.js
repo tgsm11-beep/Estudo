@@ -228,6 +228,17 @@ export function buildAiSchedulePrompt(state = {}, config = {}, options = {}) {
     `- Concurso / Perfil: ${p.profile.exam} (${p.profile.id})`,
     `- Estrutura atual: ${structLabel}`,
     `- Tempo médio por bloco: ${p.profile.blockMinutes} min`,
+    `- Meta de questões: ${(() => {
+      const qg = cfg?.questionGoal;
+      if (!qg) return 'Flexível/editável pelo aluno (permite 0 em leitura/revisão pura)';
+      if (qg.baseMode === 'none' || (qg.dayVariationMode !== 'fixed' && Number(qg.baseValue) === 0)) {
+        return 'Leitura/revisão pura (0 questões obrigatórias; sobrescrita por disciplina permitida)';
+      }
+      const base = qg.baseMode === 'weekly' ? `${qg.baseValue} q/semana` : `${qg.baseValue} q/dia`;
+      const prog = qg.progressionMode === 'monthly_pct' ? ` · rampa ${qg.monthlyRampPct}%/mês` : qg.progressionMode === 'phases' ? ' · progressão por faixas de semanas' : '';
+      const cap = Number(qg.finalStretchCap) > 0 ? ` · teto ${qg.finalStretchCap}/dia` : '';
+      return `Meta variável (${base}${prog}${cap}; respeitar dias com 0 para leitura/revisão pura)`;
+    })()}`,
     `- Disponibilidade: ${p.goal.daysPerWeek} dias/semana × ${fmtDec(p.goal.hoursPerDay)} h/dia = ${fmtDec(p.goal.hoursPerWeekBudget)} h/semana`,
     `- Horizonte da meta: ${p.goal.targetWeeks} semanas (semana atual: ${p.goal.currentWeek}; fim previsto: ${p.goal.endDateBR || '—'}; restam ~${fmtDec(p.goal.remainingWeeks)} sem.)`,
     `- Capacidade vs. Demanda: ${fmtDec(p.goal.hoursNeeded, 0)}h estimadas para ${fmtDec(p.goal.hoursAvailable, 0)}h disponíveis${p.goal.utilizationPct !== null ? ` (${p.goal.utilizationPct}% da capacidade; sugestão: ${p.goal.suggestedWeeks} sem.)` : ''}`,

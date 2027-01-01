@@ -667,6 +667,10 @@ export function normalizeScheduleItem(raw = {}, fallbackIndex = 0) {
 
   const rawQ = Number(raw.questionsGoal);
   const questionsGoal = Number.isFinite(rawQ) ? Math.min(1000, Math.max(0, Math.round(rawQ))) : 0;
+  const questionsMode =
+    raw.questionsMode === 'auto' || raw.questionsMode === 'custom'
+      ? raw.questionsMode
+      : 'auto';
 
   const rawPrio = String(raw.priority || 'media').trim().toLowerCase();
   const priority = rawPrio === 'alta' || rawPrio === 'p1' ? 'alta' : rawPrio === 'baixa' || rawPrio === 'p3' ? 'baixa' : 'media';
@@ -678,6 +682,7 @@ export function normalizeScheduleItem(raw = {}, fallbackIndex = 0) {
     bloco,
     days,
     minutes,
+    questionsMode,
     questionsGoal,
     priority,
     notes: String(raw.notes || '').trim().slice(0, 300),
@@ -714,7 +719,7 @@ export async function loadStudentSchedule(uid) {
   };
 }
 
-export async function saveStudentScheduleProfile(uid, profileId, items = [], actorUser = null) {
+export async function saveStudentScheduleProfile(uid, profileId, items = [], actorUser = null, questionGoal = null) {
   const cleanUid = String(uid || '').trim();
   const cleanProfileId = String(profileId || '').trim().toLowerCase().slice(0, 64);
   if (!cleanUid || !cleanProfileId) {
@@ -740,13 +745,21 @@ export async function saveStudentScheduleProfile(uid, profileId, items = [], act
   const normalizedItems = normalizeScheduleItemsList(items);
   const nowIso = new Date().toISOString();
   const updatedBy = String(actorUser?.email || actorUser?.uid || cleanUid).trim().slice(0, 128);
+  const prevQuestionGoal = existingProfiles[cleanProfileId]?.questionGoal || null;
+  const resolvedQuestionGoal =
+    questionGoal && typeof questionGoal === 'object' ? questionGoal : prevQuestionGoal;
+
+  const profilePayload = {
+    items: normalizedItems,
+    updatedAt: nowIso
+  };
+  if (resolvedQuestionGoal) {
+    profilePayload.questionGoal = resolvedQuestionGoal;
+  }
 
   const nextProfiles = {
     ...existingProfiles,
-    [cleanProfileId]: {
-      items: normalizedItems,
-      updatedAt: nowIso
-    }
+    [cleanProfileId]: profilePayload
   };
 
   // Mantém no máximo 30 perfis por documento (conforme firestore.rules)

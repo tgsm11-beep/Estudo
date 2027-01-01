@@ -38,6 +38,13 @@ import {
   openExclusiveModal
 } from './overlay-manager.js';
 import {
+  QUESTION_DAY_KEYS,
+  computeWeeklyQuestionEstimate,
+  describeQuestionGoalCriteria,
+  loadQuestionGoalConfig,
+  normalizeQuestionGoalConfig
+} from './question-goals.js';
+import {
   buildExportFromComparison,
   compareEditais
 } from './edital-compare.js';
@@ -1847,11 +1854,99 @@ export function setupModals(getState, actions) {
     }
   }
 
-  function buildStudentScheduleItemsFromWizard(subjects, est) {
+  const selWizQBaseMode = document.getElementById('wiz-q-base-mode');
+  const inpWizQBaseVal = document.getElementById('wiz-q-base-value');
+  const lblWizQBaseVal = document.getElementById('wiz-q-base-value-label');
+  const wrapWizQBaseVal = document.getElementById('wiz-q-base-value-wrap');
+  const selWizQDayMode = document.getElementById('wiz-q-day-mode');
+  const selWizQProgMode = document.getElementById('wiz-q-prog-mode');
+  const inpWizQRampPct = document.getElementById('wiz-q-ramp-pct');
+  const wrapWizQRamp = document.getElementById('wiz-q-ramp-wrap');
+  const inpWizQCap = document.getElementById('wiz-q-cap');
+  const pillWizQCriteria = document.getElementById('wiz-q-criteria-pill');
+  const hintWizQPreview = document.getElementById('wiz-q-preview-hint');
+
+  function readWizardQuestionGoal() {
+    const dayValues = {};
+    QUESTION_DAY_KEYS.forEach((dk) => {
+      const inp = document.querySelector(`[data-wiz-qday="${dk}"]`);
+      dayValues[dk] = inp ? Number(inp.value) : 1;
+    });
+    return normalizeQuestionGoalConfig({
+      baseMode: selWizQBaseMode?.value || 'daily',
+      baseValue: Number(inpWizQBaseVal?.value ?? 20),
+      dayVariationMode: selWizQDayMode?.value || 'multiplier',
+      dayValues,
+      progressionMode: selWizQProgMode?.value || 'none',
+      monthlyRampPct: Number(inpWizQRampPct?.value ?? 10),
+      finalStretchCap: Number(inpWizQCap?.value ?? 0)
+    });
+  }
+
+  function populateWizardQuestionGoal(rawCfg) {
+    const cfg = normalizeQuestionGoalConfig(rawCfg);
+    if (selWizQBaseMode) selWizQBaseMode.value = cfg.baseMode;
+    if (inpWizQBaseVal) inpWizQBaseVal.value = String(cfg.baseValue);
+    if (selWizQDayMode) selWizQDayMode.value = cfg.dayVariationMode;
+    if (selWizQProgMode) selWizQProgMode.value = cfg.progressionMode;
+    if (inpWizQRampPct) inpWizQRampPct.value = String(cfg.monthlyRampPct);
+    if (inpWizQCap) inpWizQCap.value = String(cfg.finalStretchCap);
+    QUESTION_DAY_KEYS.forEach((dk) => {
+      const inp = document.querySelector(`[data-wiz-qday="${dk}"]`);
+      if (inp) {
+        inp.step = cfg.dayVariationMode === 'fixed' ? '1' : '0.25';
+        inp.value = String(cfg.dayValues[dk]);
+      }
+    });
+    syncWizardQuestionGoalUI();
+  }
+
+  function syncWizardQuestionGoalUI() {
+    const cfg = readWizardQuestionGoal();
+    const isNone = cfg.baseMode === 'none';
+    if (wrapWizQBaseVal) wrapWizQBaseVal.classList.toggle('hidden', isNone);
+    if (lblWizQBaseVal) {
+      lblWizQBaseVal.textContent =
+        cfg.baseMode === 'weekly' ? 'Meta base (questões/semana)' : 'Meta base (questões/dia)';
+    }
+    if (wrapWizQRamp) wrapWizQRamp.classList.toggle('hidden', cfg.progressionMode !== 'monthly_pct');
+    QUESTION_DAY_KEYS.forEach((dk) => {
+      const inp = document.querySelector(`[data-wiz-qday="${dk}"]`);
+      if (inp) {
+        inp.step = cfg.dayVariationMode === 'fixed' ? '1' : '0.25';
+        inp.disabled = isNone;
+      }
+    });
+    const desc = describeQuestionGoalCriteria(cfg);
+    if (pillWizQCriteria) pillWizQCriteria.textContent = desc.shortLabel;
+    if (hintWizQPreview) {
+      const w1 = computeWeeklyQuestionEstimate(cfg, 1);
+      const w8 = computeWeeklyQuestionEstimate(cfg, 8);
+      hintWizQPreview.textContent = isNone
+        ? 'Modo leitura/revisão pura (0 questões obrigatórias). Você ainda pode definir questões manualmente em disciplinas específicas.'
+        : `Semana 1: ~${w1.total} q/sem · Semana 8: ~${w8.total} q/sem · ${desc.fullLabel}`;
+    }
+    return cfg;
+  }
+
+  [selWizQBaseMode, inpWizQBaseVal, selWizQDayMode, selWizQProgMode, inpWizQRampPct, inpWizQCap].forEach((el) => {
+    el?.addEventListener('input', syncWizardQuestionGoalUI);
+    el?.addEventListener('change', syncWizardQuestionGoalUI);
+  });
+  document.querySelectorAll('[data-wiz-qday]').forEach((inp) => {
+    inp.addEventListener('input', syncWizardQuestionGoalUI);
+    inp.addEventListener('change', syncWizardQuestionGoalUI);
+  });
+
+  function buildStudentScheduleItemsFromWizard(subjects, est, questionGoal) {
     const dayOrder = ['seg', 'ter', 'qua', 'qui', 'sex', 'sab', 'dom'];
     const activeDays = dayOrder.slice(0, Math.max(1, Math.min(7, Number(est.daysPerWeek) || 6)));
     const singleBlock = selWizBlocksMode?.value === 'single';
     const blocks = ['A', 'B', 'C'];
+    const fallbackQ =
+      questionGoal?.baseMode === 'none'
+        ? 0
+        : Math.max(0, Math.round(Number(questionGoal?.baseValue) || 0));
     return subjects.slice(0, 200).map((s, i) => {
       const d1 = activeDays[i % activeDays.length];
       const d2 = activeDays[(i + Math.ceil(activeDays.length / 2)) % activeDays.length];
@@ -1861,7 +1956,8 @@ export function setupModals(getState, actions) {
         bloco: singleBlock ? 'Único' : blocks[i % 3],
         days: [...new Set([d1, d2])],
         minutes: est.minutesPerBlock || 60,
-        questionsGoal: 20,
+        questionsMode: 'auto',
+        questionsGoal: fallbackQ,
         priority: s.priority || 'media'
       };
     });
@@ -1999,13 +2095,15 @@ export function setupModals(getState, actions) {
       actions.toast('Envie um PDF ou informe ao menos 1 matéria e tópico para baixar o cronograma.', 'warning');
       return;
     }
+    const questionGoal = readWizardQuestionGoal();
     const planWeeks = generateStudyPlanWeeks({
       subjects,
       blocksMode: selWizBlocksMode.value,
       startDate: inpWizStart.value,
       targetWeeks: est.targetWeeks,
       daysPerWeek: est.daysPerWeek,
-      minutesPerBlock: est.minutesPerBlock
+      minutesPerBlock: est.minutesPerBlock,
+      questionGoal
     });
     const lines = ['Semana;Dia;Data;Sessão;Atividade;Questões;Tempo'];
     for (const w of planWeeks) {
@@ -2031,6 +2129,7 @@ export function setupModals(getState, actions) {
   formWiz?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const { subjects, est } = computeWizardEstimate();
+    const questionGoal = readWizardQuestionGoal();
     if (wizStudentMode) {
       if (subjects.length === 0) {
         actions.toast('Informe ao menos 1 matéria (# Matéria) para criar seu cronograma.', 'warning');
@@ -2054,8 +2153,9 @@ export function setupModals(getState, actions) {
           blockMinutes: est.minutesPerBlock
         };
         const ok = await actions.replaceStudentSchedule(
-          buildStudentScheduleItemsFromWizard(subjects, est),
-          goalPatch
+          buildStudentScheduleItemsFromWizard(subjects, est, questionGoal),
+          goalPatch,
+          questionGoal
         );
         if (ok !== false) closeModal('modal-create-plan');
       } finally {
@@ -2087,9 +2187,11 @@ export function setupModals(getState, actions) {
             startDate: inpWizStart.value,
             targetWeeks,
             daysPerWeek: est.daysPerWeek,
-            minutesPerBlock: est.minutesPerBlock
+            minutesPerBlock: est.minutesPerBlock,
+            questionGoal
           })
         : [];
+      actions.saveQuestionGoal?.(questionGoal, { silent: true });
 
       const wizardStructureMode = selWizBlocksMode.value === 'single' ? 'enxuto' : 'completo';
       const spec = {
@@ -3840,6 +3942,7 @@ export function setupModals(getState, actions) {
       weeks: state.weeks || [],
       customItems: state.customScheduleItems || [],
       goal: state.goal || null,
+      questionGoal: state.questionGoal || loadQuestionGoalConfig(cfg.id),
       structureMode,
       sourceMode
     });
@@ -3902,6 +4005,7 @@ export function setupModals(getState, actions) {
       customItems: state.customScheduleItems || [],
       weeks: state.weeks || [],
       goal: state.goal || null,
+      questionGoal: state.questionGoal || loadQuestionGoalConfig(cfg.id),
       structureMode,
       studentName: state.studentName || cfg.studentName || state.firebasePermission?.studentName || '',
       courseName,
@@ -4170,6 +4274,7 @@ export function setupModals(getState, actions) {
         inpWizStart.value = g.startDate || new Date().toISOString().slice(0, 10);
       }
       wizIdTouched = Boolean(inpWizId.value);
+      populateWizardQuestionGoal(state.questionGoal || loadQuestionGoalConfig(window.ESTUDO_CONFIG?.id));
       computeWizardEstimate();
       openModal('modal-create-plan');
       setTimeout(() => inpWizStudent?.focus(), 60);

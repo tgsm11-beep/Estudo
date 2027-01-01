@@ -6,6 +6,11 @@
  * Gera arquivos .xlsx (OOXML válido em ZIP Store + CRC-32) 100% client-side, sem dependências externas.
  */
 
+import {
+  computeSessionQuestionTarget,
+  describeQuestionGoalCriteria
+} from './question-goals.js';
+
 export const WEEKDAY_DEFS = [
   { key: 'seg', jsDay: 1, short: 'Seg', upper: 'SEGUNDA', label: 'Segunda-feira' },
   { key: 'ter', jsDay: 2, short: 'Ter', upper: 'TERÇA', label: 'Terça-feira' },
@@ -298,7 +303,7 @@ function normalizeCourseWeekToMatrix(week, goalStartDate, todayDateObj) {
   };
 }
 
-function buildCustomMatrixWeeks(customItems = [], goal = null, structureMode = 'completo', todayDateObj = new Date()) {
+function buildCustomMatrixWeeks(customItems = [], goal = null, structureMode = 'completo', todayDateObj = new Date(), questionGoal = null) {
   const cleanCustom = (Array.isArray(customItems) ? customItems : []).filter(
     (it) => it && typeof it === 'object' && String(it.disciplina || it.materia || '').trim()
   );
@@ -338,11 +343,17 @@ function buildCustomMatrixWeeks(customItems = [], goal = null, structureMode = '
             : '';
         const topicPart = it.topico ? ` — ${it.topico}` : '';
         const mins = Math.max(5, Math.round(Number(it.minutes) || 60));
-        const qGoal = Math.max(0, Math.round(Number(it.questionsGoal) || 0));
+        const qGoal = computeSessionQuestionTarget({
+          questionGoal,
+          weekNum: w,
+          dayKey: wd.key,
+          sessionsInDay: Math.max(1, dayItems.length),
+          itemOverride: it
+        });
         sessions.push({
           sessionNum: sNum,
           activity: `${it.disciplina}${topicPart}${blkTag}`,
-          questions: qGoal > 0 ? String(qGoal) : '',
+          questions: qGoal > 0 ? String(qGoal) : '0',
           questionsNum: qGoal,
           time: formatMinutesHHMM(mins),
           timeMinutes: mins,
@@ -380,6 +391,7 @@ export function buildFilledWeeksCatalog({
   weeks = [],
   customItems = [],
   goal = null,
+  questionGoal = null,
   structureMode = 'completo',
   sourceMode = 'auto', // 'auto' | 'course' | 'custom'
   today = new Date()
@@ -390,7 +402,7 @@ export function buildFilledWeeksCatalog({
   const courseMatrixWeeks = (Array.isArray(weeks) ? weeks : []).map((w) =>
     normalizeCourseWeekToMatrix(w, goalStart, todayObj)
   );
-  const customMatrixWeeks = buildCustomMatrixWeeks(customItems, goal, structureMode, todayObj);
+  const customMatrixWeeks = buildCustomMatrixWeeks(customItems, goal, structureMode, todayObj, questionGoal);
 
   const courseRealWeeks = courseMatrixWeeks.filter((w) => w.realFilledCount > 0);
   const courseAnyFilled = courseMatrixWeeks.filter((w) => w.filledCount > 0);
@@ -465,16 +477,23 @@ export function buildMatrixReportData({
   customItems = [],
   weeks = [],
   goal = null,
+  questionGoal = null,
   structureMode = 'completo',
   studentName = '',
   courseName = '',
   profileId = '',
   today = new Date()
 } = {}) {
+  const effectiveQGoal =
+    questionGoal ||
+    (typeof window !== 'undefined' && window.ESTUDO_CONFIG?.questionGoal) ||
+    null;
+  const qCriteria = describeQuestionGoalCriteria(effectiveQGoal);
   const catalog = buildFilledWeeksCatalog({
     weeks,
     customItems,
     goal,
+    questionGoal: effectiveQGoal,
     structureMode,
     sourceMode,
     today
@@ -577,6 +596,8 @@ export function buildMatrixReportData({
       courseName: String(courseName || profileId || 'Estudo - Aprovação').trim(),
       profileId: String(profileId || 'estudo').trim(),
       structureLabel: structureMode === 'enxuto' ? 'Enxuto (1 bloco único)' : 'Padrão (Blocos A, B e C)',
+      questionGoalShort: qCriteria.shortLabel,
+      questionGoalFull: qCriteria.fullLabel,
       generatedAt: new Date().toLocaleString('pt-BR'),
       selectedWeeksCount: selectedWeeks.length,
       totalFilled,
@@ -910,6 +931,11 @@ export function buildMatrixReportHtml(reportData) {
             <strong>Recorte:</strong> ${escapeHtml(m.scopeLabel || '—')} ·
             <strong>Estrutura:</strong> ${escapeHtml(m.structureLabel || '—')}
           </p>
+          ${
+            m.questionGoalFull
+              ? `<p class="matrix-doc-meta"><strong>Meta de questões:</strong> ${escapeHtml(m.questionGoalFull)}</p>`
+              : ''
+          }
         </div>
         <div class="matrix-doc-right">
           <span class="matrix-doc-source-pill">${escapeHtml(m.sourceLabel || '')}</span>
@@ -1387,6 +1413,7 @@ export function generateMatrixScheduleXlsxUint8Array(reportData) {
     { style: 2, cells: [`Estudante: ${m.studentName || '—'}  |  Recorte: ${m.scopeLabel || '—'}  |  Gerado em: ${m.generatedAt || ''}`] },
     { cells: [] },
     { height: 22, style: 3, cells: ['Indicador de Status', 'Valor'] },
+    { height: 19, style: 0, cells: ['Critério de metas de questões', m.questionGoalFull || 'Meta configurável'] },
     { style: 4, cells: ['Semanas no recorte', Number(m.selectedWeeksCount) || 0] },
     { style: 4, cells: ['Total de sessões preenchidas', Number(m.totalFilled) || 0] },
     { cells: [{ v: 'Sessões Cumpridas', s: 4 }, { v: Number(m.doneCount) || 0, s: 9 }] },

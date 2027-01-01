@@ -328,8 +328,18 @@ export function computeStudyGoal(
   const startedBlocks = startedItems.length;
   const remainingBlocks = remainingItems.length;
 
+  const configuredBaseQ =
+    typeof window !== 'undefined' && window.ESTUDO_CONFIG?.questionGoal
+      ? window.ESTUDO_CONFIG.questionGoal.baseMode === 'none'
+        ? 0
+        : window.ESTUDO_CONFIG.questionGoal.baseMode === 'weekly'
+          ? Math.round((Number(window.ESTUDO_CONFIG.questionGoal.baseValue) || 0) / Math.max(1, g.daysPerWeek))
+          : Number(window.ESTUDO_CONFIG.questionGoal.baseValue)
+      : null;
+  const fallbackQPerBlock =
+    configuredBaseQ !== null && Number.isFinite(configuredBaseQ) ? Math.max(0, configuredBaseQ) : 20;
   const avgQuestionsPerBlock =
-    firstCycleQCount > 0 ? firstCycleQSum / firstCycleQCount : 25;
+    firstCycleQCount > 0 ? firstCycleQSum / firstCycleQCount : fallbackQPerBlock;
 
   const remainingQuestionsEst = Math.round(remainingBlocks * avgQuestionsPerBlock);
   const reviewQueue = analytics?.review?.queue || [];

@@ -3,6 +3,11 @@ import { isAuthorizedAdmin } from './firebase-auth.js';
 import { formatMinutesHM, normalizeText } from './parser.js';
 import { computePdfCheckProgress, findPdfCheckRecord } from './pdf-checklist.js';
 import { resolveItemMeta } from './priority.js';
+import {
+  computeSessionQuestionTarget,
+  describeQuestionGoalCriteria,
+  loadQuestionGoalConfig
+} from './question-goals.js';
 import { WEEKDAY_DEFS } from './schedule-export.js';
 
 function escapeHtml(str) {
@@ -52,15 +57,33 @@ function matchSessionToRegistroItem(activityText, rawItems = []) {
   return null;
 }
 
-function computeWeeklyTotalsFromCustom(items = []) {
+function computeWeeklyTotalsFromCustom(items = [], questionGoal = null, weekNum = 1) {
   let weeklySessions = 0;
   let weeklyMinutes = 0;
   let weeklyQuestions = 0;
+
+  // Conta quantas sessões existem em cada dia para dividir a meta diária com precisão
+  const countByDay = {};
   for (const it of items) {
-    const daysCount = Array.isArray(it.days) && it.days.length > 0 ? it.days.length : 1;
-    weeklySessions += daysCount;
-    weeklyMinutes += (Number(it.minutes) || 0) * daysCount;
-    weeklyQuestions += (Number(it.questionsGoal) || 0) * daysCount;
+    const days = Array.isArray(it.days) && it.days.length > 0 ? it.days : ['seg'];
+    for (const dk of days) {
+      countByDay[dk] = (countByDay[dk] || 0) + 1;
+    }
+  }
+
+  for (const it of items) {
+    const days = Array.isArray(it.days) && it.days.length > 0 ? it.days : ['seg'];
+    weeklySessions += days.length;
+    weeklyMinutes += (Number(it.minutes) || 0) * days.length;
+    for (const dk of days) {
+      weeklyQuestions += computeSessionQuestionTarget({
+        questionGoal,
+        weekNum,
+        dayKey: dk,
+        sessionsInDay: countByDay[dk] || 1,
+        itemOverride: it
+      });
+    }
   }
   return {
     weeklySessions,
@@ -79,7 +102,9 @@ function renderStudentEditableScheduleSection(state, structureMode) {
   const defaultMinutes = Number(window.ESTUDO_CONFIG?.studyGoal?.blockMinutes) || 60;
   const isLockedCourse = Boolean(window.ESTUDO_CONFIG?.lockProfile && !isAuthorizedAdmin(state.firebaseUser, state.firebasePermission));
   const subjects = state.analytics?.subjectsSummary || [];
-  const totals = computeWeeklyTotalsFromCustom(items);
+  const activeQGoal = state.questionGoal || loadQuestionGoalConfig(window.ESTUDO_CONFIG?.id);
+  const qGoalCriteria = describeQuestionGoalCriteria(activeQGoal);
+  const totals = computeWeeklyTotalsFromCustom(items, activeQGoal, 1);
 
   const syncStatus = state.customScheduleSyncStatus || 'idle';
   const syncBadgeHtml =
@@ -96,12 +121,13 @@ function renderStudentEditableScheduleSection(state, structureMode) {
   const formBloco = editingItem?.bloco || (isEnxuto ? 'Único' : 'A');
   const formDays = new Set(editingItem?.days || ['seg', 'qua', 'sex']);
   const formMinutes = editingItem?.minutes || defaultMinutes;
-  const formQuestions = editingItem?.questionsGoal ?? 20;
+  const formQMode = editingItem?.questionsMode === 'custom' ? 'custom' : 'auto';
+  const formQuestions = editingItem?.questionsGoal ?? 0;
   const formPriority = editingItem?.priority || 'media';
   const formNotes = editingItem?.notes || '';
 
   const datalistHtml = subjects
-    .map((s) => `<option value="${escapeHtml(s.materia || s.sigla)}"></option>`)
+    .map((s) => `<option value="${escapeHtml(s.materia || s.sigla || '')}"></option>`)
     .join('');
 
   const listHtml =
@@ -131,6 +157,12 @@ function renderStudentEditableScheduleSection(state, structureMode) {
                   return `<span class="student-sched-day-tag">${escapeHtml(def?.short || dk)}</span>`;
                 })
                 .join('');
+              const qMetaHtml =
+                item.questionsMode === 'custom'
+                  ? item.questionsGoal > 0
+                    ? `<span title="Sobrescrita manual desta disciplina/bloco">🎯 ${item.questionsGoal} q/sessão (manual)</span>`
+                    : '<span title="Sobrescrita manual: leitura ou revisão pura">📖 0 q (leitura/revisão)</span>'
+                  : '<span title="Segue a meta variável configurada no cronograma">🎯 Auto (regra do cronograma)</span>';
               return `
                 <article class="student-sched-row ${item.completed ? 'is-completed' : ''} ${editingId === item.id ? 'is-editing' : ''}" role="listitem">
                   <div class="student-sched-row-left">
@@ -147,7 +179,7 @@ function renderStudentEditableScheduleSection(state, structureMode) {
                       <div class="student-sched-meta">
                         <div class="student-sched-days-group">${daysHtml}</div>
                         <span>⏱ ${formatMinutesHM(item.minutes)} (${item.minutes} min)</span>
-                        ${item.questionsGoal > 0 ? `<span>🎯 ${item.questionsGoal} q/sessão</span>` : ''}
+                        ${qMetaHtml}
                         ${item.notes ? `<span class="student-sched-notes">📝 ${escapeHtml(item.notes)}</span>` : ''}
                       </div>
                     </div>
@@ -176,6 +208,9 @@ function renderStudentEditableScheduleSection(state, structureMode) {
           </div>
           <p class="card-caption" style="margin-top:4px;">
             Crie, edite, reordene e remova seus blocos de estudo deste curso. Tudo é salvo automaticamente na sua conta (<code>student_schedules</code>).
+          </p>
+          <p class="field-hint" style="margin-top:4px;">
+            <strong>🎯 Critério de questões:</strong> ${escapeHtml(qGoalCriteria.fullLabel)}
           </p>
         </div>
         <div class="student-sched-head-actions">
@@ -260,8 +295,12 @@ function renderStudentEditableScheduleSection(state, structureMode) {
             </div>
           </div>
           <div class="form-field">
-            <label for="sched-item-questions">Meta de questões / sessão</label>
-            <input id="sched-item-questions" type="number" min="0" max="1000" step="1" value="${escapeHtml(String(formQuestions))}">
+            <label for="sched-item-qmode">Meta de questões (disciplina/bloco)</label>
+            <select id="sched-item-qmode">
+              <option value="auto" ${formQMode === 'auto' ? 'selected' : ''}>Seguir regra do cronograma (Auto)</option>
+              <option value="custom" ${formQMode === 'custom' ? 'selected' : ''}>Sobrescrever este bloco (Manual)</option>
+            </select>
+            <input id="sched-item-questions" type="number" min="0" max="1000" step="1" style="margin-top:4px;" placeholder="0 = leitura/revisão pura" value="${escapeHtml(String(formQuestions))}" ${formQMode === 'auto' ? 'disabled' : ''}>
           </div>
         </div>
 
@@ -343,6 +382,12 @@ function bindStudentEditableScheduleEvents(container, state, actions) {
     });
   });
 
+  const qModeSel = container.querySelector('#sched-item-qmode');
+  const qValInp = container.querySelector('#sched-item-questions');
+  qModeSel?.addEventListener('change', () => {
+    if (qValInp) qValInp.disabled = qModeSel.value !== 'custom';
+  });
+
   container.querySelector('#form-student-sched-item')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const disciplina = (container.querySelector('#sched-item-disciplina')?.value || '').trim();
@@ -350,7 +395,11 @@ function bindStudentEditableScheduleEvents(container, state, actions) {
     const bloco = container.querySelector('#sched-item-bloco')?.value || 'Único';
     const priority = container.querySelector('#sched-item-priority')?.value || 'media';
     const minutes = Number(container.querySelector('#sched-item-minutes')?.value) || 60;
-    const questionsGoal = Number(container.querySelector('#sched-item-questions')?.value) || 0;
+    const questionsMode = container.querySelector('#sched-item-qmode')?.value === 'custom' ? 'custom' : 'auto';
+    const questionsGoal =
+      questionsMode === 'custom'
+        ? Math.max(0, Math.round(Number(container.querySelector('#sched-item-questions')?.value) || 0))
+        : 0;
     const notes = (container.querySelector('#sched-item-notes')?.value || '').trim();
     const days = Array.from(container.querySelectorAll('#sched-days-picker input[type="checkbox"]:checked'))
       .map((el) => el.value)
@@ -365,7 +414,7 @@ function bindStudentEditableScheduleEvents(container, state, actions) {
       return;
     }
 
-    const payload = { disciplina, topico, bloco, priority, minutes, questionsGoal, days, notes };
+    const payload = { disciplina, topico, bloco, priority, minutes, questionsMode, questionsGoal, days, notes };
     const editingId = state.editingScheduleItemId;
     state.editingScheduleItemId = null;
     state.showScheduleForm = false;
