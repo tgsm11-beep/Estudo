@@ -25,9 +25,11 @@ import {
   triggerMentorshipPdfPrint
 } from './pdf-report.js';
 import {
-  buildScheduleExportData,
-  downloadScheduleXlsx,
-  triggerSchedulePdfPrint
+  buildFilledWeeksCatalog,
+  buildMatrixReportData,
+  buildMatrixReportHtml,
+  downloadMatrixScheduleXlsx,
+  triggerMatrixPdfPrint
 } from './schedule-export.js';
 import {
   buildExportFromComparison,
@@ -3671,34 +3673,106 @@ export function setupModals(getState, actions) {
   });
 
   // =========================================================================
-  // Modal 15: Exportação do Cronograma (Dia, Semana, Mês e Ano — Excel e PDF)
+  // Modal 15: Prévia do Relatório & Exportação (Matriz Semanal com Status — PDF e Excel)
   // =========================================================================
-  let schedExportPeriod = 'week';
-  const schedExportChips = document.getElementById('sched-export-period-chips');
-  const schedExportDateInp = document.getElementById('sched-export-date');
+  let matrixSelectionMode = 'single'; // 'single' | 'range' | 'all'
+  const matrixModeChips = document.getElementById('sched-matrix-mode-chips');
+  const matrixSingleWrap = document.getElementById('sched-matrix-single-wrap');
+  const matrixRangeWrap = document.getElementById('sched-matrix-range-wrap');
+  const matrixWeekSel = document.getElementById('sched-matrix-week-select');
+  const matrixRangeStartSel = document.getElementById('sched-matrix-range-start');
+  const matrixRangeEndSel = document.getElementById('sched-matrix-range-end');
   const schedExportSourceSel = document.getElementById('sched-export-source');
-  const schedExportOrientSel = document.getElementById('sched-export-orientation');
-  const schedExportPrevPeriod = document.getElementById('sched-export-prev-period');
-  const schedExportPrevCount = document.getElementById('sched-export-prev-count');
-  const schedExportPrevHours = document.getElementById('sched-export-prev-hours');
-  const schedExportPrevQuestions = document.getElementById('sched-export-prev-questions');
+  const chkMatrixShowStatus = document.getElementById('sched-matrix-show-status');
+  const chkMatrixShowSummary = document.getElementById('sched-matrix-show-summary');
+  const matrixFilledInfoEl = document.getElementById('sched-matrix-filled-info');
   const schedExportPreviewWrap = document.getElementById('sched-export-preview-wrap');
   const btnSchedExportXlsx = document.getElementById('btn-sched-export-xlsx');
   const btnSchedExportPdf = document.getElementById('btn-sched-export-pdf');
 
-  function getCurrentScheduleExportData() {
+  function syncMatrixModeUI() {
+    matrixModeChips?.querySelectorAll('[data-matrix-mode]').forEach((b) => {
+      b.classList.toggle('is-active', b.dataset.matrixMode === matrixSelectionMode);
+    });
+    matrixSingleWrap?.classList.toggle('hidden', matrixSelectionMode !== 'single');
+    matrixRangeWrap?.classList.toggle('hidden', matrixSelectionMode !== 'range');
+  }
+
+  function formatMatrixWeekOption(w) {
+    const range = w.dateRangeLabel ? ` · ${w.dateRangeLabel}` : '';
+    const itemsTxt = `${w.filledCount} ${w.filledCount === 1 ? 'item' : 'itens'}`;
+    const doneTxt = w.filledCount > 0 ? ` (${w.doneCount} cumpr.)` : '';
+    return `${w.label}${range} — ${itemsTxt}${doneTxt}`;
+  }
+
+  function populateMatrixWeekSelectors({ resetToDefault = false } = {}) {
+    const state = getState();
+    const cfg = window.ESTUDO_CONFIG || {};
+    const structureMode = state.analytics?.structureMode || cfg.studyGoal?.structureMode || 'completo';
+    const sourceMode = schedExportSourceSel?.value || 'auto';
+
+    const catalog = buildFilledWeeksCatalog({
+      weeks: state.weeks || [],
+      customItems: state.customScheduleItems || [],
+      goal: state.goal || null,
+      structureMode,
+      sourceMode
+    });
+
+    const pool = catalog.filledWeeks.length > 0 ? catalog.filledWeeks : catalog.allWeeks;
+    const prevSingle = Number(matrixWeekSel?.value || 0);
+    const prevStart = Number(matrixRangeStartSel?.value || 0);
+    const prevEnd = Number(matrixRangeEndSel?.value || 0);
+
+    const optionsHtml =
+      pool.length > 0
+        ? pool.map((w) => `<option value="${w.weekNum}">${escapeHtml(formatMatrixWeekOption(w))}</option>`).join('')
+        : '<option value="1">Nenhuma semana preenchida</option>';
+
+    if (matrixWeekSel) {
+      matrixWeekSel.innerHTML = optionsHtml;
+      const validPrev = !resetToDefault && pool.some((w) => w.weekNum === prevSingle);
+      matrixWeekSel.value = String(validPrev ? prevSingle : catalog.defaultWeekNum);
+    }
+
+    if (matrixRangeStartSel && matrixRangeEndSel) {
+      matrixRangeStartSel.innerHTML = optionsHtml;
+      matrixRangeEndSel.innerHTML = optionsHtml;
+      const firstNum = pool[0]?.weekNum || 1;
+      const lastNum = pool[pool.length - 1]?.weekNum || firstNum;
+      const validStart = !resetToDefault && pool.some((w) => w.weekNum === prevStart);
+      const validEnd = !resetToDefault && pool.some((w) => w.weekNum === prevEnd);
+      matrixRangeStartSel.value = String(validStart ? prevStart : firstNum);
+      matrixRangeEndSel.value = String(validEnd ? prevEnd : lastNum);
+    }
+
+    if (matrixFilledInfoEl) {
+      const filledTotal = catalog.filledWeeks.length;
+      matrixFilledInfoEl.textContent =
+        filledTotal > 0
+          ? `${filledTotal} semana${filledTotal === 1 ? '' : 's'} com preenchimento (${catalog.sourceLabel})`
+          : `Nenhuma semana preenchida (${catalog.sourceLabel})`;
+    }
+
+    return catalog;
+  }
+
+  function getCurrentMatrixReportData() {
     const state = getState();
     const cfg = window.ESTUDO_CONFIG || {};
     const courseName = String(cfg.appTitle || cfg.id || 'Estudo - Aprovação')
       .replace(/^Painel de Estudo\s*[—–-]\s*/i, '')
       .trim();
     const structureMode = state.analytics?.structureMode || cfg.studyGoal?.structureMode || 'completo';
-    const refDate = schedExportDateInp?.value || new Date().toISOString().slice(0, 10);
     const sourceMode = schedExportSourceSel?.value || 'auto';
 
-    return buildScheduleExportData({
-      period: schedExportPeriod,
-      referenceDate: refDate,
+    return buildMatrixReportData({
+      selectionMode: matrixSelectionMode,
+      weekNum: Number(matrixWeekSel?.value || 0) || null,
+      rangeStart: Number(matrixRangeStartSel?.value || 0) || null,
+      rangeEnd: Number(matrixRangeEndSel?.value || 0) || null,
+      showStatus: chkMatrixShowStatus ? Boolean(chkMatrixShowStatus.checked) : true,
+      showStatusSummary: chkMatrixShowSummary ? Boolean(chkMatrixShowSummary.checked) : true,
       sourceMode,
       customItems: state.customScheduleItems || [],
       weeks: state.weeks || [],
@@ -3711,76 +3785,36 @@ export function setupModals(getState, actions) {
   }
 
   function refreshScheduleExportPreview() {
-    const data = getCurrentScheduleExportData();
-    const m = data.meta;
-    if (schedExportPrevPeriod) schedExportPrevPeriod.textContent = m.periodTitle;
-    if (schedExportPrevCount) schedExportPrevCount.textContent = `${m.totalRows} bloco${m.totalRows === 1 ? '' : 's'}`;
-    if (schedExportPrevHours) schedExportPrevHours.textContent = `${m.totalHours.toFixed(1).replace('.', ',')}h`;
-    if (schedExportPrevQuestions) schedExportPrevQuestions.textContent = `${m.totalQuestions} q`;
-
+    syncMatrixModeUI();
+    const data = getCurrentMatrixReportData();
     if (schedExportPreviewWrap) {
-      if (data.rows.length === 0) {
-        schedExportPreviewWrap.innerHTML =
-          '<p class="field-hint" style="padding:12px;text-align:center;">Nenhum bloco encontrado para este período/fonte. Adicione blocos em "Meu Cronograma Editável" ou alterne a fonte para "Plano de Estudos do Curso".</p>';
-      } else {
-        const sample = data.rows.slice(0, 12);
-        const remaining = data.rows.length - sample.length;
-        schedExportPreviewWrap.innerHTML = `
-          <div class="table-wrap" style="max-height:240px;overflow:auto;">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th>Data / Mês</th>
-                  <th>Dia</th>
-                  <th>Disciplina</th>
-                  <th>Bloco</th>
-                  <th>Tempo</th>
-                  <th>Questões</th>
-                </tr>
-              </thead>
-              <tbody>
-                ${sample
-                  .map(
-                    (r) => `
-                    <tr>
-                      <td class="mono">${escapeHtml(r.dateBr)}</td>
-                      <td>${escapeHtml(r.dayLabel)}</td>
-                      <td><strong>${escapeHtml(r.disciplina)}</strong>${r.topico && r.topico !== '—' ? `<br><small class="field-hint">${escapeHtml(r.topico)}</small>` : ''}</td>
-                      <td>${escapeHtml(r.bloco)}</td>
-                      <td class="mono">${r.minutes} min</td>
-                      <td class="mono">${r.questionsGoal > 0 ? r.questionsGoal : '—'}</td>
-                    </tr>
-                  `
-                  )
-                  .join('')}
-              </tbody>
-            </table>
-          </div>
-          ${remaining > 0 ? `<small class="field-hint" style="display:block;margin-top:6px;">+ ${remaining} linha(s) adicionais incluídas no arquivo completo (${m.sourceLabel}).</small>` : ''}
-        `;
-      }
+      schedExportPreviewWrap.innerHTML = buildMatrixReportHtml(data);
     }
     return data;
   }
 
-  schedExportChips?.querySelectorAll('[data-sched-period]').forEach((btn) => {
+  matrixModeChips?.querySelectorAll('[data-matrix-mode]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      schedExportPeriod = btn.dataset.schedPeriod || 'week';
-      schedExportChips.querySelectorAll('[data-sched-period]').forEach((b) => {
-        b.classList.toggle('is-active', b.dataset.schedPeriod === schedExportPeriod);
-      });
+      matrixSelectionMode = btn.dataset.matrixMode || 'single';
       refreshScheduleExportPreview();
     });
   });
 
-  schedExportDateInp?.addEventListener('change', refreshScheduleExportPreview);
-  schedExportSourceSel?.addEventListener('change', refreshScheduleExportPreview);
+  matrixWeekSel?.addEventListener('change', refreshScheduleExportPreview);
+  matrixRangeStartSel?.addEventListener('change', refreshScheduleExportPreview);
+  matrixRangeEndSel?.addEventListener('change', refreshScheduleExportPreview);
+  chkMatrixShowStatus?.addEventListener('change', refreshScheduleExportPreview);
+  chkMatrixShowSummary?.addEventListener('change', refreshScheduleExportPreview);
+  schedExportSourceSel?.addEventListener('change', () => {
+    populateMatrixWeekSelectors({ resetToDefault: true });
+    refreshScheduleExportPreview();
+  });
 
   btnSchedExportXlsx?.addEventListener('click', () => {
     try {
       const data = refreshScheduleExportPreview();
-      const filename = downloadScheduleXlsx(data);
-      actions.toast(`Cronograma exportado em Excel: ${filename}`, 'success');
+      const filename = downloadMatrixScheduleXlsx(data);
+      actions.toast(`Cronograma matricial exportado em Excel: ${filename}`, 'success');
     } catch (err) {
       actions.toast(err instanceof Error ? err.message : 'Erro ao gerar arquivo Excel (.xlsx).', 'danger');
     }
@@ -3789,9 +3823,8 @@ export function setupModals(getState, actions) {
   btnSchedExportPdf?.addEventListener('click', () => {
     try {
       const data = refreshScheduleExportPreview();
-      const orientation = schedExportOrientSel?.value === 'portrait' ? 'portrait' : 'landscape';
       closeModal('modal-schedule-export');
-      triggerSchedulePdfPrint(data, { orientation });
+      triggerMatrixPdfPrint(data, { paperSize: 'A4' });
     } catch (err) {
       actions.toast(err instanceof Error ? err.message : 'Erro ao preparar visualização PDF.', 'danger');
     }
@@ -4138,11 +4171,12 @@ export function setupModals(getState, actions) {
       openModal('modal-firebase-auth');
     },
 
-    openScheduleExportModal() {
-      const todayLocal = new Date();
-      const todayIso = `${todayLocal.getFullYear()}-${String(todayLocal.getMonth() + 1).padStart(2, '0')}-${String(todayLocal.getDate()).padStart(2, '0')}`;
-      if (schedExportDateInp && !schedExportDateInp.value) {
-        schedExportDateInp.value = todayIso;
+    openScheduleExportModal({ selectionMode = 'single', weekNum = null } = {}) {
+      matrixSelectionMode = ['single', 'range', 'all'].includes(selectionMode) ? selectionMode : 'single';
+      populateMatrixWeekSelectors({ resetToDefault: true });
+      if (weekNum && matrixWeekSel) {
+        const hasOpt = Array.from(matrixWeekSel.options).some((o) => Number(o.value) === Number(weekNum));
+        if (hasOpt) matrixWeekSel.value = String(weekNum);
       }
       refreshScheduleExportPreview();
       openModal('modal-schedule-export');

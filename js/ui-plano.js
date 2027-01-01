@@ -188,7 +188,7 @@ function renderStudentEditableScheduleSection(state, structureMode) {
               : ''
           }
           <button type="button" class="btn btn-secondary btn-sm" id="btn-sched-export-inline">
-            ⬇ Excel / PDF
+            👁 Prévia do Relatório (PDF / Excel)
           </button>
         </div>
       </div>
@@ -427,7 +427,7 @@ export function renderPlano(container, state, actions) {
         <h3>Plano semanal automático ainda não configurado</h3>
         <p>Você pode editar seus blocos acima, exportar em Excel/PDF ou ajustar sua meta de semanas.</p>
         <div style="margin-top:14px;display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">
-          <button type="button" class="btn btn-secondary btn-sm" id="btn-open-sched-export-empty">⬇ Exportar (Excel / PDF)</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-open-sched-export-empty">👁 Prévia do Relatório (PDF / Excel)</button>
           <button type="button" class="btn btn-secondary btn-sm" id="btn-open-ai-plano-empty">✨ IA Cronograma</button>
           <button type="button" class="btn btn-secondary btn-sm" id="btn-open-goal-plano-empty">Ajustar meta</button>
           ${
@@ -687,8 +687,11 @@ export function renderPlano(container, state, actions) {
           <button type="button" class="sort-toggle-btn ${sortMode === 'weighted' ? 'is-active' : ''}" data-set-sort-mode="weighted">Maior incidência</button>
           <button type="button" class="sort-toggle-btn ${sortMode !== 'weighted' ? 'is-active' : ''}" data-set-sort-mode="edital">Ordem do edital</button>
         </div>
-        <button type="button" class="btn btn-primary btn-sm" id="btn-open-schedule-export">
-          ⬇ Exportar Cronograma (Excel / PDF)
+        <button type="button" class="btn btn-primary btn-sm" id="btn-open-report-preview-plano">
+          👁 Prévia do Relatório
+        </button>
+        <button type="button" class="btn btn-secondary btn-sm" id="btn-open-schedule-export">
+          ⬇ Exportar (PDF / Excel)
         </button>
         <button type="button" class="btn btn-secondary btn-sm" id="btn-open-compare-plano">
           ⇄ Comparar Editais
@@ -772,6 +775,10 @@ export function renderPlano(container, state, actions) {
   `;
 
   bindStudentEditableScheduleEvents(container, state, actions);
+
+  container.querySelector('#btn-open-report-preview-plano')?.addEventListener('click', () => {
+    actions.openScheduleExportModal();
+  });
 
   container.querySelector('#btn-open-schedule-export')?.addEventListener('click', () => {
     actions.openScheduleExportModal();

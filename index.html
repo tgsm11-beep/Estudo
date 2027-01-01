@@ -241,6 +241,11 @@
           <span>IA Cronograma</span>
         </button>
 
+        <button id="btn-report-preview" class="btn btn-secondary btn-header-preview header-secondary-action" type="button" title="Abrir Prévia do Relatório em layout matricial da mentoria com Status (PDF e Excel)">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+          <span>Prévia do Relatório</span>
+        </button>
+
         <button id="btn-export-pdf" class="btn btn-secondary btn-header-pdf header-secondary-action" type="button" title="Exportar relatório de desempenho em PDF para mentoria">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>
           <span>Exportar PDF (Mentoria)</span>
@@ -280,7 +285,7 @@
             </button>
             <div class="header-more-sep" role="separator"></div>
             <button type="button" class="header-more-item" role="menuitem" data-more-action="schedule-export">
-              <span>📅</span> Exportar Cronograma (Excel / PDF)
+              <span>👁</span> Prévia do Relatório (PDF / Excel)
             </button>
             <button type="button" class="header-more-item" role="menuitem" data-more-action="compare-editais">
               <span>⇄</span> Comparar Editais
@@ -1909,79 +1914,77 @@
     </div>
   </div>
 
-  <!-- Modal: Exportar Cronograma (Dia, Semana, Mês e Ano) em Excel (.xlsx) e PDF (Impressão) -->
+  <!-- Modal: Prévia do Relatório & Exportação (Matriz Semanal da Mentoria com Status — PDF e Excel) -->
   <div id="modal-schedule-export" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-sched-export-title">
-    <div class="modal-dialog modal-dialog-lg">
-      <div class="modal-header">
+    <div class="modal-dialog modal-dialog-xl matrix-preview-dialog">
+      <div class="modal-header matrix-preview-modal-head">
         <div>
-          <h2 id="modal-sched-export-title">📅 Exportar Cronograma (Excel &amp; PDF)</h2>
-          <p class="modal-subtitle">Escolha o período (Dia, Semana, Mês ou Ano) e baixe em Excel (.xlsx) ou abra a visualização limpa para impressão/PDF.</p>
+          <h2 id="modal-sched-export-title">👁 Prévia do Relatório — Matriz Semanal da Mentoria</h2>
+          <p class="modal-subtitle" id="sched-matrix-subtitle">
+            Layout matricial A4 Paisagem com Status (Cumprida / Em atraso / Pendente), idêntico na Prévia, no PDF e no Excel (.xlsx).
+          </p>
         </div>
-        <button class="btn btn-ghost btn-icon modal-close" type="button" data-close-modal="modal-schedule-export" aria-label="Fechar">✕</button>
+        <div class="matrix-top-actions">
+          <button id="btn-sched-export-pdf" class="btn btn-primary btn-sm" type="button">🖨 Imprimir / PDF</button>
+          <button id="btn-sched-export-xlsx" class="btn btn-secondary btn-sm" type="button">⬇ Exportar Excel (.xlsx)</button>
+          <button class="btn btn-ghost btn-sm" type="button" data-close-modal="modal-schedule-export">Fechar</button>
+        </div>
       </div>
 
-      <div class="modal-body">
-        <div class="form-field">
-          <label>Período do cronograma</label>
-          <div class="chip-row sched-export-period-chips" id="sched-export-period-chips" role="radiogroup" aria-label="Período de exportação">
-            <button type="button" class="chip" data-sched-period="day">Dia</button>
-            <button type="button" class="chip is-active" data-sched-period="week">Semana</button>
-            <button type="button" class="chip" data-sched-period="month">Mês</button>
-            <button type="button" class="chip" data-sched-period="year">Ano</button>
+      <div class="modal-body matrix-preview-modal-body">
+        <!-- Barra de filtros no topo da prévia (seletor dinâmico por base de preenchimento + alternâncias de Status) -->
+        <div class="matrix-controls-bar">
+          <div class="matrix-controls-row">
+            <div class="form-field matrix-ctrl-mode">
+              <label>Recorte de semanas</label>
+              <div class="chip-row sched-export-period-chips" id="sched-matrix-mode-chips" role="radiogroup" aria-label="Recorte de semanas">
+                <button type="button" class="chip is-active" data-matrix-mode="single">Semana específica</button>
+                <button type="button" class="chip" data-matrix-mode="range">Intervalo</button>
+                <button type="button" class="chip" data-matrix-mode="all">Todas preenchidas</button>
+              </div>
+            </div>
+
+            <div class="form-field matrix-ctrl-select" id="sched-matrix-single-wrap">
+              <label for="sched-matrix-week-select">Semana preenchida</label>
+              <select id="sched-matrix-week-select"></select>
+            </div>
+
+            <div class="matrix-ctrl-range hidden" id="sched-matrix-range-wrap">
+              <div class="form-field">
+                <label for="sched-matrix-range-start">De</label>
+                <select id="sched-matrix-range-start"></select>
+              </div>
+              <div class="form-field">
+                <label for="sched-matrix-range-end">Até</label>
+                <select id="sched-matrix-range-end"></select>
+              </div>
+            </div>
+
+            <div class="form-field matrix-ctrl-source">
+              <label for="sched-export-source">Base do cronograma</label>
+              <select id="sched-export-source">
+                <option value="auto">Automático (preenchido)</option>
+                <option value="course">Plano de Estudos (Mentoria)</option>
+                <option value="custom">Meu Cronograma Editável</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="matrix-controls-toggles">
+            <label class="checkbox-field" for="sched-matrix-show-status">
+              <input id="sched-matrix-show-status" type="checkbox" checked>
+              <span>Exibir linha de <strong>Status</strong> em cada sessão (Cumprida / Em atraso / Pendente)</span>
+            </label>
+            <label class="checkbox-field" for="sched-matrix-show-summary">
+              <input id="sched-matrix-show-summary" type="checkbox" checked>
+              <span>Exibir <strong>Resumo de Status</strong> consolidado (totais e %)</span>
+            </label>
+            <span class="field-hint matrix-filled-badge" id="sched-matrix-filled-info">—</span>
           </div>
         </div>
 
-        <div class="form-grid-3">
-          <div class="form-field">
-            <label for="sched-export-date">Data de referência</label>
-            <input id="sched-export-date" type="date" required>
-          </div>
-          <div class="form-field">
-            <label for="sched-export-source">Fonte dos dados</label>
-            <select id="sched-export-source">
-              <option value="auto">Automático (prioriza Meu Cronograma)</option>
-              <option value="custom">Meu Cronograma Editável</option>
-              <option value="course">Plano de Estudos do Curso</option>
-            </select>
-          </div>
-          <div class="form-field">
-            <label for="sched-export-orientation">Orientação do PDF (Impressão)</label>
-            <select id="sched-export-orientation">
-              <option value="landscape">Paisagem (recomendado)</option>
-              <option value="portrait">Retrato</option>
-            </select>
-          </div>
-        </div>
-
-        <div class="cycle-preview-bar goal-preview-grid" id="sched-export-summary-bar" style="margin-top:10px;">
-          <div>
-            <span class="preview-label">Período selecionado</span>
-            <strong id="sched-export-prev-period">—</strong>
-          </div>
-          <div>
-            <span class="preview-label">Sessões / Blocos</span>
-            <strong id="sched-export-prev-count">0</strong>
-          </div>
-          <div>
-            <span class="preview-label">Carga total</span>
-            <strong id="sched-export-prev-hours">0h</strong>
-          </div>
-          <div>
-            <span class="preview-label">Meta de questões</span>
-            <strong id="sched-export-prev-questions">0</strong>
-          </div>
-        </div>
-
-        <div id="sched-export-preview-wrap" class="sched-export-preview-wrap"></div>
-
-        <div class="modal-footer compare-modal-footer">
-          <span class="field-hint" id="sched-export-source-hint">Excel (.xlsx) gerado no navegador · Impressão limpa (@media print)</span>
-          <div class="modal-footer-right">
-            <button class="btn btn-ghost" type="button" data-close-modal="modal-schedule-export">Fechar</button>
-            <button id="btn-sched-export-pdf" class="btn btn-secondary" type="button">🖨 PDF (Impressão)</button>
-            <button id="btn-sched-export-xlsx" class="btn btn-primary" type="button">⬇ Baixar Excel (.xlsx)</button>
-          </div>
-        </div>
+        <!-- Palco da Prévia (usa exatamente buildMatrixReportHtml, o mesmo renderizador do PDF) -->
+        <div id="sched-export-preview-wrap" class="matrix-preview-stage" aria-live="polite"></div>
       </div>
     </div>
   </div>

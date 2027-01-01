@@ -6394,6 +6394,635 @@ body.role-student #btn-open-wizard-meta {
   }
 }
 
+/* ============================================================================
+   Prévia do Relatório & Exportação — Matriz Semanal da Mentoria com Status
+   (idêntica na Prévia e em @media print A4 Paisagem)
+   ============================================================================ */
+.matrix-preview-dialog {
+  width: min(1240px, 96vw);
+  max-width: 96vw;
+  max-height: 94vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.matrix-preview-modal-head {
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.matrix-top-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.matrix-preview-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow: hidden;
+  padding-top: 12px;
+}
+
+.matrix-controls-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--surface-alt, var(--bg-subtle));
+  border: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.matrix-controls-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.matrix-ctrl-mode {
+  margin: 0;
+}
+
+.matrix-ctrl-select {
+  flex: 1 1 280px;
+  margin: 0;
+}
+
+.matrix-ctrl-range {
+  display: flex;
+  gap: 8px;
+  flex: 1 1 320px;
+  flex-wrap: wrap;
+}
+
+.matrix-ctrl-range .form-field {
+  flex: 1 1 140px;
+  margin: 0;
+}
+
+.matrix-ctrl-range.hidden,
+.matrix-ctrl-select.hidden {
+  display: none !important;
+}
+
+.matrix-ctrl-source {
+  flex: 0 1 220px;
+  margin: 0;
+}
+
+.matrix-controls-toggles {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.matrix-controls-toggles .checkbox-field {
+  margin: 0;
+  font-size: 0.82rem;
+}
+
+.matrix-filled-badge {
+  margin-left: auto;
+  font-weight: 600;
+}
+
+.matrix-preview-stage {
+  flex: 1 1 auto;
+  overflow: auto;
+  padding: 14px;
+  border-radius: 12px;
+  background: #e2e8f0;
+  border: 1px solid var(--border);
+  max-height: 64vh;
+}
+
+[data-theme="dark"] .matrix-preview-stage {
+  background: #1e293b;
+}
+
+/* Documento matricial compartilhado (Prévia e PDF @media print) */
+.matrix-report-doc {
+  background: #ffffff;
+  color: #0f172a;
+  font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  padding: 16px 18px;
+  border-radius: 8px;
+  box-shadow: 0 4px 18px rgba(15, 23, 42, 0.08);
+  min-width: 900px;
+}
+
+.matrix-doc-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+  padding-bottom: 10px;
+  margin-bottom: 12px;
+  border-bottom: 2.5px solid #0f2e1f;
+}
+
+.matrix-doc-kicker {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  color: #9b7738;
+}
+
+.matrix-doc-title {
+  margin: 2px 0 4px;
+  font-family: var(--font-serif);
+  font-size: 18px;
+  color: #0f2e1f;
+  line-height: 1.2;
+}
+
+.matrix-doc-meta {
+  margin: 0;
+  font-size: 11px;
+  color: #334155;
+}
+
+.matrix-doc-right {
+  text-align: right;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  font-size: 10.5px;
+  color: #475569;
+  flex-shrink: 0;
+}
+
+.matrix-doc-source-pill {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #ecfdf5;
+  border: 1px solid #86efac;
+  color: #166534;
+  font-weight: 700;
+  font-size: 10px;
+}
+
+/* Resumo Consolidado de Status */
+.matrix-status-summary {
+  margin-bottom: 14px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+}
+
+.matrix-status-summary-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+.matrix-section-title {
+  margin: 0;
+  font-size: 13px;
+  color: #0f2e1f;
+}
+
+.matrix-section-sub {
+  margin: 2px 0 0;
+  font-size: 10.5px;
+  color: #475569;
+}
+
+.matrix-status-pct-badge {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: #0f2e1f;
+  color: #ffffff;
+}
+
+.matrix-status-pct-badge strong {
+  font-size: 16px;
+  color: #e4c98e;
+}
+
+.matrix-status-pct-badge span {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.matrix-kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.matrix-kpi-box {
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.matrix-kpi-box span {
+  font-size: 9.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: #64748b;
+}
+
+.matrix-kpi-box strong {
+  font-size: 13px;
+  color: #0f172a;
+}
+
+.matrix-kpi-box.is-done {
+  border-color: #86efac;
+  background: #f0fdf4;
+}
+
+.matrix-kpi-box.is-done strong {
+  color: #166534;
+}
+
+.matrix-kpi-box.is-overdue {
+  border-color: #fca5a5;
+  background: #fef2f2;
+}
+
+.matrix-kpi-box.is-overdue strong {
+  color: #b91c1c;
+}
+
+.matrix-kpi-box.is-pending {
+  border-color: #fcd34d;
+  background: #fffbeb;
+}
+
+.matrix-kpi-box.is-pending strong {
+  color: #b45309;
+}
+
+.matrix-status-bar {
+  display: flex;
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: #e2e8f0;
+  margin-bottom: 10px;
+}
+
+.matrix-bar-seg.is-done {
+  background: #16a34a;
+}
+
+.matrix-bar-seg.is-overdue {
+  background: #dc2626;
+}
+
+.matrix-bar-seg.is-pending {
+  background: #d97706;
+}
+
+.matrix-summary-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 10px;
+  background: #ffffff;
+}
+
+.matrix-summary-table th {
+  background: #0f2e1f;
+  color: #ffffff;
+  text-align: left;
+  padding: 5px 7px;
+  border: 1px solid #0f2e1f;
+}
+
+.matrix-summary-table td {
+  padding: 4px 7px;
+  border: 1px solid #cbd5e1;
+}
+
+.matrix-summary-table tfoot td {
+  background: #e6f0ea;
+  border-color: #94a3b8;
+}
+
+.matrix-summary-table .col-num {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.matrix-summary-table .col-nowrap {
+  white-space: nowrap;
+}
+
+.is-status-done {
+  color: #166534;
+  font-weight: 700;
+}
+
+.is-status-overdue {
+  color: #b91c1c;
+  font-weight: 700;
+}
+
+.is-status-pending {
+  color: #b45309;
+  font-weight: 700;
+}
+
+/* Matriz Semanal (SEMANA Nº XX vertical + cabeçalho verde SEGUNDA..DOMINGO) */
+.matrix-weeks-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.matrix-week-sheet {
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+.matrix-week-subbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 10.5px;
+  color: #334155;
+  margin-bottom: 5px;
+}
+
+.matrix-week-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: 9.5px;
+  border: 1.5px solid #0f2e1f;
+}
+
+.matrix-head-row th {
+  background: #0f2e1f;
+  color: #ffffff;
+  font-weight: 700;
+  text-align: center;
+  padding: 6px 4px;
+  border: 1px solid #194731;
+  font-size: 10px;
+  letter-spacing: 0.04em;
+}
+
+.matrix-corner-th {
+  width: 17%;
+  background: #0b2217 !important;
+  color: #e4c98e !important;
+  font-size: 9px !important;
+}
+
+.matrix-day-th {
+  width: 11.85%;
+}
+
+.matrix-vertical-week-th {
+  width: 30px;
+  background: linear-gradient(180deg, #0f2e1f 0%, #194731 100%);
+  color: #e4c98e;
+  border: 1px solid #0f2e1f;
+  padding: 4px 2px;
+  text-align: center;
+  vertical-align: middle;
+}
+
+.matrix-vertical-week-text {
+  writing-mode: vertical-rl;
+  transform: rotate(180deg);
+  margin: 0 auto;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  white-space: nowrap;
+  color: #e4c98e;
+}
+
+.matrix-field-th {
+  background: #f1f5f9;
+  color: #1e293b;
+  font-weight: 600;
+  text-align: left;
+  padding: 3px 6px;
+  border: 1px solid #cbd5e1;
+  font-size: 9px;
+  line-height: 1.25;
+}
+
+.matrix-field-th.is-date-label {
+  background: #e6f0ea;
+  color: #0f2e1f;
+  font-weight: 700;
+  text-align: center;
+  letter-spacing: 0.06em;
+}
+
+.matrix-field-th.is-total-label {
+  background: #0f2e1f;
+  color: #ffffff;
+  font-weight: 700;
+  text-align: center;
+}
+
+.matrix-sess-badge {
+  display: inline-block;
+  padding: 1px 4px;
+  margin-right: 4px;
+  border-radius: 3px;
+  background: #0f2e1f;
+  color: #e4c98e;
+  font-size: 8.5px;
+  font-weight: 700;
+}
+
+.matrix-date-cell {
+  background: #e6f0ea;
+  color: #0f2e1f;
+  font-weight: 700;
+  text-align: center;
+  padding: 4px 3px;
+  border: 1px solid #94a3b8;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+}
+
+.matrix-week-table td {
+  border: 1px solid #cbd5e1;
+  padding: 3px 4px;
+  vertical-align: middle;
+  word-wrap: break-word;
+  overflow-wrap: break-word;
+}
+
+.matrix-week-table tr.is-session-start th,
+.matrix-week-table tr.is-session-start td {
+  border-top: 1.5px solid #64748b;
+}
+
+.matrix-week-table tr.is-session-even td {
+  background-color: #fafbfc;
+}
+
+.matrix-status-cell {
+  text-align: center;
+  padding: 2px 3px !important;
+}
+
+.matrix-status-pill {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 8.5px;
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+.matrix-status-pill.is-done {
+  background: #dcfce7;
+  color: #166534;
+  border: 1px solid #86efac;
+}
+
+.matrix-status-pill.is-overdue {
+  background: #fee2e2;
+  color: #b91c1c;
+  border: 1px solid #fca5a5;
+}
+
+.matrix-status-pill.is-pending {
+  background: #fef3c7;
+  color: #b45309;
+  border: 1px solid #fcd34d;
+}
+
+.matrix-act-cell {
+  font-size: 9px;
+  line-height: 1.25;
+  color: #0f172a;
+  font-weight: 500;
+}
+
+.matrix-num-cell {
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  color: #334155;
+}
+
+.matrix-check-cell {
+  text-align: center;
+  font-size: 12px;
+  line-height: 1;
+}
+
+.matrix-box-checked {
+  color: #166534;
+  font-weight: 700;
+}
+
+.matrix-box-open {
+  color: #475569;
+}
+
+.matrix-box-empty,
+.matrix-empty-dash {
+  color: #cbd5e1;
+}
+
+.matrix-total-row td.matrix-total-cell {
+  background: #e6f0ea;
+  color: #0f2e1f;
+  font-weight: 700;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  padding: 5px 4px;
+  border-top: 2px solid #0f2e1f;
+}
+
+.matrix-empty-box {
+  padding: 28px 16px;
+  text-align: center;
+  color: #64748b;
+  border: 1px dashed #cbd5e1;
+  border-radius: 8px;
+}
+
+@media (max-width: 780px) {
+  .matrix-kpi-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .matrix-top-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+}
+
+@media print {
+  .matrix-report-doc {
+    padding: 0 !important;
+    box-shadow: none !important;
+    border-radius: 0 !important;
+    min-width: 0 !important;
+    width: 100% !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  .matrix-week-sheet {
+    page-break-after: always;
+    break-after: page;
+  }
+
+  .matrix-week-sheet.is-last-week {
+    page-break-after: auto;
+    break-after: auto;
+  }
+
+  .matrix-status-summary {
+    break-inside: avoid;
+    page-break-inside: avoid;
+    margin-bottom: 10px;
+  }
+
+  .matrix-week-table {
+    font-size: 8.5px;
+  }
+
+  .matrix-act-cell {
+    font-size: 8.2px;
+  }
+}
+
+
 
 
 

@@ -2672,8 +2672,8 @@ const actions = {
 
   /* ==================== Cronograma Próprio Editável (student_schedules/{uid}) & Exportação ==================== */
 
-  openScheduleExportModal() {
-    modals.openScheduleExportModal();
+  openScheduleExportModal(opts = {}) {
+    modals.openScheduleExportModal(opts);
   },
 
   async _persistCustomSchedule(nextItems, successMsg = 'Cronograma salvo na nuvem (Firestore)!') {
@@ -2908,6 +2908,7 @@ function init() {
   document.getElementById('btn-firebase-auth')?.addEventListener('click', () => actions.openFirebaseAuthModal());
   document.getElementById('btn-compare-editais')?.addEventListener('click', () => actions.openCompareEditaisModal());
   document.getElementById('btn-ai-schedule')?.addEventListener('click', () => actions.openAiScheduleModal());
+  document.getElementById('btn-report-preview')?.addEventListener('click', () => actions.openScheduleExportModal());
   document.getElementById('btn-export-pdf')?.addEventListener('click', () => actions.openPdfReportModal());
   document.getElementById('btn-pomodoro')?.addEventListener('click', () => pomodoro.openPomodoroModal());
   document.getElementById('btn-new-hours')?.addEventListener('click', () => modals.openHoursModal({}));

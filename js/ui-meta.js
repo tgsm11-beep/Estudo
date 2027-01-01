@@ -360,8 +360,11 @@ export function renderMetaView(container, state, actions) {
         <button class="btn btn-primary btn-sm" type="button" id="btn-open-hours-meta">
           + Lançar Horas
         </button>
+        <button class="btn btn-secondary btn-sm" type="button" id="btn-open-preview-meta">
+          👁 Prévia do Relatório
+        </button>
         <button class="btn btn-secondary btn-sm" type="button" id="btn-open-schedule-export-meta">
-          ⬇ Exportar (Excel / PDF)
+          ⬇ Exportar (PDF / Excel)
         </button>
         <button class="btn btn-secondary btn-sm" type="button" id="btn-open-syllabus-meta">
           Gerenciar Edital / Matérias
@@ -553,6 +556,10 @@ export function renderMetaView(container, state, actions) {
 
   container.querySelector('#btn-open-hours-meta')?.addEventListener('click', () => {
     actions.openHoursModal({});
+  });
+
+  container.querySelector('#btn-open-preview-meta')?.addEventListener('click', () => {
+    actions.openScheduleExportModal();
   });
 
   container.querySelector('#btn-open-schedule-export-meta')?.addEventListener('click', () => {
