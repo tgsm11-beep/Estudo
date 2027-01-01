@@ -2703,6 +2703,15 @@ const actions = {
     }
   },
 
+  async replaceStudentSchedule(items = []) {
+    if (!state.firebaseUser?.uid) {
+      toast('Entre com sua conta para salvar o cronograma.', 'warning');
+      return false;
+    }
+    const list = (Array.isArray(items) ? items : []).map((it, idx) => normalizeScheduleItem(it, idx));
+    return actions._persistCustomSchedule(list, `Cronograma criado com ${list.length} disciplina(s) e salvo na sua conta!`);
+  },
+
   async addScheduleItem(draft) {
     const current = Array.isArray(state.customScheduleItems) ? state.customScheduleItems : [];
     const item = normalizeScheduleItem(draft, current.length);

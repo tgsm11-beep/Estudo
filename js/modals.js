@@ -1818,6 +1818,48 @@ export function setupModals(getState, actions) {
   const resultWizBanner = document.getElementById('wiz-result-banner');
 
   let wizIdTouched = false;
+  let wizStudentMode = false;
+
+  function setWizardStudentMode(on) {
+    wizStudentMode = Boolean(on);
+    const titleEl = document.getElementById('modal-create-plan-title');
+    if (titleEl) {
+      titleEl.textContent = wizStudentMode
+        ? 'Criar Meu Cronograma (salvo na sua conta)'
+        : 'Criar Cronograma do Zero & Nova Planilha';
+    }
+    // Campos exclusivos do mentor (nova planilha / novo perfil) ficam ocultos e não obrigatórios para o aluno
+    [inpWizId, inpWizExam].forEach((el) => {
+      if (!el) return;
+      el.required = !wizStudentMode;
+      el.closest('.form-field')?.classList.toggle('hidden', wizStudentMode);
+    });
+    chkWizShare?.closest('.wizard-options-row')?.classList.toggle('hidden', wizStudentMode);
+    const submitBtn = document.getElementById('btn-wiz-create');
+    if (submitBtn) {
+      submitBtn.textContent = wizStudentMode ? 'Salvar Meu Cronograma' : 'Criar Planilha no Google Sheets';
+    }
+  }
+
+  function buildStudentScheduleItemsFromWizard(subjects, est) {
+    const dayOrder = ['seg', 'ter', 'qua', 'qui', 'sex', 'sab', 'dom'];
+    const activeDays = dayOrder.slice(0, Math.max(1, Math.min(7, Number(est.daysPerWeek) || 6)));
+    const singleBlock = selWizBlocksMode?.value === 'single';
+    const blocks = ['A', 'B', 'C'];
+    return subjects.slice(0, 200).map((s, i) => {
+      const d1 = activeDays[i % activeDays.length];
+      const d2 = activeDays[(i + Math.ceil(activeDays.length / 2)) % activeDays.length];
+      return {
+        disciplina: String(s.materia || '').trim(),
+        topico: (s.topics || []).slice(0, 3).join('; '),
+        bloco: singleBlock ? 'Único' : blocks[i % 3],
+        days: [...new Set([d1, d2])],
+        minutes: est.minutesPerBlock || 60,
+        questionsGoal: 20,
+        priority: s.priority || 'media'
+      };
+    });
+  }
 
   inpWizId?.addEventListener('input', () => {
     wizIdTouched = true;
@@ -1983,6 +2025,23 @@ export function setupModals(getState, actions) {
   formWiz?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const { subjects, est } = computeWizardEstimate();
+    if (wizStudentMode) {
+      if (subjects.length === 0) {
+        actions.toast('Informe ao menos 1 matéria (# Matéria) para criar seu cronograma.', 'warning');
+        return;
+      }
+      const submitBtnStu = document.getElementById('btn-wiz-create');
+      submitBtnStu.disabled = true;
+      submitBtnStu.textContent = 'Salvando na sua conta…';
+      try {
+        const ok = await actions.replaceStudentSchedule(buildStudentScheduleItemsFromWizard(subjects, est));
+        if (ok !== false) closeModal('modal-create-plan');
+      } finally {
+        submitBtnStu.disabled = false;
+        submitBtnStu.textContent = 'Salvar Meu Cronograma';
+      }
+      return;
+    }
     const profileId = slugifyProfileId(inpWizId.value);
     if (!/^[a-z0-9-]{2,40}$/.test(profileId) || profileId === 'trt-rs') {
       actions.toast('Escolha um ID de perfil válido (ex.: delegado-pc, analista-jud; "trt-rs" é reservado).', 'warning');
@@ -3995,13 +4054,23 @@ export function setupModals(getState, actions) {
 
     openCreatePlanModal() {
       const state = getState();
-      if (!isAuthorizedAdmin(state.firebaseUser, state.firebasePermission)) {
-        actions.toast('Criação de planilhas externas é restrita ao administrador autorizado.', 'warning');
+      const isAdminUser = isAuthorizedAdmin(state.firebaseUser, state.firebasePermission);
+      const isActiveStudent =
+        Boolean(state.firebaseUser?.uid) && state.firebasePermission?.active !== false;
+      if (!isAdminUser && !isActiveStudent) {
+        actions.toast('Entre com uma conta ativa para criar seu cronograma.', 'warning');
         return;
       }
+      setWizardStudentMode(!isAdminUser);
       const canRemote = Boolean(state.writeConfiguredServer || state.settings?.appsScriptUrl);
       const noScriptBanner = document.getElementById('wiz-no-script-banner');
-      if (noScriptBanner) noScriptBanner.classList.toggle('hidden', canRemote);
+      if (noScriptBanner) noScriptBanner.classList.toggle('hidden', canRemote || wizStudentMode);
+      if (wizStudentMode && txtWizEdital && !txtWizEdital.value.trim()) {
+        const courseSubjects = (state.analytics?.subjectsSummary || [])
+          .map((s) => ({ materia: String(s.materia || s.sigla || '').trim(), sigla: s.sigla || '', topics: [] }))
+          .filter((s) => s.materia);
+        if (courseSubjects.length > 0) txtWizEdital.value = subjectsToEditorText(courseSubjects);
+      }
       if (resultWizBanner) resultWizBanner.classList.add('hidden');
 
       if (!inpWizStudent.value && state.studentName) {

@@ -5379,10 +5379,7 @@ body.role-student .footer-links,
 body.role-student #footer-sheet-link,
 body.role-student #btn-goal-create-legend,
 body.role-student #cycle-advanced-details,
-body.role-student #btn-sync-pending,
-body.role-student #btn-open-wizard-plano,
-body.role-student #btn-open-wizard-plano-empty,
-body.role-student #btn-open-wizard-meta {
+body.role-student #btn-sync-pending {
   display: none !important;
 }
 

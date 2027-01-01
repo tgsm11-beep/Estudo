@@ -369,13 +369,9 @@ export function renderMetaView(container, state, actions) {
         <button class="btn btn-secondary btn-sm" type="button" id="btn-open-syllabus-meta">
           Gerenciar Edital / Matérias
         </button>
-        ${
-          isAuthorizedAdmin(state.firebaseUser, state.firebasePermission)
-            ? `<button class="btn btn-secondary btn-sm admin-only-sheet" type="button" id="btn-open-wizard-meta">
-                + Novo Cronograma / Planilha
-              </button>`
-            : ''
-        }
+        <button class="btn btn-secondary btn-sm" type="button" id="btn-open-wizard-meta">
+          ${isAuthorizedAdmin(state.firebaseUser, state.firebasePermission) ? '+ Novo Cronograma / Planilha' : '+ Criar Meu Cronograma'}
+        </button>
         <button class="btn btn-secondary btn-sm" type="button" id="btn-open-goal-modal">
           Ajustar meta
         </button>

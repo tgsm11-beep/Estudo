@@ -358,17 +358,28 @@ service cloud.firestore {
 
     // 4. Per-student editable schedules keyed by Firebase Auth UID
     match /student_schedules/{uid} {
-      allow get: if isOwner(uid) || isAdmin();
+      // Owner is "active" if their student_permissions doc is active, or — when no
+      // permission doc exists yet — an active pre-provisioned invite exists
+      // (mirrors the fallback in canAccessProfile()).
+      function isActiveOwner(uid) {
+        return isOwner(uid) &&
+               (
+                 (hasMyPerm() && myPerm().active == true) ||
+                 (!hasMyPerm() && hasMyInvite() && myInvite().active == true)
+               );
+      }
+
+      allow get: if isActiveOwner(uid) || isAdmin();
       allow list: if isAdmin();
 
-      allow create: if (isOwner(uid) || isAdmin()) &&
+      allow create: if (isActiveOwner(uid) || isAdmin()) &&
                        isValidStudentSchedule(request.resource.data, uid);
 
-      allow update: if (isOwner(uid) || isAdmin()) &&
+      allow update: if (isActiveOwner(uid) || isAdmin()) &&
                        isValidStudentSchedule(request.resource.data, uid) &&
                        request.resource.data.uid == resource.data.uid;
 
-      allow delete: if isOwner(uid) || isAdmin();
+      allow delete: if isActiveOwner(uid) || isAdmin();
     }
 
     // 5. Default deny catch-all for all other paths

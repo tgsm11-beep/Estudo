@@ -430,11 +430,7 @@ export function renderPlano(container, state, actions) {
           <button type="button" class="btn btn-secondary btn-sm" id="btn-open-sched-export-empty">👁 Prévia do Relatório (PDF / Excel)</button>
           <button type="button" class="btn btn-secondary btn-sm" id="btn-open-ai-plano-empty">✨ IA Cronograma</button>
           <button type="button" class="btn btn-secondary btn-sm" id="btn-open-goal-plano-empty">Ajustar meta</button>
-          ${
-            isAdmin
-              ? '<button type="button" class="btn btn-primary btn-sm admin-only-sheet" id="btn-open-wizard-plano-empty">+ Criar Cronograma do Zero</button>'
-              : ''
-          }
+          <button type="button" class="btn btn-primary btn-sm" id="btn-open-wizard-plano-empty">${isAdmin ? '+ Criar Cronograma do Zero' : '+ Criar Meu Cronograma'}</button>
         </div>
       </div>`;
     bindStudentEditableScheduleEvents(container, state, actions);
@@ -702,13 +698,9 @@ export function renderPlano(container, state, actions) {
         <button type="button" class="btn btn-secondary btn-sm" id="btn-open-goal-plano">
           Ajustar meta
         </button>
-        ${
-          isAdmin
-            ? `<button type="button" class="btn btn-secondary btn-sm admin-only-sheet" id="btn-open-wizard-plano">
-                + Criar Cronograma do Zero
-              </button>`
-            : ''
-        }
+        <button type="button" class="btn btn-secondary btn-sm" id="btn-open-wizard-plano">
+          ${isAdmin ? '+ Criar Cronograma do Zero' : '+ Criar Meu Cronograma'}
+        </button>
       </div>
     </div>
 
