@@ -49,6 +49,10 @@ import {
   compareEditais
 } from './edital-compare.js';
 import {
+  attachEditalAutocomplete,
+  buildEditalCatalog
+} from './edital-autocomplete.js';
+import {
   buildSyllabusTree,
   computeSyllabusDiff,
   editorTextToSubjects,
@@ -532,7 +536,7 @@ export function setupModals(getState, actions) {
   const wrapHoursCustomMateria = document.getElementById('hours-materia-custom-wrap');
   const inpHoursCustomMateria = document.getElementById('hours-materia-custom');
   const inpHoursConteudo = document.getElementById('hours-conteudo');
-  const dlHoursTopics = document.getElementById('hours-topics-datalist');
+  const ddHoursTopics = document.getElementById('hours-topics-dropdown');
   const chkHoursMarkEdital = document.getElementById('hours-mark-edital');
   const hintHoursEditalMatch = document.getElementById('hours-edital-match-hint');
   const inpHoursDuration = document.getElementById('hours-duration');
@@ -540,75 +544,63 @@ export function setupModals(getState, actions) {
   const inpHoursObs = document.getElementById('hours-observacao');
   let matchedHoursEditalKey = '';
 
-  function getEditalTopicsFromState() {
-    const state = getState();
-    const items = state.analytics?.items || [];
-    const seen = new Set();
-    const list = [];
-    for (const it of items) {
-      const materia = String(it.materia || '').trim();
-      const topico = String(it.filtro || '').trim();
-      if (!materia || !topico) continue;
-      const key = `${materia.toLowerCase()}::${topico.toLowerCase()}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      list.push({ key, materia, sigla: String(it.sigla || '').trim(), topico });
+  const applyHoursEditalSelection = (match) => {
+    matchedHoursEditalKey = match.key || '';
+    if (selHoursMateria) {
+      const targetNorm = match.materia.toLowerCase();
+      const exactOpt = Array.from(selHoursMateria.options).find(
+        (o) => o.value.toLowerCase() === targetNorm
+      );
+      if (exactOpt) {
+        selHoursMateria.value = exactOpt.value;
+        wrapHoursCustomMateria?.classList.add('hidden');
+        if (inpHoursCustomMateria) inpHoursCustomMateria.required = false;
+      } else {
+        selHoursMateria.value = '__custom__';
+        wrapHoursCustomMateria?.classList.remove('hidden');
+        if (inpHoursCustomMateria) {
+          inpHoursCustomMateria.required = true;
+          inpHoursCustomMateria.value = match.materia;
+        }
+      }
     }
-    return list;
-  }
+    if (chkHoursMarkEdital) chkHoursMarkEdital.checked = true;
+    if (hintHoursEditalMatch) {
+      hintHoursEditalMatch.textContent = `✓ Tópico do edital selecionado (${match.materia}) — cobertura será atualizada automaticamente.`;
+      hintHoursEditalMatch.classList.remove('hidden');
+    }
+  };
+
+  const hoursAutocomplete = attachEditalAutocomplete({
+    inputEl: inpHoursConteudo,
+    dropdownEl: ddHoursTopics,
+    getCatalog: () => buildEditalCatalog(getState()),
+    getActiveMateria: () =>
+      selHoursMateria?.value && selHoursMateria.value !== '__custom__' && selHoursMateria.value !== 'Geral / Revisão Integrada'
+        ? selHoursMateria.value
+        : '',
+    onSelect: applyHoursEditalSelection,
+    onFreeText: (rawText) => {
+      matchedHoursEditalKey = '';
+      if (!String(rawText || '').trim()) {
+        hintHoursEditalMatch?.classList.add('hidden');
+        return;
+      }
+      if (hintHoursEditalMatch) {
+        hintHoursEditalMatch.textContent = 'Tópico livre (não listado no edital ativo).';
+        hintHoursEditalMatch.classList.remove('hidden');
+      }
+    }
+  });
 
   function populateHoursTopicsDatalist() {
-    if (!dlHoursTopics) return;
-    const selectedMat =
-      selHoursMateria?.value && selHoursMateria.value !== '__custom__'
-        ? selHoursMateria.value.trim().toLowerCase()
-        : '';
-    const catalog = getEditalTopicsFromState();
-    const filtered = selectedMat
-      ? catalog.filter((t) => t.materia.toLowerCase() === selectedMat)
-      : catalog;
-    const finalList = filtered.length > 0 ? filtered : catalog;
-    dlHoursTopics.innerHTML = finalList
-      .slice(0, 300)
-      .map((t) => `<option value="${escapeHtml(t.topico)}">${escapeHtml(t.materia)}</option>`)
-      .join('');
+    hoursAutocomplete.close();
   }
 
   function syncHoursEditalTopicMatch() {
-    const typed = String(inpHoursConteudo?.value || '').trim().toLowerCase();
-    matchedHoursEditalKey = '';
-    if (!typed) {
+    if (!String(inpHoursConteudo?.value || '').trim()) {
+      matchedHoursEditalKey = '';
       hintHoursEditalMatch?.classList.add('hidden');
-      return;
-    }
-    const catalog = getEditalTopicsFromState();
-    const selectedMat =
-      selHoursMateria?.value && selHoursMateria.value !== '__custom__'
-        ? selHoursMateria.value.trim().toLowerCase()
-        : '';
-    const match =
-      catalog.find((t) => t.topico.toLowerCase() === typed && (!selectedMat || t.materia.toLowerCase() === selectedMat)) ||
-      catalog.find((t) => t.topico.toLowerCase() === typed);
-
-    if (match) {
-      matchedHoursEditalKey = match.key;
-      if (selHoursMateria) {
-        const exactOpt = Array.from(selHoursMateria.options).find(
-          (o) => o.value.toLowerCase() === match.materia.toLowerCase()
-        );
-        if (exactOpt) {
-          selHoursMateria.value = exactOpt.value;
-          wrapHoursCustomMateria?.classList.add('hidden');
-        }
-      }
-      if (chkHoursMarkEdital) chkHoursMarkEdital.checked = true;
-      if (hintHoursEditalMatch) {
-        hintHoursEditalMatch.textContent = `✓ Tópico do edital identificado (${match.materia}) — cobertura será atualizada automaticamente.`;
-        hintHoursEditalMatch.classList.remove('hidden');
-      }
-    } else if (hintHoursEditalMatch) {
-      hintHoursEditalMatch.textContent = 'Tópico livre (não listado no edital ativo).';
-      hintHoursEditalMatch.classList.remove('hidden');
     }
   }
 
@@ -646,12 +638,8 @@ export function setupModals(getState, actions) {
       inpHoursCustomMateria.required = isCustom;
       if (isCustom) inpHoursCustomMateria.focus();
     }
-    populateHoursTopicsDatalist();
-    syncHoursEditalTopicMatch();
+    hoursAutocomplete.close();
   });
-
-  inpHoursConteudo?.addEventListener('input', syncHoursEditalTopicMatch);
-  inpHoursConteudo?.addEventListener('change', syncHoursEditalTopicMatch);
 
   [inpHoursDuration, selHoursUnit].forEach((el) => {
     el?.addEventListener('input', updateHoursPreview);

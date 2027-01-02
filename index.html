@@ -689,9 +689,11 @@
         </div>
 
         <div class="form-field">
-          <label for="hours-conteudo">Conteúdo trabalhado (sugestões do edital ou texto livre)</label>
-          <input id="hours-conteudo" type="text" list="hours-topics-datalist" placeholder="Digite para filtrar tópicos do edital ou informe um tópico livre…" maxlength="300" required autocomplete="off">
-          <datalist id="hours-topics-datalist"></datalist>
+          <label for="hours-conteudo">Conteúdo trabalhado (busca do edital sem acentos ou texto livre)</label>
+          <div class="edital-ac-wrap">
+            <input id="hours-conteudo" type="text" placeholder="Digite parte do tópico ou disciplina do edital (ou texto livre)…" maxlength="300" required autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="hours-topics-dropdown">
+            <div id="hours-topics-dropdown" class="edital-ac-dropdown hidden" role="listbox"></div>
+          </div>
           <label class="checkbox-field" for="hours-mark-edital" style="margin-top:6px;">
             <input id="hours-mark-edital" type="checkbox">
             <span>Marcar como atendimento ao tópico do edital</span>

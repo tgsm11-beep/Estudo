@@ -204,34 +204,27 @@ function doGet(e) {
 function doPost(e) {
   try {
     var payload = JSON.parse((e && e.postData && e.postData.contents) || '{}');
-    var masterSs = openMasterSpreadsheetSafe_();
-    var dir = loadAccessDirectory_(masterSs);
-    var hasStudentToken = Boolean(String(payload.studentToken || payload.token || '').trim());
-
-    if (OPTIONAL_SECRET && payload.secret !== OPTIONAL_SECRET && !(hasStudentToken && dir.authConfigured)) {
-      return jsonResponse({ ok: false, error: 'Chave secreta inválida.' });
-    }
-
     var action = String(payload.action || '').trim();
 
-    // Ações administrativas de e-mail NUNCA exigem código/token de aluno:
-    // validam apenas admin (tgsm11@gmail.com / idToken Firebase) ou Script Property EMAIL_ADMIN_SECRET / WRITE_SECRET.
+    // Ações administrativas de e-mail NUNCA exigem código/token de aluno nem OPTIONAL_SECRET antigo:
+    // validam apenas admin (tgsm11@gmail.com / idToken Firebase com FIREBASE_API_KEY) ou Script Property EMAIL_ADMIN_SECRET / WRITE_SECRET.
     if (
       action === 'getEmailConfig' ||
       action === 'configureEmail' ||
       action === 'sendEmailNow' ||
-      action === 'sendExpiryRemindersNow'
+      action === 'sendExpiryRemindersNow' ||
+      action === 'testExpiryAlerts'
     ) {
       var emailAuth = authorizeAdminEmailRequest_(payload);
       if (!emailAuth.ok) {
         return jsonResponse(emailAuth);
       }
 
-      var emailSsId = String(
+      var emailSsId = extractSpreadsheetIdValue_(
         payload.spreadsheetId ||
           (payload.emailConfig && payload.emailConfig.spreadsheetId) ||
           ''
-      ).trim();
+      );
 
       if (action === 'getEmailConfig') {
         return jsonResponse(getEmailConfig_());
@@ -241,27 +234,52 @@ function doPost(e) {
         return jsonResponse(configureEmail_(payload.emailConfig || {}, emailSsId));
       }
 
+      if (action === 'testExpiryAlerts') {
+        return jsonResponse(testarAlertasVigencia({ spreadsheetId: emailSsId }));
+      }
+
       if (action === 'sendExpiryRemindersNow') {
         return jsonResponse(enviarAlertasVigenciaAlunos({ force: true, spreadsheetId: emailSsId }));
       }
 
       if (action === 'sendEmailNow') {
-        var sent = enviarRelatorioEstudo(
-          Object.assign(
-            {
-              force: true,
-              spreadsheetId: emailSsId
-            },
-            payload.emailConfig || {}
-          )
-        );
-        return jsonResponse({
-          ok: true,
-          sentTo: sent.sentTo,
-          subject: sent.subject,
-          message: 'Relatório enviado agora para ' + sent.sentTo + '!'
-        });
+        try {
+          var sent = enviarRelatorioEstudo(
+            Object.assign(
+              {
+                force: true,
+                spreadsheetId: emailSsId
+              },
+              payload.emailConfig || {}
+            )
+          );
+          if (sent && sent.ok === false) {
+            return jsonResponse(sent);
+          }
+          return jsonResponse({
+            ok: true,
+            sentTo: sent.sentTo,
+            subject: sent.subject,
+            authMethod: emailAuth.method || '',
+            message: 'Relatório enviado agora para ' + sent.sentTo + '!'
+          });
+        } catch (mailErr) {
+          var errMsg = mailErr && mailErr.message ? mailErr.message : String(mailErr);
+          return jsonResponse({
+            ok: false,
+            code: 'EMAIL_SEND_FAILED',
+            error: errMsg
+          });
+        }
       }
+    }
+
+    var masterSs = openMasterSpreadsheetSafe_();
+    var dir = loadAccessDirectory_(masterSs);
+    var hasStudentToken = Boolean(String(payload.studentToken || payload.token || '').trim());
+
+    if (OPTIONAL_SECRET && payload.secret !== OPTIONAL_SECRET && !(hasStudentToken && dir.authConfigured)) {
+      return jsonResponse({ ok: false, error: 'Chave secreta inválida.' });
     }
 
     if (action === 'authStudent') {
@@ -438,9 +456,11 @@ function doPost(e) {
         studentToken | studentName | allowedProfiles | spreadsheetId | lockProfile | role | canCreateStudy
    ============================================================================ */
 
-function openMasterSpreadsheetSafe_() {
+function openMasterSpreadsheetSafe_(explicitId) {
   try {
-    return SpreadsheetApp.openById(resolveSpreadsheetId_());
+    var id = resolveSpreadsheetId_(explicitId);
+    if (!id) return null;
+    return SpreadsheetApp.openById(id);
   } catch (_) {
     return null;
   }
@@ -466,8 +486,12 @@ function parseListField_(raw) {
 function extractSpreadsheetIdValue_(raw) {
   var s = String(raw || '').trim();
   if (!s) return '';
-  var m = s.match(/\/spreadsheets\/d\/([a-zA-Z0-9_-]{15,})/);
-  return m ? m[1] : s;
+  // Aceita ID puro ou URL completa com /spreadsheets/d/<ID> ou /d/<ID>
+  var m = s.match(/\/d\/([a-zA-Z0-9_-]{15,})/);
+  if (m) return m[1];
+  // Remove querystrings/barras finais acidentais
+  s = s.replace(/[?#].*$/, '').replace(/^\/+|\/+$/g, '');
+  return s;
 }
 
 function parseBoolField_(val, fallback) {
@@ -820,12 +844,16 @@ function colIndexToLetter_(index) {
   return result;
 }
 
-function resolveSpreadsheetId_() {
-  var propId = PropertiesService.getScriptProperties().getProperty('SPREADSHEET_ID');
-  if (propId) return propId.trim();
+function resolveSpreadsheetId_(explicitId) {
+  var cleanExplicit = extractSpreadsheetIdValue_(explicitId || '');
+  if (cleanExplicit) return cleanExplicit;
+  var propId = extractSpreadsheetIdValue_(
+    PropertiesService.getScriptProperties().getProperty('SPREADSHEET_ID') || ''
+  );
+  if (propId) return propId;
   var active = SpreadsheetApp.getActiveSpreadsheet();
   if (active) return active.getId();
-  return DEFAULT_SPREADSHEET_ID;
+  return extractSpreadsheetIdValue_(DEFAULT_SPREADSHEET_ID);
 }
 
 function sanitizeDisplayText_(val) {
@@ -1027,11 +1055,24 @@ function enviarRelatorioEstudo(opts) {
   var targetWeeks = Math.max(1, Number(opts.targetWeeks || props.getProperty('TARGET_WEEKS') || 16));
   var startDateStr = opts.startDate || props.getProperty('START_DATE') || '2026-12-28';
   var appUrl = opts.appUrl || props.getProperty('APP_URL') || 'https://estudo-aprovacao.vercel.app/#dashboard';
-  var ssId = opts.spreadsheetId || resolveSpreadsheetId_();
+  var ssId = resolveSpreadsheetId_(opts.spreadsheetId || '');
+  if (!ssId) {
+    throw new Error('Script Property SPREADSHEET_ID ausente. Informe apenas o ID puro da planilha nas Propriedades do script.');
+  }
 
-  var ss = SpreadsheetApp.openById(ssId);
+  var ss;
+  try {
+    ss = SpreadsheetApp.openById(ssId);
+  } catch (openErr) {
+    throw new Error(
+      'Não foi possível abrir a planilha (SPREADSHEET_ID="' +
+        ssId +
+        '"). Verifique se informou apenas o ID puro e se a conta do Apps Script tem acesso. Detalhe: ' +
+        (openErr && openErr.message ? openErr.message : String(openErr))
+    );
+  }
   var sh = ss.getSheetByName(DEFAULT_SHEET_NAME);
-  if (!sh) throw new Error('Aba "' + DEFAULT_SHEET_NAME + '" não encontrada.');
+  if (!sh) throw new Error('Aba "' + DEFAULT_SHEET_NAME + '" não encontrada na planilha "' + ss.getName() + '".');
 
   var lastRow = sh.getLastRow();
   var cycleCols = detectCycleColumns_(sh);
@@ -1185,11 +1226,20 @@ function enviarRelatorioEstudo(opts) {
       '</p>' +
     '</div>';
 
-  MailApp.sendEmail({
-    to: emailTo,
-    subject: subject,
-    htmlBody: html
-  });
+  try {
+    MailApp.sendEmail({
+      to: emailTo,
+      subject: subject,
+      htmlBody: html
+    });
+  } catch (mailErr) {
+    throw new Error(
+      'Falha ao enviar e-mail via MailApp para "' +
+        emailTo +
+        '": ' +
+        (mailErr && mailErr.message ? mailErr.message : String(mailErr))
+    );
+  }
 
   return { sentTo: emailTo, subject: subject };
 }
@@ -1298,135 +1348,331 @@ function authorizeAdminEmailRequest_(payload) {
   };
 }
 
+var ACCESS_ALERT_HEADERS = [
+  'email',
+  'expiresAt',
+  'active',
+  'role',
+  'name',
+  'd30SentAt',
+  'd15SentAt',
+  'lastDailyNoticeDate',
+  'expiredNoticeSentAt'
+];
+
+/**
+ * Garante que a aba "Acessos" exista na planilha com os cabeçalhos obrigatórios.
+ * Se ainda não existir, cria automaticamente; se já existir, adiciona colunas faltantes sem apagar dados.
+ */
+function ensureAccessSheet_(ss) {
+  var sh = ss.getSheetByName(ACCESS_SHEET_NAME);
+  var created = false;
+  if (!sh) {
+    sh = ss.insertSheet(ACCESS_SHEET_NAME);
+    sh.getRange(1, 1, 1, ACCESS_ALERT_HEADERS.length).setValues([ACCESS_ALERT_HEADERS]);
+    sh.getRange(1, 1, 1, ACCESS_ALERT_HEADERS.length).setFontWeight('bold');
+    sh.setFrozenRows(1);
+    created = true;
+    return { sheet: sh, created: created, headers: ACCESS_ALERT_HEADERS.slice() };
+  }
+
+  var lastCol = Math.max(1, sh.getLastColumn());
+  var firstRow = sh.getLastRow() >= 1 ? sh.getRange(1, 1, 1, lastCol).getDisplayValues()[0] : [];
+  var existingLower = firstRow.map(function (h) {
+    return String(h || '').trim().toLowerCase();
+  });
+
+  if (existingLower.filter(Boolean).length === 0) {
+    sh.getRange(1, 1, 1, ACCESS_ALERT_HEADERS.length).setValues([ACCESS_ALERT_HEADERS]);
+    sh.getRange(1, 1, 1, ACCESS_ALERT_HEADERS.length).setFontWeight('bold');
+    sh.setFrozenRows(1);
+    return { sheet: sh, created: false, headers: ACCESS_ALERT_HEADERS.slice() };
+  }
+
+  var toAppend = [];
+  for (var i = 0; i < ACCESS_ALERT_HEADERS.length; i++) {
+    var colName = ACCESS_ALERT_HEADERS[i];
+    var colLower = colName.toLowerCase();
+    var hasAlias =
+      (colLower === 'name' && (existingLower.indexOf('name') !== -1 || existingLower.indexOf('studentname') !== -1 || existingLower.indexOf('nome') !== -1)) ||
+      (colLower === 'expiresat' && (existingLower.indexOf('expiresat') !== -1 || existingLower.indexOf('validuntil') !== -1 || existingLower.indexOf('vigenciaate') !== -1)) ||
+      (colLower === 'active' && (existingLower.indexOf('active') !== -1 || existingLower.indexOf('ativo') !== -1));
+    if (!hasAlias && existingLower.indexOf(colLower) === -1) {
+      toAppend.push(colName);
+    }
+  }
+
+  if (toAppend.length > 0) {
+    var startCol = firstRow.length + 1;
+    sh.getRange(1, startCol, 1, toAppend.length).setValues([toAppend]);
+    sh.getRange(1, startCol, 1, toAppend.length).setFontWeight('bold');
+  }
+
+  var updatedHeaders = sh.getRange(1, 1, 1, Math.max(1, sh.getLastColumn())).getDisplayValues()[0];
+  return { sheet: sh, created: created, headers: updatedHeaders };
+}
+
+/**
+ * Aceita Date do Sheets, YYYY-MM-DD, YYYY/MM/DD, DD/MM/YYYY e DD/MM/YY.
+ */
+function parseFlexibleDate_(raw) {
+  if (raw instanceof Date && !isNaN(raw.getTime())) {
+    return new Date(raw.getFullYear(), raw.getMonth(), raw.getDate());
+  }
+  var s = String(raw === undefined || raw === null ? '' : raw).trim();
+  if (!s) return null;
+
+  var mIso = s.match(/^(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})/);
+  if (mIso) {
+    var dIso = new Date(Number(mIso[1]), Number(mIso[2]) - 1, Number(mIso[3]));
+    return isNaN(dIso.getTime()) ? null : dIso;
+  }
+
+  var mBr = s.match(/^(\d{1,2})[-\/](\d{1,2})[-\/](\d{2,4})$/);
+  if (mBr) {
+    var yr = mBr[3].length === 2 ? 2000 + Number(mBr[3]) : Number(mBr[3]);
+    var dBr = new Date(yr, Number(mBr[2]) - 1, Number(mBr[1]));
+    return isNaN(dBr.getTime()) ? null : dBr;
+  }
+
+  return null;
+}
+
 /**
  * Rotina automática de alertas de vigência (30 dias, 15 dias e diário nos últimos 7 dias até o bloqueio).
- * NÃO exige token manual do aluno: lê diretamente os alunos ativos da aba "Acessos" (colunas: email, studentName, expiresAt/validUntil, active).
+ * NÃO exige token manual do aluno: lê diretamente a aba "Acessos" (criando-a automaticamente se não existir)
+ * e registra os envios nas colunas d30SentAt, d15SentAt, lastDailyNoticeDate e expiredNoticeSentAt.
  */
 function enviarAlertasVigenciaAlunos(opts) {
   opts = opts || {};
+  var dryRun = Boolean(opts.dryRun);
   var props = PropertiesService.getScriptProperties();
   var appUrl = String(props.getProperty('APP_URL') || 'https://estudo-aprovacao.vercel.app/').trim();
-  var ss = openMasterSpreadsheetSafe_(opts.spreadsheetId || '');
-  if (!ss) {
+  var ssId = resolveSpreadsheetId_(opts.spreadsheetId || '');
+  if (!ssId) {
     return {
       ok: false,
       code: 'MISSING_SPREADSHEET_ID',
-      error: 'Script Property SPREADSHEET_ID ausente ou planilha inacessível para rotina de e-mails.'
+      error: 'Script Property SPREADSHEET_ID ausente. Informe apenas o ID puro da planilha.'
     };
   }
 
-  var sh = ss.getSheetByName(ACCESS_SHEET_NAME);
-  if (!sh || sh.getLastRow() < 2) {
+  var ss;
+  try {
+    ss = SpreadsheetApp.openById(ssId);
+  } catch (openErr) {
     return {
+      ok: false,
+      code: 'SPREADSHEET_OPEN_ERROR',
+      error:
+        'Não foi possível abrir a planilha (SPREADSHEET_ID="' +
+        ssId +
+        '"): ' +
+        (openErr && openErr.message ? openErr.message : String(openErr))
+    };
+  }
+
+  var ensured = ensureAccessSheet_(ss);
+  var sh = ensured.sheet;
+  if (sh.getLastRow() < 2) {
+    var emptyRes = {
       ok: true,
+      dryRun: dryRun,
+      spreadsheetId: ssId,
+      spreadsheetName: ss.getName(),
+      accessSheetCreated: ensured.created,
       checked: 0,
       sent: 0,
-      message: 'Nenhum aluno cadastrado na aba "Acessos" para alertas de vigência.'
+      skipped: [],
+      recipients: [],
+      message: ensured.created
+        ? 'Aba "Acessos" criada automaticamente com os cabeçalhos padrão. Adicione alunos (email e expiresAt) para receberem alertas.'
+        : 'Aba "Acessos" encontrada, mas ainda sem linhas de alunos cadastrados.'
     };
+    Logger.log('[enviarAlertasVigenciaAlunos] ' + JSON.stringify(emptyRes));
+    return emptyRes;
   }
 
-  var values = sh.getDataRange().getDisplayValues();
-  var headers = values[0].map(function (h) {
+  var rawValues = sh.getDataRange().getValues();
+  var displayValues = sh.getDataRange().getDisplayValues();
+  var headers = displayValues[0].map(function (h) {
     return String(h || '').trim().toLowerCase();
   });
-  var colEmail = headers.indexOf('email');
-  var colName = headers.indexOf('studentname') !== -1 ? headers.indexOf('studentname') : headers.indexOf('nome');
-  var colExpires =
-    headers.indexOf('expiresat') !== -1
-      ? headers.indexOf('expiresat')
-      : headers.indexOf('validuntil') !== -1
-        ? headers.indexOf('validuntil')
-        : headers.indexOf('vigenciaate');
-  var colActive = headers.indexOf('active') !== -1 ? headers.indexOf('active') : headers.indexOf('ativo');
+
+  var findCol = function (aliases) {
+    for (var a = 0; a < aliases.length; a++) {
+      var idx = headers.indexOf(aliases[a]);
+      if (idx !== -1) return idx;
+    }
+    return -1;
+  };
+
+  var colEmail = findCol(['email', 'e-mail']);
+  var colName = findCol(['name', 'studentname', 'nome']);
+  var colExpires = findCol(['expiresat', 'validuntil', 'vigenciaate', 'vencimento']);
+  var colActive = findCol(['active', 'ativo']);
+  var colRole = findCol(['role', 'papel']);
+  var colD30 = findCol(['d30sentat']);
+  var colD15 = findCol(['d15sentat']);
+  var colDaily = findCol(['lastdailynoticedate']);
+  var colExpired = findCol(['expirednoticesentat']);
 
   if (colEmail === -1 || colExpires === -1) {
     return {
       ok: false,
       code: 'MISSING_ACCESS_COLUMNS',
-      error: 'Aba "Acessos" precisa das colunas "email" e "expiresAt" (YYYY-MM-DD ou DD/MM/YYYY) para alertas de vigência.'
+      error: 'Aba "Acessos" precisa das colunas "email" e "expiresAt" (YYYY-MM-DD ou DD/MM/YYYY).'
     };
   }
 
   var today = new Date();
   var todayMid = new Date(today.getFullYear(), today.getMonth(), today.getDate());
-  var todayKey = Utilities.formatDate(todayMid, 'America/Sao_Paulo', 'yyyy-MM-dd');
+  var todayIso = Utilities.formatDate(todayMid, 'America/Sao_Paulo', 'yyyy-MM-dd');
+  var nowIso = new Date().toISOString();
   var msDay = 24 * 60 * 60 * 1000;
+
   var sentList = [];
+  var skippedList = [];
+  var errorsList = [];
   var checked = 0;
 
-  for (var i = 1; i < values.length; i++) {
-    var row = values[i];
-    var email = String(row[colEmail] || '').trim().toLowerCase();
-    var expRaw = String(row[colExpires] || '').trim();
-    if (!email || email.indexOf('@') === -1 || !expRaw) continue;
+  for (var i = 1; i < displayValues.length; i++) {
+    var rowDisp = displayValues[i];
+    var rowRaw = rawValues[i];
+    var rowNum = i + 1;
 
-    if (colActive !== -1) {
-      var actStr = String(row[colActive] || '').trim().toLowerCase();
-      if (actStr === 'false' || actStr === '0' || actStr === 'nao' || actStr === 'não' || actStr === 'inativo') {
-        continue;
-      }
+    var email = String(rowDisp[colEmail] || '').trim().toLowerCase();
+    var expRawVal = rowRaw[colExpires] instanceof Date ? rowRaw[colExpires] : rowDisp[colExpires];
+    var expDispStr = String(rowDisp[colExpires] || '').trim();
+
+    if (!email || email.indexOf('@') === -1) {
+      if (expDispStr) skippedList.push({ row: rowNum, reason: 'email_invalido', email: email });
+      continue;
     }
 
-    var expDate = parseBrDate_(expRaw);
-    if (!expDate && /^\d{4}-\d{2}-\d{2}/.test(expRaw)) {
-      var parts = expRaw.slice(0, 10).split('-');
-      expDate = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+    if (colRole !== -1 && String(rowDisp[colRole] || '').trim().toLowerCase() === 'admin') {
+      skippedList.push({ row: rowNum, email: email, reason: 'admin_ignorado' });
+      continue;
     }
-    if (!expDate || isNaN(expDate.getTime())) continue;
+
+    if (colActive !== -1 && !parseBoolField_(rowDisp[colActive], true)) {
+      skippedList.push({ row: rowNum, email: email, reason: 'inativo' });
+      continue;
+    }
+
+    var expDate = parseFlexibleDate_(expRawVal);
+    if (!expDate) {
+      skippedList.push({ row: rowNum, email: email, reason: 'data_invalida', rawDate: expDispStr });
+      continue;
+    }
 
     checked++;
     var daysLeft = Math.round((expDate.getTime() - todayMid.getTime()) / msDay);
     var stage = '';
-    if (daysLeft === 30) stage = '30d';
-    else if (daysLeft === 15) stage = '15d';
-    else if (daysLeft <= 7 && daysLeft >= 0) stage = 'daily_' + daysLeft + 'd';
-    else if (daysLeft < 0) stage = 'expired_daily';
-    else continue;
+    var targetCol = -1;
+    var alreadySent = false;
 
-    var dedupeKey = 'VIGENCIA_SENT_' + email + '_' + todayKey + '_' + stage;
-    if (!opts.force && props.getProperty(dedupeKey)) continue;
+    if (daysLeft === 30) {
+      stage = '30d';
+      targetCol = colD30;
+      alreadySent = targetCol !== -1 && Boolean(String(rowDisp[targetCol] || '').trim());
+    } else if (daysLeft === 15) {
+      stage = '15d';
+      targetCol = colD15;
+      alreadySent = targetCol !== -1 && Boolean(String(rowDisp[targetCol] || '').trim());
+    } else if (daysLeft >= 0 && daysLeft <= 7) {
+      stage = 'daily_' + daysLeft + 'd';
+      targetCol = colDaily;
+      alreadySent = targetCol !== -1 && String(rowDisp[targetCol] || '').trim().slice(0, 10) === todayIso;
+    } else if (daysLeft < 0) {
+      stage = 'expired';
+      targetCol = colExpired;
+      alreadySent = targetCol !== -1 && Boolean(String(rowDisp[targetCol] || '').trim());
+    } else {
+      skippedList.push({ row: rowNum, email: email, daysLeft: daysLeft, reason: 'fora_da_janela' });
+      continue;
+    }
 
-    var studentName = colName !== -1 && row[colName] ? String(row[colName]).trim() : 'Aluno(a)';
+    if (!opts.force && alreadySent) {
+      skippedList.push({ row: rowNum, email: email, daysLeft: daysLeft, stage: stage, reason: 'ja_enviado' });
+      continue;
+    }
+
+    var studentName = colName !== -1 && rowDisp[colName] ? String(rowDisp[colName]).trim() : 'Aluno(a)';
     var expBr = Utilities.formatDate(expDate, 'America/Sao_Paulo', 'dd/MM/yyyy');
     var subject =
       daysLeft > 0
         ? '[Estudo - Aprovação] Seu acesso vence em ' + daysLeft + ' dia(s) (' + expBr + ')'
-        : '[Estudo - Aprovação] Aviso final: seu acesso vence hoje / aguarda renovação (' + expBr + ')';
+        : '[Estudo - Aprovação] Aviso final: vigência encerrada / sujeito a bloqueio (' + expBr + ')';
+
+    if (dryRun) {
+      sentList.push({ row: rowNum, email: email, name: studentName, daysLeft: daysLeft, stage: stage, subject: subject, wouldSend: true });
+      continue;
+    }
 
     var bodyHtml =
       '<div style="font-family:Arial,sans-serif;max-width:600px;color:#0f172a">' +
       '<h2 style="color:#0f2e1f;margin-bottom:6px">Aviso de Vigência — Estudo - Aprovação</h2>' +
-      '<p>Olá, <strong>' + studentName + '</strong>,</p>' +
+      '<p>Olá, <strong>' + escapeHtml_(studentName) + '</strong>,</p>' +
       '<p>' +
       (daysLeft > 0
         ? 'Seu acesso ao painel de estudos vence em <strong>' + daysLeft + ' dia(s)</strong> (data limite: <strong>' + expBr + '</strong>).'
         : 'O prazo de vigência do seu acesso (' + expBr + ') chegou ao limite e está sujeito a bloqueio automático.') +
       '</p>' +
       '<p>Fale com o mentor (' + ADMIN_EMAIL + ') para renovar sem perder seu histórico e cronograma.</p>' +
-      '<p style="margin-top:18px"><a href="' + appUrl + '" style="background:#0f2e1f;color:#fff;padding:10px 16px;border-radius:6px;text-decoration:none;font-weight:bold">Abrir Estudo - Aprovação</a></p>' +
+      '<p style="margin-top:18px"><a href="' + escapeHtml_(appUrl) + '" style="background:#0f2e1f;color:#fff;padding:10px 16px;border-radius:6px;text-decoration:none;font-weight:bold">Abrir Estudo - Aprovação</a></p>' +
       '</div>';
 
-    MailApp.sendEmail({ to: email, subject: subject, htmlBody: bodyHtml });
-    props.setProperty(dedupeKey, new Date().toISOString());
-    sentList.push({ email: email, daysLeft: daysLeft, stage: stage });
+    try {
+      MailApp.sendEmail({ to: email, subject: subject, htmlBody: bodyHtml });
+      if (targetCol !== -1) {
+        sh.getRange(rowNum, targetCol + 1).setValue(stage.indexOf('daily_') === 0 ? todayIso : nowIso);
+      }
+      sentList.push({ row: rowNum, email: email, name: studentName, daysLeft: daysLeft, stage: stage });
+    } catch (sendErr) {
+      errorsList.push({
+        row: rowNum,
+        email: email,
+        error: sendErr && sendErr.message ? sendErr.message : String(sendErr)
+      });
+    }
   }
 
-  return {
-    ok: true,
+  var result = {
+    ok: errorsList.length === 0,
+    dryRun: dryRun,
+    spreadsheetId: ssId,
+    spreadsheetName: ss.getName(),
+    accessSheetCreated: ensured.created,
     checked: checked,
     sent: sentList.length,
     recipients: sentList,
-    message: 'Rotina de vigência concluída: ' + sentList.length + ' e-mail(s) enviado(s) de ' + checked + ' aluno(s) ativo(s).'
+    skipped: skippedList,
+    errors: errorsList,
+    message: dryRun
+      ? 'Diagnóstico (simulação): ' + sentList.length + ' alerta(s) elegível(is) de ' + checked + ' aluno(s) ativo(s).'
+      : 'Rotina de vigência concluída: ' + sentList.length + ' e-mail(s) enviado(s) de ' + checked + ' aluno(s) ativo(s).'
   };
+  Logger.log('[enviarAlertasVigenciaAlunos] ' + JSON.stringify(result));
+  return result;
 }
 
 /**
  * Execute UMA vez no editor do Apps Script para ativar o disparo automático diário de alertas de vigência (30d, 15d e diário até bloqueio).
+ * Remove duplicatas, cria a aba "Acessos" automaticamente se não existir e agenda o gatilho diário às 08:00.
  */
 function criarTriggerAlertasVigencia() {
+  var removed = 0;
   ScriptApp.getProjectTriggers()
     .filter(function (t) { return t.getHandlerFunction() === 'enviarAlertasVigenciaAlunos'; })
-    .forEach(function (t) { ScriptApp.deleteTrigger(t); });
+    .forEach(function (t) {
+      ScriptApp.deleteTrigger(t);
+      removed++;
+    });
+
+  var ssId = resolveSpreadsheetId_();
+  var ss = openMasterSpreadsheetSafe_(ssId);
+  var accessInfo = ss ? ensureAccessSheet_(ss) : { created: false, sheet: null };
 
   ScriptApp.newTrigger('enviarAlertasVigenciaAlunos')
     .timeBased()
@@ -1434,7 +1680,72 @@ function criarTriggerAlertasVigencia() {
     .atHour(8)
     .create();
 
-  return { ok: true, message: 'Trigger diário de alertas de vigência criado para 08:00.' };
+  var res = {
+    ok: true,
+    removedDuplicates: removed,
+    spreadsheetId: ssId,
+    spreadsheetFound: Boolean(ss),
+    accessSheetCreated: Boolean(accessInfo.created),
+    message:
+      'Trigger diário de alertas de vigência criado para 08:00 (' +
+      removed +
+      ' duplicata(s) removida(s)' +
+      (accessInfo.created ? '; aba "Acessos" criada automaticamente' : '') +
+      ').'
+  };
+  Logger.log('[criarTriggerAlertasVigencia] ' + JSON.stringify(res));
+  return res;
+}
+
+/**
+ * Função segura de diagnóstico (dry-run: NÃO envia e-mails reais).
+ * Execute no editor do Apps Script para conferir Script Properties, SPREADSHEET_ID, aba "Acessos",
+ * triggers ativos e quais alunos entrariam nas faixas de 30d / 15d / diário / expirado.
+ */
+function testarAlertasVigencia(opts) {
+  opts = opts || {};
+  var props = PropertiesService.getScriptProperties();
+  var rawSsProp = String(props.getProperty('SPREADSHEET_ID') || '').trim();
+  var cleanSsId = resolveSpreadsheetId_(opts.spreadsheetId || '');
+  var emailTo = String(props.getProperty('EMAIL_TO') || '').trim();
+  var appUrl = String(props.getProperty('APP_URL') || '').trim();
+  var hasFbKey = Boolean(String(props.getProperty('FIREBASE_API_KEY') || '').trim());
+  var hasAdminSecret = Boolean(
+    String(props.getProperty('EMAIL_ADMIN_SECRET') || props.getProperty('WRITE_SECRET') || '').trim()
+  );
+
+  var triggers = ScriptApp.getProjectTriggers().map(function (t) {
+    return t.getHandlerFunction();
+  });
+
+  var warnings = [];
+  if (!rawSsProp) warnings.push('SPREADSHEET_ID não definido nas Script Properties (usando fallback).');
+  if (rawSsProp && rawSsProp !== extractSpreadsheetIdValue_(rawSsProp)) {
+    warnings.push('SPREADSHEET_ID contém URL completa — higienizado automaticamente para "' + cleanSsId + '".');
+  }
+  if (!emailTo) warnings.push('EMAIL_TO não definido nas Script Properties.');
+  if (!appUrl) warnings.push('APP_URL não definido nas Script Properties (usando padrão estudo-aprovacao.vercel.app).');
+  if (!hasFbKey && !hasAdminSecret) {
+    warnings.push('Configure FIREBASE_API_KEY (recomendado) ou EMAIL_ADMIN_SECRET nas Script Properties.');
+  }
+
+  var sim = enviarAlertasVigenciaAlunos({ dryRun: true, spreadsheetId: cleanSsId });
+  var report = {
+    ok: sim.ok,
+    diagnostics: {
+      spreadsheetIdResolved: cleanSsId,
+      emailToConfigured: Boolean(emailTo),
+      appUrlConfigured: Boolean(appUrl),
+      firebaseApiKeyConfigured: hasFbKey,
+      adminSecretConfigured: hasAdminSecret,
+      activeTriggers: triggers,
+      remainingDailyEmailQuota: MailApp.getRemainingDailyQuota(),
+      warnings: warnings
+    },
+    simulation: sim
+  };
+  Logger.log('[testarAlertasVigencia] ' + JSON.stringify(report, null, 2));
+  return report;
 }
 
 function removerTriggerDiarioEstudo() {

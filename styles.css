@@ -7032,6 +7032,68 @@ body.role-student #btn-sync-pending {
   }
 }
 
+/* ==================== Autocomplete Customizado de Tópicos do Edital ==================== */
+.edital-ac-wrap {
+  position: relative;
+  width: 100%;
+}
+
+.edital-ac-dropdown {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 1250;
+  max-height: 240px;
+  overflow-y: auto;
+  background: var(--surface, #ffffff);
+  border: 1px solid var(--border-strong, #cbd5e1);
+  border-radius: 10px;
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.16);
+  padding: 4px;
+}
+
+.edital-ac-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+
+.edital-ac-item:hover,
+.edital-ac-item.is-active {
+  background: rgba(15, 46, 31, 0.09);
+}
+
+[data-theme="dark"] .edital-ac-item:hover,
+[data-theme="dark"] .edital-ac-item.is-active {
+  background: rgba(201, 162, 94, 0.16);
+}
+
+.edital-ac-topic {
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--ink, #0f172a);
+  line-height: 1.25;
+}
+
+.edital-ac-subject {
+  font-size: 0.72rem;
+  color: var(--text-muted, #64748b);
+}
+
+.edital-ac-empty {
+  padding: 10px 12px;
+  font-size: 0.78rem;
+  color: var(--text-muted, #64748b);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
 .header-more-group-label {
   font-size: 0.68rem;
   font-weight: 700;

@@ -8,6 +8,10 @@ import {
   describeQuestionGoalCriteria,
   loadQuestionGoalConfig
 } from './question-goals.js';
+import {
+  attachEditalAutocomplete,
+  buildEditalCatalog
+} from './edital-autocomplete.js';
 import { WEEKDAY_DEFS } from './schedule-export.js';
 
 function escapeHtml(str) {
@@ -305,8 +309,11 @@ function renderStudentEditableScheduleSection(state, structureMode) {
 
         <div class="form-grid-3" style="margin-top:8px;">
           <div class="form-field">
-            <label for="sched-item-topico">Tópico / Conteúdo (sugestões do edital ou livre)</label>
-            <input id="sched-item-topico" type="text" list="sched-topics-datalist" maxlength="220" placeholder="Digite para filtrar tópicos do edital ou informe um tópico livre…" value="${escapeHtml(formTopico)}" autocomplete="off">
+            <label for="sched-item-topico">Tópico / Conteúdo (busca do edital sem acentos ou livre)</label>
+            <div class="edital-ac-wrap">
+              <input id="sched-item-topico" type="text" maxlength="220" placeholder="Digite parte do tópico ou disciplina do edital (ou texto livre)…" value="${escapeHtml(formTopico)}" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="sched-topics-dropdown">
+              <div id="sched-topics-dropdown" class="edital-ac-dropdown hidden" role="listbox"></div>
+            </div>
             <label class="checkbox-field" for="sched-item-mark-edital" style="margin-top:6px;">
               <input id="sched-item-mark-edital" type="checkbox" ${formMarksEdital ? 'checked' : ''}>
               <span>Marcar como atendimento ao tópico do edital</span>
@@ -417,55 +424,25 @@ function bindStudentEditableScheduleEvents(container, state, actions) {
     if (qValInp) qValInp.disabled = qModeSel.value !== 'custom';
   });
 
-  // Autocomplete dinâmico de tópicos filtrado pela disciplina do edital + marcação automática
+  // Autocomplete sem acentos (mousedown antes do blur) para disciplina + tópico do edital
   const inpSchedDisc = container.querySelector('#sched-item-disciplina');
   const inpSchedTop = container.querySelector('#sched-item-topico');
-  const dlSchedTopics = container.querySelector('#sched-topics-datalist');
+  const ddSchedTopics = container.querySelector('#sched-topics-dropdown');
   const chkSchedMarkEdital = container.querySelector('#sched-item-mark-edital');
-  const editalItemsList = [];
-  const seenKeyMap = new Set();
-  for (const it of state.analytics?.items || []) {
-    const mat = String(it.materia || '').trim();
-    const top = String(it.filtro || '').trim();
-    if (!mat || !top) continue;
-    const key = `${mat.toLowerCase()}::${top.toLowerCase()}`;
-    if (seenKeyMap.has(key)) continue;
-    seenKeyMap.add(key);
-    editalItemsList.push({ key, materia: mat, topico: top });
-  }
 
-  const refreshSchedTopicsDatalist = () => {
-    if (!dlSchedTopics) return;
-    const discLower = String(inpSchedDisc?.value || '').trim().toLowerCase();
-    const filtered = discLower
-      ? editalItemsList.filter((t) => t.materia.toLowerCase().includes(discLower))
-      : editalItemsList;
-    const list = filtered.length > 0 ? filtered : editalItemsList;
-    dlSchedTopics.innerHTML = list
-      .slice(0, 300)
-      .map((t) => `<option value="${escapeHtml(t.topico)}">${escapeHtml(t.materia)}</option>`)
-      .join('');
-  };
-
-  inpSchedDisc?.addEventListener('input', refreshSchedTopicsDatalist);
-  inpSchedDisc?.addEventListener('change', refreshSchedTopicsDatalist);
-
-  const syncSchedTopicMatch = () => {
-    const typed = String(inpSchedTop?.value || '').trim().toLowerCase();
-    if (!typed) return;
-    const discLower = String(inpSchedDisc?.value || '').trim().toLowerCase();
-    const match =
-      editalItemsList.find((t) => t.topico.toLowerCase() === typed && (!discLower || t.materia.toLowerCase() === discLower)) ||
-      editalItemsList.find((t) => t.topico.toLowerCase() === typed);
-    if (match) {
-      if (inpSchedDisc && !inpSchedDisc.value.trim()) {
+  const schedAutocomplete = attachEditalAutocomplete({
+    inputEl: inpSchedTop,
+    dropdownEl: ddSchedTopics,
+    getCatalog: () => buildEditalCatalog(state),
+    getActiveMateria: () => String(inpSchedDisc?.value || '').trim(),
+    onSelect: (match) => {
+      if (inpSchedDisc && match.materia) {
         inpSchedDisc.value = match.materia;
       }
       if (chkSchedMarkEdital) chkSchedMarkEdital.checked = true;
     }
-  };
-  inpSchedTop?.addEventListener('input', syncSchedTopicMatch);
-  inpSchedTop?.addEventListener('change', syncSchedTopicMatch);
+  });
+  inpSchedDisc?.addEventListener('change', () => schedAutocomplete.close());
 
   container.querySelector('#form-student-sched-item')?.addEventListener('submit', async (e) => {
     e.preventDefault();

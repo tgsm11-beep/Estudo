@@ -1891,7 +1891,8 @@ const actions = {
       renderActiveView();
       toast(res.message || 'Disparo automático de e-mails atualizado no Apps Script!', 'success');
     } catch (err) {
-      toast(err instanceof Error ? err.message : 'Erro ao atualizar agendamento no Apps Script.', 'danger');
+      const codePrefix = err?.code ? `[${err.code}] ` : '';
+      toast(`${codePrefix}${err instanceof Error ? err.message : 'Erro ao atualizar agendamento no Apps Script.'}`, 'danger');
     }
   },
 
@@ -1917,7 +1918,8 @@ const actions = {
       const res = await sendEmailReportNow(payload, config, state.settings, adminAuth);
       toast(res.message || `Relatório enviado para ${res.sentTo || 'seu e-mail'}!`, 'success');
     } catch (err) {
-      toast(err instanceof Error ? err.message : 'Erro ao enviar e-mail de teste.', 'danger');
+      const codePrefix = err?.code ? `[${err.code}] ` : '';
+      toast(`${codePrefix}${err instanceof Error ? err.message : 'Erro ao enviar e-mail de teste.'}`, 'danger');
     }
   },
 

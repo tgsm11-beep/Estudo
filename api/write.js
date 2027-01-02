@@ -329,6 +329,7 @@ export default async function handler(req, res) {
       'configureEmail',
       'sendEmailNow',
       'sendExpiryRemindersNow',
+      'testExpiryAlerts',
       'createStudy',
       'createSpreadsheet'
     ]);
@@ -347,7 +348,8 @@ export default async function handler(req, res) {
         'getEmailConfig',
         'configureEmail',
         'sendEmailNow',
-        'sendExpiryRemindersNow'
+        'sendExpiryRemindersNow',
+        'testExpiryAlerts'
       ].includes(action);
       const forwardPayload = {
         action,
