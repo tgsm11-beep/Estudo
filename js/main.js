@@ -1892,7 +1892,11 @@ const actions = {
       toast(res.message || 'Disparo automático de e-mails atualizado no Apps Script!', 'success');
     } catch (err) {
       const codePrefix = err?.code ? `[${err.code}] ` : '';
-      toast(`${codePrefix}${err instanceof Error ? err.message : 'Erro ao atualizar agendamento no Apps Script.'}`, 'danger');
+      const hint =
+        err?.code === 'AUTH_REQUIRED'
+          ? ' — A implantação do Apps Script ainda está na versão antiga. Copie o novo Code.gs em "⚙ Sincronização", cole no Apps Script e publique uma Nova versão (Implantar → Gerenciar implantações).'
+          : '';
+      toast(`${codePrefix}${err instanceof Error ? err.message : 'Erro ao atualizar agendamento no Apps Script.'}${hint}`, 'danger');
     }
   },
 
@@ -1919,7 +1923,11 @@ const actions = {
       toast(res.message || `Relatório enviado para ${res.sentTo || 'seu e-mail'}!`, 'success');
     } catch (err) {
       const codePrefix = err?.code ? `[${err.code}] ` : '';
-      toast(`${codePrefix}${err instanceof Error ? err.message : 'Erro ao enviar e-mail de teste.'}`, 'danger');
+      const hint =
+        err?.code === 'AUTH_REQUIRED'
+          ? ' — A implantação do Apps Script ainda está na versão antiga. Copie o novo Code.gs em "⚙ Sincronização", cole no Apps Script e publique uma Nova versão (Implantar → Gerenciar implantações).'
+          : '';
+      toast(`${codePrefix}${err instanceof Error ? err.message : 'Erro ao enviar e-mail de teste.'}${hint}`, 'danger');
     }
   },
 
