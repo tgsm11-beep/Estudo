@@ -998,23 +998,44 @@ function renderHoursComparisonCard(state, goalData) {
         </div>
       `;
 
+  const hSync = state.hoursSyncStatus || 'idle';
+  const hoursSyncBadgeHtml =
+    hSync === 'saving'
+      ? '<span class="badge badge-info" role="status" aria-live="polite">⟳ Sincronizando no Firestore…</span>'
+      : hSync === 'synced'
+        ? '<span class="badge badge-success" role="status" aria-live="polite">✓ Salvo no Firestore</span>'
+        : hSync === 'error'
+          ? '<span class="badge badge-danger" role="status" aria-live="polite">⚠ Erro ao salvar no Firestore</span>'
+          : '<span class="badge badge-neutral" role="status">☁ Firestore</span>';
+
+  const hoursSyncErrorHtml =
+    hSync === 'error' && state.hoursSyncError
+      ? `<div class="info-banner" style="margin-bottom:12px;border-color:rgba(220,38,38,.4);background:rgba(220,38,38,.08);color:var(--danger,#b91c1c);">
+           <strong>Falha na sincronização de horas (Firestore):</strong> <code>${escapeHtml(state.hoursSyncError)}</code>
+         </div>`
+      : '';
+
   return `
     <section class="card hours-compare-card" id="hours-log-card">
       <div class="card-header" style="margin-bottom:14px;">
         <div>
-          <h3 class="card-title">Horas Executadas vs. Estimadas &amp; Meta Semanal</h3>
-          <p class="card-caption">Controle diário salvo na aba "Log de Horas" (com espelho local offline por perfil).</p>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <h3 class="card-title" style="margin:0;">Horas Executadas vs. Estimadas &amp; Meta Semanal</h3>
+            ${hoursSyncBadgeHtml}
+          </div>
+          <p class="card-caption" style="margin-top:4px;">Controle diário sincronizado na sua conta (<code>student_schedules</code>) com espelho local offline.</p>
         </div>
         <div class="hours-card-actions">
           ${
-            summary.pendingCount > 0
-              ? `<button type="button" class="btn btn-warning btn-sm" id="btn-sync-hours-pending">Sincronizar horas (${summary.pendingCount})</button>`
+            summary.pendingCount > 0 || hSync === 'error'
+              ? `<button type="button" class="btn btn-warning btn-sm" id="btn-sync-hours-pending">${hSync === 'error' ? '↻ Tentar salvar no Firestore' : `Sincronizar horas (${summary.pendingCount})`}</button>`
               : ''
           }
           <button type="button" class="btn btn-secondary btn-sm" id="btn-open-pomodoro-card">⏱ Pomodoro</button>
           <button type="button" class="btn btn-primary btn-sm" id="btn-open-hours-card">+ Lançar Horas</button>
         </div>
       </div>
+      ${hoursSyncErrorHtml}
 
       <div class="hours-compare-grid">
         <div class="hours-compare-box">

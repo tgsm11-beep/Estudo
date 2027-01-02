@@ -328,6 +328,7 @@ export default async function handler(req, res) {
       'getEmailConfig',
       'configureEmail',
       'sendEmailNow',
+      'sendExpiryRemindersNow',
       'createStudy',
       'createSpreadsheet'
     ]);
@@ -342,14 +343,28 @@ export default async function handler(req, res) {
         });
         return;
       }
+      const isEmailAction = [
+        'getEmailConfig',
+        'configureEmail',
+        'sendEmailNow',
+        'sendExpiryRemindersNow'
+      ].includes(action);
       const forwardPayload = {
         action,
         spreadsheetId,
         profileId: body.profileId || '',
-        studentToken: body.studentToken || body.token || '',
-        secret: body.secret || process.env.APPS_SCRIPT_SECRET || ''
+        studentToken: isEmailAction ? '' : body.studentToken || body.token || '',
+        secret:
+          body.secret ||
+          (isEmailAction ? process.env.EMAIL_ADMIN_SECRET || '' : '') ||
+          process.env.APPS_SCRIPT_SECRET ||
+          ''
       };
       const passthroughFields = [
+        'idToken',
+        'adminEmail',
+        'adminUid',
+        'adminSecret',
         'templateSpreadsheetId',
         'emailConfig',
         'spec',

@@ -124,7 +124,27 @@ function renderStudentEditableScheduleSection(state, structureMode) {
   const formQMode = editingItem?.questionsMode === 'custom' ? 'custom' : 'auto';
   const formQuestions = editingItem?.questionsGoal ?? 0;
   const formPriority = editingItem?.priority || 'media';
+  const formMarksEdital = Boolean(editingItem?.marksEditalTopic);
   const formNotes = editingItem?.notes || '';
+
+  const editalTopics = [];
+  const seenEditalKeys = new Set();
+  for (const it of state.analytics?.items || []) {
+    const mat = String(it.materia || '').trim();
+    const top = String(it.filtro || '').trim();
+    if (!mat || !top) continue;
+    const key = `${mat.toLowerCase()}::${top.toLowerCase()}`;
+    if (seenEditalKeys.has(key)) continue;
+    seenEditalKeys.add(key);
+    editalTopics.push({ key, materia: mat, topico: top });
+  }
+  const initialFilteredTopics = formDisciplina
+    ? editalTopics.filter((t) => t.materia.toLowerCase() === formDisciplina.toLowerCase())
+    : editalTopics;
+  const topicsDatalistHtml = (initialFilteredTopics.length > 0 ? initialFilteredTopics : editalTopics)
+    .slice(0, 300)
+    .map((t) => `<option value="${escapeHtml(t.topico)}">${escapeHtml(t.materia)}</option>`)
+    .join('');
 
   const datalistHtml = subjects
     .map((s) => `<option value="${escapeHtml(s.materia || s.sigla || '')}"></option>`)
@@ -174,6 +194,7 @@ function renderStudentEditableScheduleSection(state, structureMode) {
                         <strong>${escapeHtml(item.disciplina)}</strong>
                         <span class="badge ${item.bloco === 'Único' ? 'badge-success' : 'badge-info'}">${escapeHtml(blocoText)}</span>
                         <span class="prio-pill is-${prioCode.toLowerCase()}">${prioCode}</span>
+                        ${item.marksEditalTopic ? '<span class="badge badge-success" title="Atendimento automático ao tópico do edital">✓ Edital</span>' : ''}
                       </div>
                       ${item.topico ? `<div class="student-sched-topic">${escapeHtml(item.topico)}</div>` : ''}
                       <div class="student-sched-meta">
@@ -197,6 +218,8 @@ function renderStudentEditableScheduleSection(state, structureMode) {
         </div>
       `;
 
+  const attendedCount = Array.isArray(state.editalAttendedKeys) ? state.editalAttendedKeys.length : 0;
+
   return `
     <section class="card student-sched-card" id="student-editable-schedule">
       <div class="student-sched-head">
@@ -204,6 +227,7 @@ function renderStudentEditableScheduleSection(state, structureMode) {
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
             <h3 class="card-title" style="margin:0;">Meu Cronograma Editável</h3>
             ${syncBadgeHtml}
+            ${attendedCount > 0 ? `<span class="badge badge-info" title="Tópicos do edital marcados como atendidos na sua conta">✓ ${attendedCount} tópico(s) do edital atendido(s)</span>` : ''}
             ${isLockedCourse ? '<span class="badge badge-neutral" title="Troca de curso bloqueada pelo mentor; você pode editar livremente os blocos deste cronograma">🔒 Perfil bloqueado (troca de curso)</span>' : ''}
           </div>
           <p class="card-caption" style="margin-top:4px;">
@@ -253,11 +277,12 @@ function renderStudentEditableScheduleSection(state, structureMode) {
           ${editingItem ? '<button type="button" class="btn btn-ghost btn-xs" id="btn-sched-cancel-edit">Cancelar edição</button>' : ''}
         </div>
         <datalist id="sched-subjects-datalist">${datalistHtml}</datalist>
+        <datalist id="sched-topics-datalist">${topicsDatalistHtml}</datalist>
 
         <div class="form-grid-3">
           <div class="form-field">
-            <label for="sched-item-disciplina">Disciplina *</label>
-            <input id="sched-item-disciplina" type="text" list="sched-subjects-datalist" maxlength="120" required placeholder="Ex.: Direito Penal" value="${escapeHtml(formDisciplina)}">
+            <label for="sched-item-disciplina">Disciplina * (edital ou livre)</label>
+            <input id="sched-item-disciplina" type="text" list="sched-subjects-datalist" maxlength="120" required placeholder="Ex.: Direito Penal" value="${escapeHtml(formDisciplina)}" autocomplete="off">
           </div>
           <div class="form-field">
             <label for="sched-item-bloco">Bloco</label>
@@ -280,8 +305,12 @@ function renderStudentEditableScheduleSection(state, structureMode) {
 
         <div class="form-grid-3" style="margin-top:8px;">
           <div class="form-field">
-            <label for="sched-item-topico">Tópico / Conteúdo (opcional)</label>
-            <input id="sched-item-topico" type="text" maxlength="220" placeholder="Ex.: Teoria do Crime / Inquérito Policial" value="${escapeHtml(formTopico)}">
+            <label for="sched-item-topico">Tópico / Conteúdo (sugestões do edital ou livre)</label>
+            <input id="sched-item-topico" type="text" list="sched-topics-datalist" maxlength="220" placeholder="Digite para filtrar tópicos do edital ou informe um tópico livre…" value="${escapeHtml(formTopico)}" autocomplete="off">
+            <label class="checkbox-field" for="sched-item-mark-edital" style="margin-top:6px;">
+              <input id="sched-item-mark-edital" type="checkbox" ${formMarksEdital ? 'checked' : ''}>
+              <span>Marcar como atendimento ao tópico do edital</span>
+            </label>
           </div>
           <div class="form-field">
             <label for="sched-item-minutes">Duração por sessão (min) *</label>
@@ -388,6 +417,56 @@ function bindStudentEditableScheduleEvents(container, state, actions) {
     if (qValInp) qValInp.disabled = qModeSel.value !== 'custom';
   });
 
+  // Autocomplete dinâmico de tópicos filtrado pela disciplina do edital + marcação automática
+  const inpSchedDisc = container.querySelector('#sched-item-disciplina');
+  const inpSchedTop = container.querySelector('#sched-item-topico');
+  const dlSchedTopics = container.querySelector('#sched-topics-datalist');
+  const chkSchedMarkEdital = container.querySelector('#sched-item-mark-edital');
+  const editalItemsList = [];
+  const seenKeyMap = new Set();
+  for (const it of state.analytics?.items || []) {
+    const mat = String(it.materia || '').trim();
+    const top = String(it.filtro || '').trim();
+    if (!mat || !top) continue;
+    const key = `${mat.toLowerCase()}::${top.toLowerCase()}`;
+    if (seenKeyMap.has(key)) continue;
+    seenKeyMap.add(key);
+    editalItemsList.push({ key, materia: mat, topico: top });
+  }
+
+  const refreshSchedTopicsDatalist = () => {
+    if (!dlSchedTopics) return;
+    const discLower = String(inpSchedDisc?.value || '').trim().toLowerCase();
+    const filtered = discLower
+      ? editalItemsList.filter((t) => t.materia.toLowerCase().includes(discLower))
+      : editalItemsList;
+    const list = filtered.length > 0 ? filtered : editalItemsList;
+    dlSchedTopics.innerHTML = list
+      .slice(0, 300)
+      .map((t) => `<option value="${escapeHtml(t.topico)}">${escapeHtml(t.materia)}</option>`)
+      .join('');
+  };
+
+  inpSchedDisc?.addEventListener('input', refreshSchedTopicsDatalist);
+  inpSchedDisc?.addEventListener('change', refreshSchedTopicsDatalist);
+
+  const syncSchedTopicMatch = () => {
+    const typed = String(inpSchedTop?.value || '').trim().toLowerCase();
+    if (!typed) return;
+    const discLower = String(inpSchedDisc?.value || '').trim().toLowerCase();
+    const match =
+      editalItemsList.find((t) => t.topico.toLowerCase() === typed && (!discLower || t.materia.toLowerCase() === discLower)) ||
+      editalItemsList.find((t) => t.topico.toLowerCase() === typed);
+    if (match) {
+      if (inpSchedDisc && !inpSchedDisc.value.trim()) {
+        inpSchedDisc.value = match.materia;
+      }
+      if (chkSchedMarkEdital) chkSchedMarkEdital.checked = true;
+    }
+  };
+  inpSchedTop?.addEventListener('input', syncSchedTopicMatch);
+  inpSchedTop?.addEventListener('change', syncSchedTopicMatch);
+
   container.querySelector('#form-student-sched-item')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const disciplina = (container.querySelector('#sched-item-disciplina')?.value || '').trim();
@@ -400,6 +479,8 @@ function bindStudentEditableScheduleEvents(container, state, actions) {
       questionsMode === 'custom'
         ? Math.max(0, Math.round(Number(container.querySelector('#sched-item-questions')?.value) || 0))
         : 0;
+    const marksEditalTopic = Boolean(container.querySelector('#sched-item-mark-edital')?.checked);
+    const editalTopicKey = topico ? `${disciplina.toLowerCase()}::${topico.toLowerCase()}` : '';
     const notes = (container.querySelector('#sched-item-notes')?.value || '').trim();
     const days = Array.from(container.querySelectorAll('#sched-days-picker input[type="checkbox"]:checked'))
       .map((el) => el.value)
@@ -414,7 +495,19 @@ function bindStudentEditableScheduleEvents(container, state, actions) {
       return;
     }
 
-    const payload = { disciplina, topico, bloco, priority, minutes, questionsMode, questionsGoal, days, notes };
+    const payload = {
+      disciplina,
+      topico,
+      bloco,
+      priority,
+      minutes,
+      questionsMode,
+      questionsGoal,
+      marksEditalTopic,
+      editalTopicKey,
+      days,
+      notes
+    };
     const editingId = state.editingScheduleItemId;
     state.editingScheduleItemId = null;
     state.showScheduleForm = false;

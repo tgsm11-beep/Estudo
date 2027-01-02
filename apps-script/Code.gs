@@ -16,7 +16,9 @@
  * 5. Copie a URL (/exec) e cole em "⚙ Sincronização & Perfis" no Painel.
  */
 
-var OPTIONAL_SECRET = ''; // Opcional: se preencher, informe o mesmo valor no Painel
+var OPTIONAL_SECRET = ''; // Opcional: se preencher, informe o mesmo valor no Painel (ou use Script Property EMAIL_ADMIN_SECRET)
+var ADMIN_EMAIL = 'tgsm11@gmail.com';
+var ADMIN_UID = '8TFYrtoiKmhuzUx6TjAM2GoC3gW2';
 var DEFAULT_SPREADSHEET_ID = '1W2kFEJlSTIypslGCFxg9f_TVsqr_jUpeZw-LMDKozX4';
 var DEFAULT_SHEET_NAME = 'Registro de Questões';
 var ACCESS_SHEET_NAME = 'Acessos'; // Aba opcional com colunas: studentToken, studentName, allowedProfiles, spreadsheetId
@@ -212,6 +214,56 @@ function doPost(e) {
 
     var action = String(payload.action || '').trim();
 
+    // Ações administrativas de e-mail NUNCA exigem código/token de aluno:
+    // validam apenas admin (tgsm11@gmail.com / idToken Firebase) ou Script Property EMAIL_ADMIN_SECRET / WRITE_SECRET.
+    if (
+      action === 'getEmailConfig' ||
+      action === 'configureEmail' ||
+      action === 'sendEmailNow' ||
+      action === 'sendExpiryRemindersNow'
+    ) {
+      var emailAuth = authorizeAdminEmailRequest_(payload);
+      if (!emailAuth.ok) {
+        return jsonResponse(emailAuth);
+      }
+
+      var emailSsId = String(
+        payload.spreadsheetId ||
+          (payload.emailConfig && payload.emailConfig.spreadsheetId) ||
+          ''
+      ).trim();
+
+      if (action === 'getEmailConfig') {
+        return jsonResponse(getEmailConfig_());
+      }
+
+      if (action === 'configureEmail') {
+        return jsonResponse(configureEmail_(payload.emailConfig || {}, emailSsId));
+      }
+
+      if (action === 'sendExpiryRemindersNow') {
+        return jsonResponse(enviarAlertasVigenciaAlunos({ force: true, spreadsheetId: emailSsId }));
+      }
+
+      if (action === 'sendEmailNow') {
+        var sent = enviarRelatorioEstudo(
+          Object.assign(
+            {
+              force: true,
+              spreadsheetId: emailSsId
+            },
+            payload.emailConfig || {}
+          )
+        );
+        return jsonResponse({
+          ok: true,
+          sentTo: sent.sentTo,
+          subject: sent.subject,
+          message: 'Relatório enviado agora para ' + sent.sentTo + '!'
+        });
+      }
+    }
+
     if (action === 'authStudent') {
       var loginAuth = authorizeStudentRequest_(payload, masterSs, 'authStudent');
       if (!loginAuth.ok) return jsonResponse(loginAuth);
@@ -245,37 +297,6 @@ function doPost(e) {
 
     if (action === 'createStudy' || action === 'createSpreadsheet') {
       return jsonResponse(createStudy_(payload));
-    }
-
-    if (action === 'getEmailConfig') {
-      return jsonResponse(getEmailConfig_());
-    }
-
-    if (action === 'configureEmail') {
-      return jsonResponse(
-        configureEmail_(
-          payload.emailConfig || {},
-          reqSpreadsheetId || (auth.entry && auth.entry.spreadsheetId) || ''
-        )
-      );
-    }
-
-    if (action === 'sendEmailNow') {
-      var sent = enviarRelatorioEstudo(
-        Object.assign(
-          {
-            force: true,
-            spreadsheetId: reqSpreadsheetId || (auth.entry && auth.entry.spreadsheetId) || ''
-          },
-          payload.emailConfig || {}
-        )
-      );
-      return jsonResponse({
-        ok: true,
-        sentTo: sent.sentTo,
-        subject: sent.subject,
-        message: 'Relatório enviado agora para ' + sent.sentTo + '!'
-      });
     }
 
     var effectiveSsId =
@@ -1178,6 +1199,242 @@ function enviarRelatorioEstudo(opts) {
  */
 function criarTriggerDiarioEstudo() {
   return configureEmail_({ schedule: 'daily', hour: 7, enabled: true });
+}
+
+/**
+ * Valida acesso administrativo para disparo/configuração de e-mails SEM exigir token de aluno.
+ * Ordem de aceitação:
+ *  1) Firebase idToken validado via Script Property FIREBASE_API_KEY (exigindo tgsm11@gmail.com / 8TFYrtoiKmhuzUx6TjAM2GoC3gW2)
+ *  2) Script Property fixa EMAIL_ADMIN_SECRET ou WRITE_SECRET (ou OPTIONAL_SECRET)
+ *  3) Identidade exclusiva de admin (tgsm11@gmail.com + UID 8TFYrtoiKmhuzUx6TjAM2GoC3gW2) quando nenhuma secret fixa foi definida
+ */
+function authorizeAdminEmailRequest_(payload) {
+  payload = payload || {};
+  var props = PropertiesService.getScriptProperties();
+  var configuredSecret = String(
+    props.getProperty('EMAIL_ADMIN_SECRET') ||
+      props.getProperty('WRITE_SECRET') ||
+      OPTIONAL_SECRET ||
+      ''
+  ).trim();
+  var firebaseApiKey = String(props.getProperty('FIREBASE_API_KEY') || '').trim();
+
+  var providedSecret = String(payload.adminSecret || payload.secret || '').trim();
+  var idToken = String(payload.idToken || '').trim();
+  var reqEmail = String(payload.adminEmail || '').trim().toLowerCase();
+  var reqUid = String(payload.adminUid || '').trim();
+
+  // 1) Validação criptográfica do Firebase idToken (quando FIREBASE_API_KEY está configurada)
+  if (idToken && firebaseApiKey) {
+    try {
+      var lookupRes = UrlFetchApp.fetch(
+        'https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=' + encodeURIComponent(firebaseApiKey),
+        {
+          method: 'post',
+          contentType: 'application/json',
+          payload: JSON.stringify({ idToken: idToken }),
+          muteHttpExceptions: true
+        }
+      );
+      if (lookupRes.getResponseCode() === 200) {
+        var lookupJson = JSON.parse(lookupRes.getContentText() || '{}');
+        var fbUser = lookupJson && lookupJson.users && lookupJson.users[0];
+        if (
+          fbUser &&
+          String(fbUser.localId || '') === ADMIN_UID &&
+          String(fbUser.email || '').toLowerCase() === ADMIN_EMAIL
+        ) {
+          return { ok: true, method: 'firebase_id_token', email: ADMIN_EMAIL };
+        }
+        return {
+          ok: false,
+          code: 'ADMIN_ONLY',
+          error: 'Disparo manual de e-mails é restrito à conta administradora (' + ADMIN_EMAIL + ').'
+        };
+      }
+    } catch (err) {
+      return {
+        ok: false,
+        code: 'FIREBASE_VERIFY_ERROR',
+        error: 'Falha ao validar idToken Firebase (verifique Script Property FIREBASE_API_KEY): ' + String(err)
+      };
+    }
+  }
+
+  // 2) Validação via Script Property fixa (EMAIL_ADMIN_SECRET / WRITE_SECRET)
+  if (configuredSecret) {
+    if (providedSecret && providedSecret === configuredSecret) {
+      return { ok: true, method: 'script_property_secret', email: ADMIN_EMAIL };
+    }
+    // Se enviou idToken mas faltou FIREBASE_API_KEY, orienta claramente qual Script Property configurar
+    if (idToken && !firebaseApiKey) {
+      return {
+        ok: false,
+        code: 'MISSING_SCRIPT_PROPERTY',
+        error:
+          'Script Property FIREBASE_API_KEY ausente para validar o login do admin, ou informe o valor de EMAIL_ADMIN_SECRET em "⚙ Sincronização".'
+      };
+    }
+    return {
+      ok: false,
+      code: 'INVALID_ADMIN_SECRET',
+      error:
+        'Chave administrativa inválida. Configure a Script Property EMAIL_ADMIN_SECRET (ou FIREBASE_API_KEY) no Apps Script.'
+    };
+  }
+
+  // 3) Sem secret fixa configurada: aceita exclusivamente identidade do admin tgsm11@gmail.com / UID
+  if (reqEmail === ADMIN_EMAIL && reqUid === ADMIN_UID) {
+    return { ok: true, method: 'admin_identity', email: ADMIN_EMAIL };
+  }
+
+  return {
+    ok: false,
+    code: 'ADMIN_AUTH_REQUIRED',
+    error:
+      'Autenticação administrativa obrigatória (' +
+      ADMIN_EMAIL +
+      '). Faça login como admin ou configure a Script Property EMAIL_ADMIN_SECRET / FIREBASE_API_KEY.'
+  };
+}
+
+/**
+ * Rotina automática de alertas de vigência (30 dias, 15 dias e diário nos últimos 7 dias até o bloqueio).
+ * NÃO exige token manual do aluno: lê diretamente os alunos ativos da aba "Acessos" (colunas: email, studentName, expiresAt/validUntil, active).
+ */
+function enviarAlertasVigenciaAlunos(opts) {
+  opts = opts || {};
+  var props = PropertiesService.getScriptProperties();
+  var appUrl = String(props.getProperty('APP_URL') || 'https://estudo-aprovacao.vercel.app/').trim();
+  var ss = openMasterSpreadsheetSafe_(opts.spreadsheetId || '');
+  if (!ss) {
+    return {
+      ok: false,
+      code: 'MISSING_SPREADSHEET_ID',
+      error: 'Script Property SPREADSHEET_ID ausente ou planilha inacessível para rotina de e-mails.'
+    };
+  }
+
+  var sh = ss.getSheetByName(ACCESS_SHEET_NAME);
+  if (!sh || sh.getLastRow() < 2) {
+    return {
+      ok: true,
+      checked: 0,
+      sent: 0,
+      message: 'Nenhum aluno cadastrado na aba "Acessos" para alertas de vigência.'
+    };
+  }
+
+  var values = sh.getDataRange().getDisplayValues();
+  var headers = values[0].map(function (h) {
+    return String(h || '').trim().toLowerCase();
+  });
+  var colEmail = headers.indexOf('email');
+  var colName = headers.indexOf('studentname') !== -1 ? headers.indexOf('studentname') : headers.indexOf('nome');
+  var colExpires =
+    headers.indexOf('expiresat') !== -1
+      ? headers.indexOf('expiresat')
+      : headers.indexOf('validuntil') !== -1
+        ? headers.indexOf('validuntil')
+        : headers.indexOf('vigenciaate');
+  var colActive = headers.indexOf('active') !== -1 ? headers.indexOf('active') : headers.indexOf('ativo');
+
+  if (colEmail === -1 || colExpires === -1) {
+    return {
+      ok: false,
+      code: 'MISSING_ACCESS_COLUMNS',
+      error: 'Aba "Acessos" precisa das colunas "email" e "expiresAt" (YYYY-MM-DD ou DD/MM/YYYY) para alertas de vigência.'
+    };
+  }
+
+  var today = new Date();
+  var todayMid = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+  var todayKey = Utilities.formatDate(todayMid, 'America/Sao_Paulo', 'yyyy-MM-dd');
+  var msDay = 24 * 60 * 60 * 1000;
+  var sentList = [];
+  var checked = 0;
+
+  for (var i = 1; i < values.length; i++) {
+    var row = values[i];
+    var email = String(row[colEmail] || '').trim().toLowerCase();
+    var expRaw = String(row[colExpires] || '').trim();
+    if (!email || email.indexOf('@') === -1 || !expRaw) continue;
+
+    if (colActive !== -1) {
+      var actStr = String(row[colActive] || '').trim().toLowerCase();
+      if (actStr === 'false' || actStr === '0' || actStr === 'nao' || actStr === 'não' || actStr === 'inativo') {
+        continue;
+      }
+    }
+
+    var expDate = parseBrDate_(expRaw);
+    if (!expDate && /^\d{4}-\d{2}-\d{2}/.test(expRaw)) {
+      var parts = expRaw.slice(0, 10).split('-');
+      expDate = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+    }
+    if (!expDate || isNaN(expDate.getTime())) continue;
+
+    checked++;
+    var daysLeft = Math.round((expDate.getTime() - todayMid.getTime()) / msDay);
+    var stage = '';
+    if (daysLeft === 30) stage = '30d';
+    else if (daysLeft === 15) stage = '15d';
+    else if (daysLeft <= 7 && daysLeft >= 0) stage = 'daily_' + daysLeft + 'd';
+    else if (daysLeft < 0) stage = 'expired_daily';
+    else continue;
+
+    var dedupeKey = 'VIGENCIA_SENT_' + email + '_' + todayKey + '_' + stage;
+    if (!opts.force && props.getProperty(dedupeKey)) continue;
+
+    var studentName = colName !== -1 && row[colName] ? String(row[colName]).trim() : 'Aluno(a)';
+    var expBr = Utilities.formatDate(expDate, 'America/Sao_Paulo', 'dd/MM/yyyy');
+    var subject =
+      daysLeft > 0
+        ? '[Estudo - Aprovação] Seu acesso vence em ' + daysLeft + ' dia(s) (' + expBr + ')'
+        : '[Estudo - Aprovação] Aviso final: seu acesso vence hoje / aguarda renovação (' + expBr + ')';
+
+    var bodyHtml =
+      '<div style="font-family:Arial,sans-serif;max-width:600px;color:#0f172a">' +
+      '<h2 style="color:#0f2e1f;margin-bottom:6px">Aviso de Vigência — Estudo - Aprovação</h2>' +
+      '<p>Olá, <strong>' + studentName + '</strong>,</p>' +
+      '<p>' +
+      (daysLeft > 0
+        ? 'Seu acesso ao painel de estudos vence em <strong>' + daysLeft + ' dia(s)</strong> (data limite: <strong>' + expBr + '</strong>).'
+        : 'O prazo de vigência do seu acesso (' + expBr + ') chegou ao limite e está sujeito a bloqueio automático.') +
+      '</p>' +
+      '<p>Fale com o mentor (' + ADMIN_EMAIL + ') para renovar sem perder seu histórico e cronograma.</p>' +
+      '<p style="margin-top:18px"><a href="' + appUrl + '" style="background:#0f2e1f;color:#fff;padding:10px 16px;border-radius:6px;text-decoration:none;font-weight:bold">Abrir Estudo - Aprovação</a></p>' +
+      '</div>';
+
+    MailApp.sendEmail({ to: email, subject: subject, htmlBody: bodyHtml });
+    props.setProperty(dedupeKey, new Date().toISOString());
+    sentList.push({ email: email, daysLeft: daysLeft, stage: stage });
+  }
+
+  return {
+    ok: true,
+    checked: checked,
+    sent: sentList.length,
+    recipients: sentList,
+    message: 'Rotina de vigência concluída: ' + sentList.length + ' e-mail(s) enviado(s) de ' + checked + ' aluno(s) ativo(s).'
+  };
+}
+
+/**
+ * Execute UMA vez no editor do Apps Script para ativar o disparo automático diário de alertas de vigência (30d, 15d e diário até bloqueio).
+ */
+function criarTriggerAlertasVigencia() {
+  ScriptApp.getProjectTriggers()
+    .filter(function (t) { return t.getHandlerFunction() === 'enviarAlertasVigenciaAlunos'; })
+    .forEach(function (t) { ScriptApp.deleteTrigger(t); });
+
+  ScriptApp.newTrigger('enviarAlertasVigenciaAlunos')
+    .timeBased()
+    .everyDays(1)
+    .atHour(8)
+    .create();
+
+  return { ok: true, message: 'Trigger diário de alertas de vigência criado para 08:00.' };
 }
 
 function removerTriggerDiarioEstudo() {

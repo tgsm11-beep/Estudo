@@ -22,6 +22,7 @@ import {
   normalizeScheduleItem,
   normalizeScheduleItemsList,
   observeFirebaseAuth,
+  saveStudentHoursLog,
   saveStudentPermissionBinding,
   saveStudentScheduleProfile,
   sendPasswordReset,
@@ -147,6 +148,10 @@ const state = {
   hoursLog: loadHoursLogLocal(config.id),
   hoursSummary: null,
   hoursRemoteSynced: false,
+  hoursSyncStatus: 'idle', // 'idle' | 'saving' | 'synced' | 'error'
+  hoursSyncError: '',
+  hoursDirtyLocal: false,
+  editalAttendedKeys: [],
   pdfChecklist: loadPdfChecklistLocal(config.id),
   pdfRemoteSynced: false,
   priorityMeta: loadPriorityMetaLocal(config.id),
@@ -337,6 +342,20 @@ async function hydrateStudentSchedule(uid, profileId) {
       state.questionGoal = saveQuestionGoalConfig(profData.questionGoal, profileId);
       config.questionGoal = state.questionGoal;
     }
+    if (Array.isArray(profData?.editalAttendedKeys)) {
+      state.editalAttendedKeys = [
+        ...new Set([...(state.editalAttendedKeys || []), ...profData.editalAttendedKeys])
+      ];
+    }
+    if (Array.isArray(profData?.hoursLog) && !state.hoursDirtyLocal) {
+      const mergedHours = mergeHoursLogEntries(profData.hoursLog, state.hoursLog);
+      state.hoursLog = saveHoursLogLocal(mergedHours, profileId);
+      state.hoursSyncStatus = 'synced';
+      state.hoursSyncError = '';
+      if (state.analytics) {
+        recomputeAndRender();
+      }
+    }
     if (profData?.items && Array.isArray(profData.items)) {
       const cloudItems = normalizeScheduleItemsList(profData.items);
       state.customScheduleItems = saveCustomScheduleLocal(uid, profileId, cloudItems);
@@ -347,9 +366,12 @@ async function hydrateStudentSchedule(uid, profileId) {
     } else if (localItems.length > 0) {
       state.customScheduleSyncStatus = 'idle';
     }
-  } catch {
-    // Mantém backup local silenciosamente se offline ou antes de publicar regras de student_schedules
+  } catch (err) {
     state.customScheduleSyncStatus = localItems.length > 0 ? 'error' : 'idle';
+    if (state.hoursDirtyLocal) {
+      state.hoursSyncStatus = 'error';
+      state.hoursSyncError = `${err?.code || 'firestore-error'}: ${err?.message || String(err || '')}`;
+    }
   }
 }
 
@@ -384,7 +406,7 @@ async function hydrateCloudProfileState(uid, profileId) {
       changed = true;
     }
 
-    if (Array.isArray(cloud.hoursLog) && cloud.hoursLog.length > 0) {
+    if (Array.isArray(cloud.hoursLog) && cloud.hoursLog.length > 0 && !state.hoursDirtyLocal) {
       const mergedHours = mergeHoursLogEntries(cloud.hoursLog, state.hoursLog);
       state.hoursLog = saveHoursLogLocal(mergedHours, profileId);
       changed = true;
@@ -1397,34 +1419,117 @@ const actions = {
     pomodoro?.openPomodoroModal();
   },
 
+  _hoursSyncTimer: null,
+  _hoursSyncInFlight: null,
+
+  async flushHoursFirestoreSync({ silentSuccess = false } = {}) {
+    const uid = state.firebaseUser?.uid || '';
+    if (!uid) return false;
+    if (actions._hoursSyncInFlight) {
+      return actions._hoursSyncInFlight;
+    }
+
+    state.hoursSyncStatus = 'saving';
+    state.hoursSyncError = '';
+    renderActiveView();
+
+    const run = (async () => {
+      try {
+        const res = await saveStudentHoursLog(
+          uid,
+          config.id,
+          state.hoursLog,
+          state.firebaseUser,
+          state.editalAttendedKeys
+        );
+        state.hoursLog = saveHoursLogLocal(res.hoursLog, config.id);
+        state.editalAttendedKeys = res.editalAttendedKeys || state.editalAttendedKeys;
+        state.hoursDirtyLocal = false;
+        state.hoursSyncStatus = 'synced';
+        state.hoursSyncError = '';
+        recomputeAndRender();
+        if (!silentSuccess) {
+          toast('Horas sincronizadas — ✓ Salvo no Firestore!', 'success');
+        }
+        return true;
+      } catch (err) {
+        const code = err?.code || 'firestore-error';
+        const msg = err?.message || String(err || 'Erro desconhecido ao salvar horas');
+        state.hoursDirtyLocal = true;
+        state.hoursSyncStatus = 'error';
+        state.hoursSyncError = `${code}: ${msg}`;
+        renderActiveView();
+        toast(`Erro ao salvar horas no Firestore (${code}): ${msg}`, 'danger');
+        return false;
+      } finally {
+        actions._hoursSyncInFlight = null;
+      }
+    })();
+
+    actions._hoursSyncInFlight = run;
+    return run;
+  },
+
+  scheduleHoursFirestoreSync({ immediate = false, silentSuccess = false } = {}) {
+    state.hoursDirtyLocal = true;
+    state.hoursSyncStatus = 'saving';
+    state.hoursSyncError = '';
+    if (actions._hoursSyncTimer) {
+      clearTimeout(actions._hoursSyncTimer);
+      actions._hoursSyncTimer = null;
+    }
+    if (immediate) {
+      return actions.flushHoursFirestoreSync({ silentSuccess });
+    }
+    return new Promise((resolve) => {
+      actions._hoursSyncTimer = setTimeout(async () => {
+        actions._hoursSyncTimer = null;
+        resolve(await actions.flushHoursFirestoreSync({ silentSuccess }));
+      }, 300);
+    });
+  },
+
   async saveHoursEntry(draft) {
     const isAdmin = isCurrentUserAdmin();
     const canRemote = canUseSheetsRemote();
     const entry = normalizeHoursLogEntry({
       ...draft,
       criadoEm: new Date().toISOString(),
-      pendingSync: isAdmin
+      pendingSync: true
     });
+    if (draft.marksEditalTopic) {
+      entry.marksEditalTopic = true;
+      entry.editalTopicKey = String(
+        draft.editalTopicKey || `${entry.materia.toLowerCase()}::${entry.conteudo.toLowerCase()}`
+      ).trim();
+      if (entry.editalTopicKey && !state.editalAttendedKeys.includes(entry.editalTopicKey)) {
+        state.editalAttendedKeys = [...state.editalAttendedKeys, entry.editalTopicKey];
+      }
+    }
 
-    // Aplica imediatamente no espelho local (funciona mesmo offline)
+    // Aplica imediatamente no espelho local e recalcula totais (diários, semanais e Prévia)
     state.hoursLog = saveHoursLogLocal([entry, ...state.hoursLog], config.id);
-    pushCloudProfileState({ hoursLog: state.hoursLog });
+    state.hoursDirtyLocal = true;
     recomputeAndRender();
 
+    // Fonte única de verdade no Firestore: student_schedules/{uid} (com erro explícito code/message)
+    const savedFirestore = await actions.scheduleHoursFirestoreSync({
+      immediate: true,
+      silentSuccess: isAdmin && canRemote
+    });
+
     if (!isAdmin) {
-      toast(
-        `${entry.minutos} min (${entry.horas.toFixed(2).replace('.', ',')}h) salvos na sua conta!`,
-        'success'
-      );
-      return;
+      if (savedFirestore) {
+        toast(
+          `${entry.minutos} min (${entry.horas.toFixed(2).replace('.', ',')}h) salvos — ✓ Salvo no Firestore!${entry.marksEditalTopic ? ' (tópico do edital marcado)' : ''}`,
+          'success'
+        );
+      }
+      return savedFirestore;
     }
 
     if (!canRemote) {
-      toast(
-        `${entry.minutos} min (${entry.horas.toFixed(2).replace('.', ',')}h) salvos localmente! Conecte o Apps Script para gravar na aba "Log de Horas".`,
-        'warning'
-      );
-      return;
+      return savedFirestore;
     }
 
     try {
@@ -1437,14 +1542,16 @@ const actions = {
       state.hoursRemoteSynced = true;
       recomputeAndRender();
       toast(
-        `${entry.minutos} min (${entry.horas.toFixed(2).replace('.', ',')}h) gravados na aba "Log de Horas"!`,
+        `${entry.minutos} min (${entry.horas.toFixed(2).replace('.', ',')}h) gravados no Firestore e na aba "Log de Horas"!`,
         'success'
       );
+      return true;
     } catch (err) {
       toast(
-        `Salvo localmente (offline/pendente): ${err instanceof Error ? err.message : 'erro ao sincronizar com a planilha'}`,
+        `Salvo no Firestore (aviso planilha: ${err instanceof Error ? err.message : 'erro ao sincronizar com a planilha'})`,
         'warning'
       );
+      return savedFirestore;
     }
   },
 
@@ -1456,12 +1563,19 @@ const actions = {
       state.hoursLog.filter((e) => e.criadoEm !== criadoEm),
       config.id
     );
-    pushCloudProfileState({ hoursLog: state.hoursLog });
+    state.hoursDirtyLocal = true;
     recomputeAndRender();
 
+    const savedFirestore = await actions.scheduleHoursFirestoreSync({
+      immediate: true,
+      silentSuccess: true
+    });
+
     const canRemote = canUseSheetsRemote();
-    if (target.pendingSync || !canRemote) {
-      toast('Lançamento de horas removido.', 'default');
+    if (!isCurrentUserAdmin() || target.pendingSync || !canRemote) {
+      if (savedFirestore) {
+        toast('Lançamento de horas removido — ✓ Salvo no Firestore.', 'success');
+      }
       return;
     }
 
@@ -1471,29 +1585,25 @@ const actions = {
         state.hoursLog = saveHoursLogLocal(mergeHoursLogEntries(res.entries, state.hoursLog), config.id);
         recomputeAndRender();
       }
-      toast('Lançamento excluído da aba "Log de Horas"!', 'success');
+      toast('Lançamento excluído do Firestore e da aba "Log de Horas"!', 'success');
     } catch (err) {
       toast(
-        `Removido localmente (aviso ao excluir na planilha: ${err instanceof Error ? err.message : 'erro'})`,
+        `Removido no Firestore (aviso planilha: ${err instanceof Error ? err.message : 'erro'})`,
         'warning'
       );
     }
   },
 
   async syncPendingHours() {
+    const savedFirestore = await actions.flushHoursFirestoreSync({ silentSuccess: false });
+    if (!isCurrentUserAdmin()) return savedFirestore;
+
     const pending = state.hoursLog.filter((e) => e.pendingSync);
-    if (pending.length === 0) return;
+    if (pending.length === 0) return savedFirestore;
 
     const canRemote = canUseSheetsRemote();
     if (!canRemote) {
-      if (isCurrentUserAdmin()) {
-        modals.openSettingsModal();
-        toast('Configure o Apps Script em "⚙ Sincronização" para enviar as horas pendentes.', 'warning');
-      } else {
-        pushCloudProfileState({ hoursLog: state.hoursLog });
-        toast('Horas sincronizadas na nuvem (Firestore).', 'success');
-      }
-      return;
+      return savedFirestore;
     }
 
     let synced = 0;
@@ -1739,6 +1849,23 @@ const actions = {
     renderActiveView();
   },
 
+  async _getAdminEmailAuth() {
+    const user = state.firebaseUser;
+    let idToken = '';
+    if (user && typeof user.getIdToken === 'function') {
+      try {
+        idToken = await user.getIdToken();
+      } catch {
+        idToken = '';
+      }
+    }
+    return {
+      idToken,
+      adminEmail: String(user?.email || '').trim().toLowerCase(),
+      adminUid: String(user?.uid || '').trim()
+    };
+  },
+
   async applyEmailSchedule(draft) {
     if (!isCurrentUserAdmin()) return;
     state.emailPrefs = saveEmailPrefs({ ...draft, syncedRemote: false }, config.id);
@@ -1751,6 +1878,7 @@ const actions = {
     }
 
     try {
+      const adminAuth = await actions._getAdminEmailAuth();
       const payload = {
         ...state.emailPrefs,
         targetWeeks: config.studyGoal?.targetWeeks || 16,
@@ -1758,7 +1886,7 @@ const actions = {
         appUrl: `${window.location.origin}/?perfil=${encodeURIComponent(config.id)}#meta`,
         spreadsheetId: config.spreadsheetId
       };
-      const res = await configureRemoteEmail(payload, config, state.settings);
+      const res = await configureRemoteEmail(payload, config, state.settings, adminAuth);
       state.emailPrefs = saveEmailPrefs({ ...state.emailPrefs, syncedRemote: true }, config.id);
       renderActiveView();
       toast(res.message || 'Disparo automático de e-mails atualizado no Apps Script!', 'success');
@@ -1778,6 +1906,7 @@ const actions = {
     }
 
     try {
+      const adminAuth = await actions._getAdminEmailAuth();
       const payload = {
         ...state.emailPrefs,
         targetWeeks: config.studyGoal?.targetWeeks || 16,
@@ -1785,7 +1914,7 @@ const actions = {
         appUrl: `${window.location.origin}/?perfil=${encodeURIComponent(config.id)}#dashboard`,
         spreadsheetId: config.spreadsheetId
       };
-      const res = await sendEmailReportNow(payload, config, state.settings);
+      const res = await sendEmailReportNow(payload, config, state.settings, adminAuth);
       toast(res.message || `Relatório enviado para ${res.sentTo || 'seu e-mail'}!`, 'success');
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Erro ao enviar e-mail de teste.', 'danger');
@@ -2808,9 +2937,13 @@ const actions = {
   async addScheduleItem(draft) {
     const current = Array.isArray(state.customScheduleItems) ? state.customScheduleItems : [];
     const item = normalizeScheduleItem(draft, current.length);
+    if (item.marksEditalTopic && item.editalTopicKey && !state.editalAttendedKeys.includes(item.editalTopicKey)) {
+      state.editalAttendedKeys = [...state.editalAttendedKeys, item.editalTopicKey];
+      actions.scheduleHoursFirestoreSync({ immediate: false, silentSuccess: true });
+    }
     return actions._persistCustomSchedule(
       [...current, item],
-      `Bloco "${item.disciplina}" adicionado e salvo no Firestore!`
+      `Bloco "${item.disciplina}" adicionado — ✓ Salvo no Firestore!${item.marksEditalTopic ? ' (tópico do edital marcado)' : ''}`
     );
   },
 
@@ -2819,7 +2952,12 @@ const actions = {
     const next = current.map((it, idx) =>
       it.id === id ? normalizeScheduleItem({ ...it, ...patch, id }, idx) : it
     );
-    return actions._persistCustomSchedule(next, 'Bloco atualizado e salvo no Firestore!');
+    const updated = next.find((it) => it.id === id);
+    if (updated?.marksEditalTopic && updated.editalTopicKey && !state.editalAttendedKeys.includes(updated.editalTopicKey)) {
+      state.editalAttendedKeys = [...state.editalAttendedKeys, updated.editalTopicKey];
+      actions.scheduleHoursFirestoreSync({ immediate: false, silentSuccess: true });
+    }
+    return actions._persistCustomSchedule(next, 'Bloco atualizado — ✓ Salvo no Firestore!');
   },
 
   async toggleScheduleItemCompleted(id, completed) {

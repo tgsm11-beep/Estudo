@@ -685,6 +685,8 @@ export function normalizeScheduleItem(raw = {}, fallbackIndex = 0) {
     questionsMode,
     questionsGoal,
     priority,
+    marksEditalTopic: Boolean(raw.marksEditalTopic),
+    editalTopicKey: String(raw.editalTopicKey || '').trim().slice(0, 260),
     notes: String(raw.notes || '').trim().slice(0, 300),
     completed: Boolean(raw.completed),
     order: Number.isFinite(Number(raw.order)) ? Number(raw.order) : fallbackIndex
@@ -745,11 +747,13 @@ export async function saveStudentScheduleProfile(uid, profileId, items = [], act
   const normalizedItems = normalizeScheduleItemsList(items);
   const nowIso = new Date().toISOString();
   const updatedBy = String(actorUser?.email || actorUser?.uid || cleanUid).trim().slice(0, 128);
-  const prevQuestionGoal = existingProfiles[cleanProfileId]?.questionGoal || null;
+  const prevProfile = existingProfiles[cleanProfileId] || {};
+  const prevQuestionGoal = prevProfile.questionGoal || null;
   const resolvedQuestionGoal =
     questionGoal && typeof questionGoal === 'object' ? questionGoal : prevQuestionGoal;
 
   const profilePayload = {
+    ...prevProfile,
     items: normalizedItems,
     updatedAt: nowIso
   };
@@ -779,4 +783,88 @@ export async function saveStudentScheduleProfile(uid, profileId, items = [], act
 
   await fsMod.setDoc(ref, docData);
   return { ok: true, items: normalizedItems, record: docData };
+}
+
+/**
+ * Fonte única de verdade das horas lançadas manualmente e tópicos atendidos do edital
+ * sob student_schedules/{uid}.profiles[profileId], preservando items e questionGoal.
+ */
+export async function saveStudentHoursLog(
+  uid,
+  profileId,
+  hoursLog = [],
+  actorUser = null,
+  editalAttendedKeys = null
+) {
+  const cleanUid = String(uid || '').trim();
+  const cleanProfileId = String(profileId || '').trim().toLowerCase().slice(0, 64);
+  if (!cleanUid || !cleanProfileId) {
+    throw new Error('Usuário ou curso inválido para salvar horas no Firestore.');
+  }
+
+  const { db, fsMod } = await initFirebase();
+  const ref = fsMod.doc(db, FIRESTORE_COLLECTIONS.schedules, cleanUid);
+
+  let existingProfiles = {};
+  const snap = await fsMod.getDoc(ref);
+  if (snap.exists()) {
+    const data = snap.data() || {};
+    if (data.profiles && typeof data.profiles === 'object' && !Array.isArray(data.profiles)) {
+      existingProfiles = { ...data.profiles };
+    }
+  }
+
+  const prevProfile = existingProfiles[cleanProfileId] || {};
+  const nowIso = new Date().toISOString();
+  const updatedBy = String(actorUser?.email || actorUser?.uid || cleanUid).trim().slice(0, 128);
+  const safeHours = (Array.isArray(hoursLog) ? hoursLog : [])
+    .slice(0, 500)
+    .map((e) => ({
+      date: String(e?.date || '').slice(0, 20),
+      materia: String(e?.materia || '').slice(0, 140),
+      conteudo: String(e?.conteudo || '').slice(0, 300),
+      tipo: String(e?.tipo || 'Teoria/PDF').slice(0, 60),
+      minutos: Math.max(0, Math.min(1440, Math.round(Number(e?.minutos) || 0))),
+      horas: Math.round(((Number(e?.minutos) || 0) / 60) * 100) / 100,
+      observacao: String(e?.observacao || '').slice(0, 300),
+      marksEditalTopic: Boolean(e?.marksEditalTopic),
+      editalTopicKey: String(e?.editalTopicKey || '').slice(0, 260),
+      criadoEm: String(e?.criadoEm || nowIso).slice(0, 64),
+      pendingSync: false
+    }));
+
+  const safeAttended = Array.isArray(editalAttendedKeys)
+    ? [...new Set(editalAttendedKeys.map((k) => String(k || '').trim()).filter(Boolean))].slice(0, 1000)
+    : Array.isArray(prevProfile.editalAttendedKeys)
+      ? prevProfile.editalAttendedKeys
+      : [];
+
+  const nextProfiles = {
+    ...existingProfiles,
+    [cleanProfileId]: {
+      ...prevProfile,
+      items: Array.isArray(prevProfile.items) ? prevProfile.items : [],
+      hoursLog: safeHours,
+      hoursUpdatedAt: nowIso,
+      editalAttendedKeys: safeAttended,
+      updatedAt: nowIso
+    }
+  };
+
+  const keys = Object.keys(nextProfiles);
+  if (keys.length > 30) {
+    for (const k of keys.slice(0, keys.length - 30)) {
+      if (k !== cleanProfileId) delete nextProfiles[k];
+    }
+  }
+
+  const docData = {
+    uid: cleanUid,
+    profiles: nextProfiles,
+    updatedAt: nowIso,
+    updatedBy
+  };
+
+  await fsMod.setDoc(ref, docData);
+  return { ok: true, hoursLog: safeHours, editalAttendedKeys: safeAttended, hoursUpdatedAt: nowIso };
 }

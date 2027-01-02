@@ -666,12 +666,34 @@ export async function authenticateStudentToken(studentToken, config, settings) {
   return callAppsScriptAction('authStudent', { studentToken: String(studentToken || '').trim() }, config, settings);
 }
 
-export async function configureRemoteEmail(emailConfig, config, settings) {
-  return callAppsScriptAction('configureEmail', { emailConfig }, config, settings);
+export async function configureRemoteEmail(emailConfig, config, settings, adminAuth = {}) {
+  return callAppsScriptAction(
+    'configureEmail',
+    {
+      emailConfig,
+      studentToken: '',
+      idToken: adminAuth?.idToken || '',
+      adminEmail: adminAuth?.adminEmail || '',
+      adminUid: adminAuth?.adminUid || ''
+    },
+    config,
+    settings
+  );
 }
 
-export async function sendEmailReportNow(emailConfig, config, settings) {
-  return callAppsScriptAction('sendEmailNow', { emailConfig }, config, settings);
+export async function sendEmailReportNow(emailConfig, config, settings, adminAuth = {}) {
+  return callAppsScriptAction(
+    'sendEmailNow',
+    {
+      emailConfig,
+      studentToken: '',
+      idToken: adminAuth?.idToken || '',
+      adminEmail: adminAuth?.adminEmail || '',
+      adminUid: adminAuth?.adminUid || ''
+    },
+    config,
+    settings
+  );
 }
 
 export async function createRemoteSpreadsheet(spec, config, settings) {

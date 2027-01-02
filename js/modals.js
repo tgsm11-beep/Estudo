@@ -532,9 +532,85 @@ export function setupModals(getState, actions) {
   const wrapHoursCustomMateria = document.getElementById('hours-materia-custom-wrap');
   const inpHoursCustomMateria = document.getElementById('hours-materia-custom');
   const inpHoursConteudo = document.getElementById('hours-conteudo');
+  const dlHoursTopics = document.getElementById('hours-topics-datalist');
+  const chkHoursMarkEdital = document.getElementById('hours-mark-edital');
+  const hintHoursEditalMatch = document.getElementById('hours-edital-match-hint');
   const inpHoursDuration = document.getElementById('hours-duration');
   const selHoursUnit = document.getElementById('hours-unit');
   const inpHoursObs = document.getElementById('hours-observacao');
+  let matchedHoursEditalKey = '';
+
+  function getEditalTopicsFromState() {
+    const state = getState();
+    const items = state.analytics?.items || [];
+    const seen = new Set();
+    const list = [];
+    for (const it of items) {
+      const materia = String(it.materia || '').trim();
+      const topico = String(it.filtro || '').trim();
+      if (!materia || !topico) continue;
+      const key = `${materia.toLowerCase()}::${topico.toLowerCase()}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      list.push({ key, materia, sigla: String(it.sigla || '').trim(), topico });
+    }
+    return list;
+  }
+
+  function populateHoursTopicsDatalist() {
+    if (!dlHoursTopics) return;
+    const selectedMat =
+      selHoursMateria?.value && selHoursMateria.value !== '__custom__'
+        ? selHoursMateria.value.trim().toLowerCase()
+        : '';
+    const catalog = getEditalTopicsFromState();
+    const filtered = selectedMat
+      ? catalog.filter((t) => t.materia.toLowerCase() === selectedMat)
+      : catalog;
+    const finalList = filtered.length > 0 ? filtered : catalog;
+    dlHoursTopics.innerHTML = finalList
+      .slice(0, 300)
+      .map((t) => `<option value="${escapeHtml(t.topico)}">${escapeHtml(t.materia)}</option>`)
+      .join('');
+  }
+
+  function syncHoursEditalTopicMatch() {
+    const typed = String(inpHoursConteudo?.value || '').trim().toLowerCase();
+    matchedHoursEditalKey = '';
+    if (!typed) {
+      hintHoursEditalMatch?.classList.add('hidden');
+      return;
+    }
+    const catalog = getEditalTopicsFromState();
+    const selectedMat =
+      selHoursMateria?.value && selHoursMateria.value !== '__custom__'
+        ? selHoursMateria.value.trim().toLowerCase()
+        : '';
+    const match =
+      catalog.find((t) => t.topico.toLowerCase() === typed && (!selectedMat || t.materia.toLowerCase() === selectedMat)) ||
+      catalog.find((t) => t.topico.toLowerCase() === typed);
+
+    if (match) {
+      matchedHoursEditalKey = match.key;
+      if (selHoursMateria) {
+        const exactOpt = Array.from(selHoursMateria.options).find(
+          (o) => o.value.toLowerCase() === match.materia.toLowerCase()
+        );
+        if (exactOpt) {
+          selHoursMateria.value = exactOpt.value;
+          wrapHoursCustomMateria?.classList.add('hidden');
+        }
+      }
+      if (chkHoursMarkEdital) chkHoursMarkEdital.checked = true;
+      if (hintHoursEditalMatch) {
+        hintHoursEditalMatch.textContent = `✓ Tópico do edital identificado (${match.materia}) — cobertura será atualizada automaticamente.`;
+        hintHoursEditalMatch.classList.remove('hidden');
+      }
+    } else if (hintHoursEditalMatch) {
+      hintHoursEditalMatch.textContent = 'Tópico livre (não listado no edital ativo).';
+      hintHoursEditalMatch.classList.remove('hidden');
+    }
+  }
 
   function getHoursModalMinutes() {
     const raw = Number(String(inpHoursDuration?.value || '').replace(',', '.'));
@@ -570,7 +646,12 @@ export function setupModals(getState, actions) {
       inpHoursCustomMateria.required = isCustom;
       if (isCustom) inpHoursCustomMateria.focus();
     }
+    populateHoursTopicsDatalist();
+    syncHoursEditalTopicMatch();
   });
+
+  inpHoursConteudo?.addEventListener('input', syncHoursEditalTopicMatch);
+  inpHoursConteudo?.addEventListener('change', syncHoursEditalTopicMatch);
 
   [inpHoursDuration, selHoursUnit].forEach((el) => {
     el?.addEventListener('input', updateHoursPreview);
@@ -628,7 +709,9 @@ export function setupModals(getState, actions) {
         tipo: selHoursTipo?.value || 'Teoria/PDF',
         minutos: mins,
         horas: Math.round((mins / 60) * 100) / 100,
-        observacao: (inpHoursObs?.value || '').trim()
+        observacao: (inpHoursObs?.value || '').trim(),
+        marksEditalTopic: Boolean(chkHoursMarkEdital?.checked),
+        editalTopicKey: matchedHoursEditalKey || `${materia.toLowerCase()}::${conteudo.toLowerCase()}`
       });
       closeModal('modal-hours');
     } finally {
@@ -4187,6 +4270,9 @@ export function setupModals(getState, actions) {
       if (inpHoursDuration) inpHoursDuration.value = prefill.minutos ? String(prefill.minutos) : '60';
       if (inpHoursObs) inpHoursObs.value = prefill.observacao || '';
 
+      if (chkHoursMarkEdital) chkHoursMarkEdital.checked = false;
+      populateHoursTopicsDatalist();
+      syncHoursEditalTopicMatch();
       updateHoursPreview();
       openModal('modal-hours');
       setTimeout(() => inpHoursConteudo?.focus(), 60);

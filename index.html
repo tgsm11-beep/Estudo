@@ -689,8 +689,14 @@
         </div>
 
         <div class="form-field">
-          <label for="hours-conteudo">Conteúdo trabalhado</label>
-          <input id="hours-conteudo" type="text" placeholder="Ex.: Inquérito Policial (arts. 4º a 23 do CPP)" maxlength="300" required>
+          <label for="hours-conteudo">Conteúdo trabalhado (sugestões do edital ou texto livre)</label>
+          <input id="hours-conteudo" type="text" list="hours-topics-datalist" placeholder="Digite para filtrar tópicos do edital ou informe um tópico livre…" maxlength="300" required autocomplete="off">
+          <datalist id="hours-topics-datalist"></datalist>
+          <label class="checkbox-field" for="hours-mark-edital" style="margin-top:6px;">
+            <input id="hours-mark-edital" type="checkbox">
+            <span>Marcar como atendimento ao tópico do edital</span>
+          </label>
+          <span id="hours-edital-match-hint" class="field-hint hidden" style="margin-top:2px;"></span>
         </div>
 
         <div class="form-grid-2">
